@@ -256,8 +256,13 @@ object SourceResolver {
         // Sources that serve no audio are left out of the walk: a metadata
         // catalogue cannot answer a stream, and asking one spends a search
         // and a call to be told what was already known — that it cannot.
-        val (fallbackSource, stream) =
-            bestAcross(
+        // The ceiling is applied while the race picks its winner, not after:
+        // an over-cap answer that happened to finish first would otherwise beat
+        // an in-cap one still on its way. For any request without a ceiling
+        // every answer is accepted, as before. With an over-cap pinned answer
+        // held back, the search is bounded so the held answer is returned well
+        // inside the caller's own resolve timeout instead of being lost to it.
+        suspend fun search() = bestAcross(
                 active.filterNot { it.configId == configId }.filter { it.servesAudio },
                 target,
                 request,
@@ -266,7 +271,15 @@ object SourceResolver {
                 // runtime is what says so, and a row that states none cannot
                 // be checked.
                 strictLength = target.durationSec != null,
-            )?.takeIf { (_, stream) -> overCeiling == null || withinCeiling(stream, request) }
+                // For the analyser's capped read, the same artist too: a title
+                // and a runtime alone can match another artist's recording, and
+                // measuring that would plan the mix on the wrong song. Playback
+                // fallbacks keep their rule.
+                requireSharedArtist = request is StreamRequest.Capped && target.artist.isNotBlank(),
+                accept = { _, answer -> withinCeiling(answer, request) },
+            )
+        val (fallbackSource, stream) =
+            (if (overCeiling != null) withTimeoutOrNull(CAPPED_FALLBACK_WAIT_MS) { search() } else search())
                 ?: return overCeiling
         TrackLog.d(TAG, "fallback: '${target.title}' served by ${fallbackSource.displayName}")
         return stream
@@ -277,6 +290,13 @@ object SourceResolver {
      * answer is lossy and, where its rate is known, at or under `maxKbps`.
      * Every other request has no ceiling to break.
      */
+    /**
+     * How long a capped resolve holding an over-ceiling answer searches the
+     * other sources before returning that answer: well inside the caller's
+     * resolve timeout, so the held answer is never lost to it.
+     */
+    private const val CAPPED_FALLBACK_WAIT_MS = 20_000L
+
     internal fun withinCeiling(stream: SourceStream, request: StreamRequest): Boolean {
         if (request !is StreamRequest.Capped) return true
         if (stream.format.isLossless == true || stream.format.isDolbyAtmos) return false
@@ -327,6 +347,9 @@ object SourceResolver {
             target,
             request,
             strictLength = target.durationSec != null,
+            // A capped request (the analyser's light read) takes only an answer
+            // under its ceiling: see [withinCeiling]. Unchanged for playback.
+            accept = { _, answer -> withinCeiling(answer, request) },
         ) ?: return null
         // Says what was found, not what the caller will do with it. This
         // line used to read "substituted" unconditionally, including for
