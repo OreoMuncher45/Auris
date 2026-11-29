@@ -40,6 +40,16 @@ import java.util.concurrent.ConcurrentHashMap
  */
 object BestParts {
 
+    /**
+     * Whether a pick is kept for the rest of the process. Only one made after
+     * the curve request answered: a stale curve returned because its refresh
+     * failed is used for this call but asked for again next time, as is a
+     * chorus picked without the curve, and a fallback never is.
+     */
+    internal fun settles(source: BestPartStart.Source, heatAnswered: Boolean): Boolean =
+        heatAnswered && (source == BestPartStart.Source.HEATMAP || source == BestPartStart.Source.LYRICS)
+
+
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
     private val lock = Mutex()
@@ -107,11 +117,9 @@ object BestParts {
         }.orEmpty()
         val result = BestPart.pick(heat, lines, length)
         // A fallback is not remembered: the network may be back next time. Nor
-        // is a chorus picked because the curve didn't answer: the curve may
-        // be there next time, and it outranks the chorus.
-        val settled = result.source == BestPartStart.Source.HEATMAP ||
-            (result.source == BestPartStart.Source.LYRICS && heatAnswered)
-        if (settled) starts[song.videoId] = result
+        // is anything picked while the curve didn't answer, a stale curve
+        // whose refresh failed included: the fresh one may be there next time.
+        if (settles(result.source, heatAnswered)) starts[song.videoId] = result
         result
     }
 
