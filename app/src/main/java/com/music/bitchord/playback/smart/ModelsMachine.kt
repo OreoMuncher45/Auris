@@ -61,6 +61,13 @@ internal object ModelsMachine {
             }
     }
 
+    /**
+     * What the known hashes say of the pair. [UNKNOWN] is a file that changed
+     * since it was hashed (or was never hashed): neither ready nor a confirmed
+     * loss, so it is verified again in the background ([Effect.Reverify]).
+     */
+    enum class Verification { YES, NO, UNKNOWN }
+
     /** The world as read when the event is applied. */
     data class Env(
         val automixOn: Boolean,
@@ -73,17 +80,24 @@ internal object ModelsMachine {
          * the lock, then confirmed under it from known hashes (two stats), so
          * a Delete in between is seen.
          */
-        val verified: Boolean,
+        val verification: Verification,
         val now: Long,
-    )
+    ) {
+        val verified: Boolean get() = verification == Verification.YES
+    }
 
     enum class Outcome { SUCCESS, OFFLINE_STOP, HELD, FAILED }
 
     sealed interface Event {
-        /** Launch: what is on disk, verified off the main thread. */
+        /** Launch, or a background re-verification: the pair as found, then anything kept for it. */
         data object Launched : Event
-        /** A tap on Download / Retry ([explicit]), AutoMix or a tracker asking ([force] skips the cooldown). */
-        data class Ask(val force: Boolean, val explicit: Boolean) : Event
+        /**
+         * A tap on Download / Retry ([explicit]), AutoMix or a tracker asking
+         * ([force] skips the cooldown). [generation] is the one it was asked in,
+         * when it travelled (a tap is verified on a worker first): one that a
+         * Delete or a loss overtook is dropped.
+         */
+        data class Ask(val force: Boolean, val explicit: Boolean, val generation: Int? = null) : Event
         /** AutoMix or the connection changed; [wasOn] is AutoMix before this change. */
         data class SettingsChanged(val wasOn: Boolean) : Event
         /** Transfer [token] moved bytes. */
@@ -103,6 +117,8 @@ internal object ModelsMachine {
         data class StartTransfer(val explicit: Boolean, val token: Int) : Effect
         data class ArmRetry(val delayMs: Long, val token: Int) : Effect
         data object CancelRetry : Effect
+        /** Hash the pair again on a worker and settle it ([Event.Launched]). */
+        data object Reverify : Effect
         data object DeleteFiles : Effect
         data object RefuseDelete : Effect
     }
@@ -126,9 +142,14 @@ internal object ModelsMachine {
     }
 
     private fun step(s: State, env: Env, event: Event): Pair<State, List<Effect>> = when (event) {
-        Event.Launched -> settle(s, env) to emptyList()
+        Event.Launched -> launched(s, env)
 
-        is Event.Ask -> ask(s, env, event.force, event.explicit)
+        is Event.Ask ->
+            if (event.generation != null && event.generation != s.generation) {
+                s to emptyList()
+            } else {
+                ask(s, env, event.force, event.explicit)
+            }
 
         is Event.SettingsChanged -> {
             val resume = s.resumeExplicit && !env.offline
@@ -138,7 +159,9 @@ internal object ModelsMachine {
                 // tapped Download that offline mode cut short is still theirs.
                 env.automixOn -> ask(s, env, force = !event.wasOn || resume, explicit = resume)
                 resume -> ask(s, env, force = true, explicit = true)
-                else -> settle(s, env) to emptyList()
+                // AutoMix off with nothing owed: the pair as found. While a
+                // transfer runs nothing changes; its end re-evaluates.
+                else -> launched(s, env)
             }
         }
 
@@ -152,7 +175,7 @@ internal object ModelsMachine {
             // Not usable now, whether or not a download may run; [reduce] moves
             // the generation if it was.
             val lost = s.copy(ready = false)
-            ask(lost, env.copy(verified = false), force = false, explicit = false)
+            ask(lost, env.copy(verification = Verification.NO), force = false, explicit = false)
         }
 
         is Event.RetryDue ->
@@ -187,29 +210,56 @@ internal object ModelsMachine {
         ) to emptyList()
     }
 
-    /** The pair as found, outside any request: verified makes it ready; a known loss makes it not. */
-    private fun settle(s: State, env: Env): State =
-        if (s.transfer) s else s.copy(ready = env.verified, resumeExplicit = s.resumeExplicit && !env.verified)
+    /**
+     * The pair as found, outside any request: verified makes it ready, a known
+     * loss makes it not, and unknown asks for another check. Then what was kept
+     * waiting for that check (a request that found the pair unknown) is asked.
+     */
+    private fun launched(s: State, env: Env): Pair<State, List<Effect>> {
+        if (s.transfer) return s to emptyList()
+        if (env.verification == Verification.UNKNOWN) return s.copy(ready = false) to listOf(Effect.Reverify)
+        val settled = s.copy(ready = env.verified, resumeExplicit = s.resumeExplicit && !env.verified)
+        val kept = settled.pending?.takeIf { it.generation == settled.generation }
+            ?: return settled.copy(pending = null) to emptyList()
+        return ask(settled.copy(pending = null), env, kept.force, kept.explicit)
+    }
+
+    private fun keep(s: State, force: Boolean, explicit: Boolean): State {
+        val kept = s.pending
+        return s.copy(
+            pending = Pending(
+                force = force || kept?.force == true,
+                explicit = explicit || kept?.explicit == true,
+                generation = s.generation,
+            ),
+        )
+    }
 
     private fun ask(s: State, env: Env, force: Boolean, explicit: Boolean): Pair<State, List<Effect>> {
-        // Any request, a tap, AutoMix's or a tracker's, waits for a running
-        // transfer and is answered when it ends.
-        if (s.transfer) {
-            val kept = s.pending
-            return s.copy(
-                pending = Pending(
-                    force = force || kept?.force == true,
-                    explicit = explicit || kept?.explicit == true,
-                    generation = s.generation,
-                ),
-            ) to emptyList()
+        // A tap made offline is refused at once, as Download / Retry always
+        // has been: it is never kept, and a running transfer is left alone
+        // (offline mode stops that on its own, owing a resume to a tap that
+        // started it). A tap kept while online keeps its intent; see [ended].
+        if (explicit && env.offline) {
+            return when {
+                s.transfer -> s
+                env.verified -> s.copy(ready = true, failed = false, resumeExplicit = false)
+                else -> s.copy(ready = false, failed = true)
+            } to emptyList()
         }
+        // Any other request, a tap, AutoMix's or a tracker's, waits for a
+        // running transfer and is answered when it ends.
+        if (s.transfer) return keep(s, force, explicit) to emptyList()
         // Already here: nothing to fetch, and nothing still owed.
         if (env.verified) return s.copy(ready = true, failed = false, resumeExplicit = false) to emptyList()
+        // Not known either way (a file changed since its hash): checked again
+        // first, with the request kept for the answer.
+        if (env.verification == Verification.UNKNOWN) {
+            return keep(s.copy(ready = false), force, explicit) to listOf(Effect.Reverify)
+        }
         val missing = s.copy(ready = false)
         when {
-            // Only offline mode refuses a tap, and says so.
-            explicit -> if (env.offline) return missing.copy(failed = true) to emptyList()
+            explicit -> Unit
             // Nothing else fetches with AutoMix off: a tracker finding none
             // after Delete must not fetch what the listener just removed.
             !env.automixOn || env.offline || !env.connectionAllows -> return missing to emptyList()
@@ -238,23 +288,33 @@ internal object ModelsMachine {
         val effects = ArrayList<Effect>()
         val pending = next.pending?.takeIf { it.generation == next.generation }
         next = next.copy(pending = null)
-        when (outcome) {
-            // Checked again: one model can go while the other downloads.
-            Outcome.SUCCESS -> next = next.copy(ready = env.verified, failed = !env.verified, failedAt = 0L)
-            Outcome.FAILED -> {
+        // Not known either way: neither ready nor a failure. Checked again,
+        // with what was kept still kept for the answer ([launched]).
+        val tapStopped = outcome == Outcome.OFFLINE_STOP && explicit
+        if (env.verification == Verification.UNKNOWN) {
+            next = next.copy(ready = false, resumeExplicit = next.resumeExplicit || tapStopped)
+            if (pending != null) next = next.copy(pending = pending)
+            return next to listOf(Effect.Reverify)
+        }
+        // A transfer that finished but whose pair does not verify (one model
+        // went while the other downloaded) failed like any other: cooldown
+        // and a retry, or an automatic download could stay failed for good.
+        val failedNow = outcome == Outcome.FAILED || (outcome == Outcome.SUCCESS && !env.verified)
+        when {
+            failedNow -> {
                 val token = next.lastToken + 1
                 next = next.copy(ready = env.verified, failed = true, failedAt = env.now, retryToken = token, lastToken = token)
-                effects += Effect.CancelRetry
+                // Replaces any armed timer (performed in order, under the same lock).
                 effects += Effect.ArmRetry(RETRY_AFTER_MS, token)
             }
-            Outcome.OFFLINE_STOP, Outcome.HELD -> next = next.copy(ready = env.verified)
+            outcome == Outcome.SUCCESS -> next = next.copy(ready = true, failed = false, failedAt = 0L)
+            else -> next = next.copy(ready = env.verified)
         }
-        if (outcome == Outcome.FAILED) next = next.copy(resumeExplicit = false)
+        if (failedNow) next = next.copy(resumeExplicit = false)
         // A tap is owed a resume when offline mode stopped it, or when it was
         // kept behind a transfer that ended with the device offline: replayed
         // now it would only fail, and the intent would be lost. Answered once
         // the connection is back ([Event.SettingsChanged]).
-        val tapStopped = outcome == Outcome.OFFLINE_STOP && explicit
         val tapKeptOffline = pending?.explicit == true && env.offline
         if ((tapStopped || tapKeptOffline) && !next.ready) next = next.copy(resumeExplicit = true)
         // Then everything still asked for, in this same transition (so a

@@ -545,7 +545,9 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
         // Cheap enough for every tick: an empty-map check, then a StateFlow
         // read. Dropping only makes the tracks unmeasured; each is re-analysed
         // when it is next requested, so the usual demand limits apply.
-        if (!modelless.isEmpty() && AutomixModels.state.value == AutomixModels.State.Ready) {
+        // Readiness, not the row's state: an intact pair a failed Delete left is
+        // usable while the row still reports the Delete.
+        if (!modelless.isEmpty() && AutomixModels.readiness().ready) {
             // Under the publish guard: a replacement published between the
             // removal and the provisional clear would lose its mark.
             synchronized(publishing) {
