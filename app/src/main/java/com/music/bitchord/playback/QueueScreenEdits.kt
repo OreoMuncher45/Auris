@@ -93,13 +93,14 @@ fun Player.clearUserQueueRows(known: List<Song>? = null): QueueEdits.Removal? {
 /**
  * Undo: the removed rows back where they were, against the queue as it is
  * now, placed by the identity of the rows that followed them. Consecutive
- * rows go in as one insert.
+ * rows go in as one insert. False when the queue was replaced since and
+ * nothing went back; true once the rows are in (or already were).
  */
-fun Player.restoreQueueRows(removal: QueueEdits.Removal) {
+fun Player.restoreQueueRows(removal: QueueEdits.Removal): Boolean {
     val live = liveIdentities()
     val current = currentMediaItemIndex
     // A queue replaced since: its rows are not the ones these came out of.
-    if (!removal.belongsTo(live) { upcomingContextIdentities(current) }) return
+    if (!removal.belongsTo(live) { upcomingContextIdentities(current) }) return false
     // Walked over the Next in queue block only, not the whole queue.
     var userEnd = current + 1
     while (userEnd < mediaItemCount && getMediaItemAt(userEnd).queueTier == QueueTier.USER_QUEUE) userEnd++
@@ -116,6 +117,7 @@ fun Player.restoreQueueRows(removal: QueueEdits.Removal) {
         }
         k = end
     }
+    return true
 }
 
 /**

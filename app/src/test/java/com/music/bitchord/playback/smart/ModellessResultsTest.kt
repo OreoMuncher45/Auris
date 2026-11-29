@@ -140,4 +140,31 @@ class ModellessResultsTest {
 
         assertTrue(provisional.isEmpty())
     }
+
+    @Test
+    fun `dropping a model-less result gives the track back its incomplete-window retries`() {
+        val modelless = ModellessResults()
+        val dsp = analysis("a")
+        val newer = analysis("b")
+        val results = cacheOf("a" to dsp, "b" to newer)
+        modelless.record("a", dsp, "a#opus")
+        // b's DSP-only result was replaced by a newer one before the drop: its count stays.
+        modelless.record("b", analysis("b", bpm = 90.0), "b#opus")
+        val retries = mutableMapOf("a" to 2, "b" to 1)
+
+        modelless.drop(results, mutableSetOf(), mutableMapOf(), mutableSetOf(), mutableMapOf(), retries)
+
+        assertFalse(retries.containsKey("a"))
+        assertEquals(1, retries["b"])
+    }
+
+    @Test
+    fun `a whole pass never takes its opening grid from a model-less head`() {
+        val grid = BeatSide(beats = listOf(0.5, 1.0, 1.5), downbeats = listOf(0.5), bpm = 120.0, confidence = 0.9)
+        val whole = analysis("a")
+        val head = analysis("a").copy(headBeats = grid)
+        assertSame(grid, withCarriedHead(whole, head, provisional = true, sameCopy = true).headBeats)
+        assertSame(whole, withCarriedHead(whole, head.copy(modelless = true), provisional = true, sameCopy = true))
+        assertSame(whole, withCarriedHead(whole, head, provisional = true, sameCopy = false))
+    }
 }

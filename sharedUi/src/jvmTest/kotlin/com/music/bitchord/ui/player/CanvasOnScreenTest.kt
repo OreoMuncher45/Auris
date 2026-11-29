@@ -7,11 +7,12 @@ import kotlin.test.assertTrue
 class CanvasOnScreenTest {
     private fun shown(
         hasCanvas: Boolean = true,
+        rendered: Boolean = true,
         landscape: Boolean = false,
         heroMode: Boolean = true,
         heroClipMounted: Boolean = true,
         collapsePastHalf: Boolean = false,
-    ) = canvasOnScreen(hasCanvas, landscape, heroMode, heroClipMounted, collapsePastHalf)
+    ) = canvasOnScreen(hasCanvas, rendered, landscape, heroMode, heroClipMounted, collapsePastHalf)
 
     @Test
     fun noCanvasIsNeverShown() {
@@ -37,5 +38,14 @@ class CanvasOnScreenTest {
     @Test
     fun landscapeShowsAnyClip() {
         assertTrue(shown(landscape = true, heroClipMounted = false, collapsePastHalf = true))
+    }
+
+    @Test
+    fun aClipThatHasNotDrawnItsFirstFrameLeavesTheStillCoversReveal() {
+        // Mounted but still loading (or stalled): the sleeve shows the still cover.
+        assertFalse(shown(rendered = false))
+        assertFalse(shown(rendered = false, landscape = true))
+        // Once it draws, it is on screen and the reveal stands down.
+        assertTrue(shown(rendered = true))
     }
 }
