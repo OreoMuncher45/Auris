@@ -2868,9 +2868,9 @@ object AppSettings {
                 spotifySessionGenerationValue++
             }
             spotifySpdcToken.value = value
+            SpotifyToken.invalidate()
         }
         prefs.edit().putString(KEY_SPOTIFY_SPDC_TOKEN, value).apply()
-        SpotifyToken.invalidate()
     }
 
     fun setLastfmScrobbleEnabled(value: Boolean) {

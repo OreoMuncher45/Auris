@@ -436,8 +436,14 @@ private enum class SearchProvider { SPOTIFY, YOUTUBE }
         spotifySession: AppSettings.SpotifySessionStamp,
         songs: Iterable<Song>,
     ) {
-        if (spotifySessionStamp() != spotifySession || listenerStamp() != session) return
-        songCache.putAll(session, songs.map { CachedSongEntry(it, spotifySession) }) { it.song.videoId }
+        val entries = songs.map { CachedSongEntry(it, spotifySession) }
+        if (entries.isEmpty()) return
+        AppSettings.whileSpotifySession(spotifySession) {
+            synchronized(spotifyAccountSyncLock) {
+                if (listenerStamp() != session) return@synchronized
+                songCache.putAll(session, entries) { it.song.videoId }
+            }
+        }
     }
 
     private fun cachedSongEntry(mediaId: String): ListenerScopedCache.Entry<CachedSongEntry>? {
@@ -465,14 +471,23 @@ private enum class SearchProvider { SPOTIFY, YOUTUBE }
         listener: ListenerStamp? = listenerStamp(),
         spotifySession: AppSettings.SpotifySessionStamp? = null,
     ) {
-        if (listener != null && listener != listenerStamp()) return
-        if (spotifySession != null && spotifySession != spotifySessionStamp()) return
-        if (autoTrackParentById.size >= MAX_AUTO_PARENT_CACHE_ENTRIES &&
-            !autoTrackParentById.containsKey(mediaId)
-        ) {
-            autoTrackParentById.clear()
+        val write = {
+            if (listener == null || listener == listenerStamp()) {
+                if (autoTrackParentById.size >= MAX_AUTO_PARENT_CACHE_ENTRIES &&
+                    !autoTrackParentById.containsKey(mediaId)
+                ) {
+                    autoTrackParentById.clear()
+                }
+                autoTrackParentById[mediaId] = ScopedAutoParent(parentId, listener, spotifySession)
+            }
         }
-        autoTrackParentById[mediaId] = ScopedAutoParent(parentId, listener, spotifySession)
+        if (spotifySession != null) {
+            AppSettings.whileSpotifySession(spotifySession) {
+                synchronized(spotifyAccountSyncLock) { write() }
+            }
+        } else {
+            write()
+        }
     }
 
     private fun resolveAutoParent(mediaId: String): String? {
@@ -1187,6 +1202,7 @@ private suspend fun fetchFreshPlaylistCards(): List<ShelfItem>? = playlistsMutex
 
     private data class FolderRefreshKey(
         val parentId: String,
+        val listener: ListenerStamp?,
         val spotifySession: AppSettings.SpotifySessionStamp?,
     )
 
@@ -1986,7 +2002,7 @@ private suspend fun fetchFreshPlaylistCards(): List<ShelfItem>? = playlistsMutex
                 // The existing snapshot remains usable when revalidation fails.
             }
         }
-        val refreshKey = FolderRefreshKey(parentId, expectedSpotifySession)
+        val refreshKey = FolderRefreshKey(parentId, expectedListener, expectedSpotifySession)
         while (true) {
             val existing = activeFolderRefreshes.putIfAbsent(refreshKey, job)
             if (existing == null) break
@@ -2177,13 +2193,17 @@ private suspend fun fetchFreshPlaylistCards(): List<ShelfItem>? = playlistsMutex
             } ?: false
             if (!applied) return@launch
             withContext(Dispatchers.Main) {
-                if (spotifySessionStamp() != pending.inFlight.session) return@withContext
+                if (listenerStamp() != pending.owner || spotifySessionStamp() != pending.inFlight.session) {
+                    return@withContext
+                }
                 val party = ListenTogether.state.value
                 if (party.inParty || party.controlsLocked) return@withContext
                 val stillActive = synchronized(spotifyQueueAppendLock) {
                     pendingSpotifyQueueAppends.remove(pending) != null
                 }
                 if (!stillActive) return@withContext
+                val unblockedItems = remainingItems.filterNot { AppSettings.isSongBlocked(it.toSong()) }
+                if (unblockedItems.isEmpty()) return@withContext
                 val activePlayer = player ?: return@withContext
                 var lastMatchingIndex = -1
                 for (index in 0 until activePlayer.mediaItemCount) {
@@ -2209,7 +2229,7 @@ private suspend fun fetchFreshPlaylistCards(): List<ShelfItem>? = playlistsMutex
                 val wasEnded = activePlayer.playbackState == Player.STATE_ENDED && activePlayer.playWhenReady
                 val countBefore = activePlayer.mediaItemCount
                 val safeInsertIndex = insertIndex.coerceIn(0, countBefore)
-                activePlayer.addMediaItems(safeInsertIndex, remainingItems)
+                activePlayer.addMediaItems(safeInsertIndex, unblockedItems)
                 val insertedAfterEnded = endedIndex >= 0 &&
                     safeInsertIndex > endedIndex &&
                     safeInsertIndex in 0 until activePlayer.mediaItemCount &&
@@ -12421,6 +12441,7 @@ if (locked() || hasStaleSpotifyAccount(mediaItems)) {
                         }
                     }
                     registerSpotifyRebuild { nowSession ->
+                        val canCache = listenerStamp() == owner && spotifySessionStamp() == nowSession
                         val rebuilt = buildSpotifyHubItems(
                             spotifySignedIn = nowSession.token != null,
                             daylist = if (nowSession == spotifySessionAtStart) daylist else snapshotSpotifyDaylistRecord(nowSession)?.item,
@@ -12428,7 +12449,7 @@ if (locked() || hasStaleSpotifyAccount(mediaItems)) {
                             recents = recents,
                             quickPicks = quickPicks,
                             ytHome = ytHome,
-                            updateCaches = false,
+                            updateCaches = canCache,
                             owner = owner,
                             spotifySession = nowSession,
                         )

@@ -112,6 +112,10 @@ object SpotifyLibrary {
     /**
      * Same as [tracks], returning whether pagination reached the reported total
      * or a terminal empty page rather than stopping early at [MAX_PAGES].
+     *
+     * Intentionally session-bound via [SpotifyGraphQL.withSession]: when a
+     * signed-in session is active, reads do not silently fall back to an
+     * anonymous token so private/session playlist reads never mix identities.
      */
     suspend fun tracksWithStatus(
         playlistId: String,
@@ -132,11 +136,13 @@ object SpotifyLibrary {
                 offset += page.raw
                 onPage(collected.toList())
                 pages++
+                val total = page.total
                 if (page.raw == 0) {
-                    complete = true
+                    if (total == null || offset >= total) {
+                        complete = true
+                    }
                     break
                 }
-                val total = page.total
                 if (total != null) {
                     if (offset >= total) {
                         complete = true
