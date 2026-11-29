@@ -12,16 +12,24 @@ class FadeSpanTest {
     }
 
     @Test
-    fun theShortTrackCapLimitsOnlyTheAudibleFadeNotTheCoveredLeadIn() {
-        // 40 s incoming, cued at 10 s, silent until 20 s: 10 s of covered lead-in
-        // plus the 6 s audible fade. A third of the 20 s heard after the audible
-        // start is 6.67 s, so the whole 16 s plays; capping the whole span to a
-        // third of what follows the cue (10 s) ended it as the audio began.
-        assertEquals(16_000L, FadeSpan.effective(fadeMs = 16_000L, incomingDurationMs = 40_000L, cueMs = 10_000L, coveredLeadInMs = 10_000L))
-        // A tighter track still caps the audible part, with the lead-in kept whole.
-        assertEquals(10_000L + 3_000L, FadeSpan.effective(fadeMs = 16_000L, incomingDurationMs = 29_000L, cueMs = 10_000L, coveredLeadInMs = 10_000L))
-        // No lead-in: the cap is as before.
-        assertEquals(2_000L, FadeSpan.effective(fadeMs = 9_000L, incomingDurationMs = 36_000L, cueMs = 30_000L, coveredLeadInMs = 0L))
+    fun aCoveredLeadInLeavesTheFadeToItsAudiblePart() {
+        // 40 s incoming, cued at 10 s, silent until 20 s: a 16 s plan is 10 s of
+        // covered lead-in and the 6 s fade asked for, which starts at 20 s.
+        val (fade, from) = FadeSpan.audible(fadeMs = 16_000L, cueMs = 10_000L, coveredLeadInMs = 10_000L)
+        assertEquals(6_000L, fade)
+        assertEquals(20_000L, from)
+        // A third of the 20 s heard after 20 s is 6.67 s, so the whole 6 s plays;
+        // capping 16 s from the cue (10 s) ended it as the audio began.
+        assertEquals(6_000L, FadeSpan.effective(fade, incomingDurationMs = 40_000L, cueMs = from))
+        // A tighter track still caps the audible part: 9 s after 20 s gives 3 s.
+        assertEquals(3_000L, FadeSpan.effective(fade, incomingDurationMs = 29_000L, cueMs = from))
+    }
+
+    @Test
+    fun noLeadInLeavesTheFadeAsPlanned() {
+        assertEquals(9_000L to 30_000L, FadeSpan.audible(fadeMs = 9_000L, cueMs = 30_000L, coveredLeadInMs = 0L))
+        // A lead-in the whole fade long still leaves a millisecond to fade.
+        assertEquals(1L to 15_999L, FadeSpan.audible(fadeMs = 6_000L, cueMs = 10_000L, coveredLeadInMs = 6_000L))
     }
 
     @Test

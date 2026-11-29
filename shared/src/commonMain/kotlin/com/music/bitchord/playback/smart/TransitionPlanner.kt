@@ -194,8 +194,10 @@ data class TransitionPlan(
     /**
      * How much of the fade, at its start, plays over the incoming track's
      * lead-in silence: a cue the skip cap moved before the audible start opens
-     * the fade that much earlier. The rest is the audible fade, which is what
-     * a short incoming track's cap may tighten; this part is never cut.
+     * the fade that much earlier, so the incoming track is sounding when the
+     * fade proper begins. Nothing fades over this part: the renderer holds
+     * the outgoing track at full level through it and runs the faders, the
+     * handoff and a short track's cap over the rest, the audible fade.
      */
     val coveredLeadInSeconds: Double = 0.0,
     /**

@@ -387,6 +387,18 @@ class CrossfadeController(
     private var incomingCueTimeMs: Long = 0L
 
     /**
+     * How much of [fadeMs], at its start, plays over the incoming track's
+     * lead-in silence ([TransitionPlan.coveredLeadInSeconds]). The incoming
+     * player starts at the cue so it is sounding by then, but nothing fades
+     * yet: the outgoing track stays at full level, and the fade itself, its
+     * faders, handoff and drawn overlap, runs over [audibleFadeMs] from
+     * [audibleCueMs]. Zero for every other plan.
+     */
+    private var coveredLeadInMs: Long = 0L
+    private val audibleFadeMs: Long get() = FadeSpan.audible(fadeMs, incomingCueTimeMs, coveredLeadInMs).first
+    private val audibleCueMs: Long get() = FadeSpan.audible(fadeMs, incomingCueTimeMs, coveredLeadInMs).second
+
+    /**
      * The tempo-stretch ratio applied to the incoming track for the
      * transition, stacked on top of whatever [AppSettings.playbackSpeed] the
      * listener already has set — 1.0 is a no-op. This is what actually
@@ -1797,6 +1809,7 @@ class CrossfadeController(
         fadeEndMs = endMs
         smartFadeActive = smart
         incomingCueTimeMs = cueTimeMs.coerceAtLeast(0L)
+        coveredLeadInMs = ((plan?.coveredLeadInSeconds ?: 0.0) * 1000).roundToLong()
         incomingPlaybackRate = playbackRate
         outgoingPlaybackRate = outgoingRate
         rampSteps = if (beatMs > 0L) rampStepsFor(outgoingRate) else 0
@@ -1871,7 +1884,7 @@ class CrossfadeController(
                 val outDuration = out.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
                 // The planned span: the incoming duration is not known yet, and a
                 // fade it later tightens draws a window inside this one.
-                val geometry = mixGeometry(fadeMs)
+                val geometry = mixGeometry(audibleFadeMs)
                 prefetchMixWaves(
                     outItem, inItem, outDuration, queuedDurationMs(inItem),
                     geometry.outStart, geometry.outEnd, geometry.inStart, geometry.ratio,
@@ -2139,7 +2152,7 @@ class CrossfadeController(
             // the interpolated clock used by the faders, before changing session roles.
             val span = effectiveFadeSpan(into)
             val axisMs = if (render.advanced) span * mediaRatio.toFloat() else span.toFloat()
-            val elapsed = (into.currentPosition - incomingCueTimeMs).coerceAtLeast(0L).toFloat()
+            val elapsed = (into.currentPosition - audibleCueMs).coerceAtLeast(0L).toFloat()
             val remaining = out.duration.takeIf { it != C.TIME_UNSET && it > 0L }?.minus(out.currentPosition)
             val endProgress = remaining?.let { (span - it).toFloat() / span } ?: 0f
             val progress = maxOf(elapsed / axisMs, endProgress).coerceIn(0f, 1f)
@@ -2235,12 +2248,7 @@ class CrossfadeController(
     }
 
     private fun effectiveFadeSpan(player: ExoPlayer): Long =
-        FadeSpan.effective(
-            fadeMs,
-            player.duration,
-            incomingCueTimeMs,
-            ((planInFlight?.coveredLeadInSeconds ?: 0.0) * 1000).roundToLong(),
-        )
+        FadeSpan.effective(audibleFadeMs, player.duration, audibleCueMs)
 
     /**
      * The crossfade proper.
@@ -2276,7 +2284,10 @@ class CrossfadeController(
         // landing as an abrupt cut, which is precisely the failure a cued
         // transition is supposed to avoid.
         val span = effectiveFadeSpan(player)
-        val elapsed = (inClock.read(player) - incomingCueTimeMs).coerceAtLeast(0.0).toFloat()
+        // From the audible start: through a covered lead-in the elapsed time
+        // stays at zero, so the outgoing track holds full level over the
+        // incoming silence and the handoff comes over incoming audio.
+        val elapsed = (inClock.read(player) - audibleCueMs).coerceAtLeast(0.0).toFloat()
         // Advanced: [fadeMs] is outgoing time, and a stretched incoming track
         // covers `rate` times as much of its own timeline in it — unscaled, a
         // 4% stretch finished the blend 4% early and left the incoming drop
@@ -2435,9 +2446,9 @@ class CrossfadeController(
     }
 
     private fun mixGeometry(spanMs: Long): MixGeometry {
-        val (outStart, outEnd) = FadeSpan.outgoingOverlap(fadeEndMs, fadeMs, spanMs)
+        val (outStart, outEnd) = FadeSpan.outgoingOverlap(fadeEndMs, audibleFadeMs, spanMs)
         val ratio = if (render.advanced) mediaRatio else 1.0
-        val inStart = incomingCueTimeMs / 1000.0
+        val inStart = audibleCueMs / 1000.0
         return MixGeometry(outStart, outEnd, inStart, inStart + (outEnd - outStart) * ratio, ratio)
     }
 
@@ -2627,9 +2638,12 @@ class CrossfadeController(
     ) {
         if (!AppSettings.mixViewOpen.value || AppSettings.smartMixView.value != null) return
         mixPreviewAt = SystemClock.elapsedRealtime()
-        val outStart = plan.transitionStart
+        // The audible overlap, as the blend will draw it: a covered lead-in
+        // is silence on the incoming side, with nothing fading over it.
+        val leadIn = plan.coveredLeadInSeconds.coerceIn(0.0, plan.fadeSeconds)
+        val outStart = plan.transitionStart + leadIn
         val outEnd = maxOf(plan.transitionEnd, outStart + 0.5)
-        val inStart = plan.incomingCueTime
+        val inStart = plan.incomingCueTime + leadIn
         val ratio = plan.incomingPlaybackRate / plan.outgoingPlaybackRate.coerceAtLeast(0.01)
         val geometry = MixGeometry(outStart, outEnd, inStart, inStart + (outEnd - outStart) * ratio, ratio)
         val currentAnalysing = state.current == TrackAnalysisState.WAITING || state.current == TrackAnalysisState.ANALYSING
@@ -2659,7 +2673,8 @@ class CrossfadeController(
         val running = render
         render = planned
         val samples = MIX_VIEW_FADER_POINTS
-        val wallSpan = (plan.fadeMs * if (planned.advanced) ratio else 1.0).toFloat()
+        val audibleMs = FadeSpan.audible(plan.fadeMs, 0L, (plan.coveredLeadInSeconds * 1000).roundToLong()).first
+        val wallSpan = (audibleMs * if (planned.advanced) ratio else 1.0).toFloat()
         val fadeOut: FloatArray
         val fadeIn: FloatArray
         try {
@@ -3813,6 +3828,7 @@ class CrossfadeController(
         outgoingItemIndex = C.INDEX_UNSET
         queuedItemCount = 0
         incomingCueTimeMs = 0L
+        coveredLeadInMs = 0L
         incomingPlaybackRate = 1.0
         outgoingPlaybackRate = 1.0
         rampSteps = 0
@@ -5125,14 +5141,22 @@ internal object FadeSpan {
      * left after its cue, so a long fade into a short track does not swallow it.
      * An unknown duration (zero or [C.TIME_UNSET]) leaves the plan as it is.
      */
-    fun effective(fadeMs: Long, incomingDurationMs: Long, cueMs: Long, coveredLeadInMs: Long = 0L): Long {
-        // A lead-in the fade opens early to cover is silence on the incoming
-        // side: the cap is on the audible part, measured from where the
-        // incoming audio starts, and the lead-in is added back whole.
-        val leadIn = coveredLeadInMs.coerceIn(0L, fadeMs.coerceAtLeast(0L))
-        val audibleFrom = cueMs + leadIn
-        val incomingCap = if (incomingDurationMs > 0L) (incomingDurationMs - audibleFrom).coerceAtLeast(0L) / 3 else Long.MAX_VALUE
-        return (leadIn + minOf(fadeMs - leadIn, incomingCap)).coerceAtLeast(1L)
+    fun effective(fadeMs: Long, incomingDurationMs: Long, cueMs: Long): Long {
+        val incomingCap = if (incomingDurationMs > 0L) (incomingDurationMs - cueMs).coerceAtLeast(0L) / 3 else Long.MAX_VALUE
+        return minOf(fadeMs, incomingCap).coerceAtLeast(1L)
+    }
+
+    /**
+     * The audible part of a [fadeMs] fade cued at [cueMs] that opens
+     * [coveredLeadInMs] early over the incoming track's lead-in silence: its
+     * length, and where on the incoming timeline it starts. The fade, its
+     * cap ([effective]) and its handoff run on this part alone, so it still
+     * ends on the mix anchor with the whole of it over incoming audio. At
+     * least a millisecond is left audible; no lead-in leaves both unchanged.
+     */
+    fun audible(fadeMs: Long, cueMs: Long, coveredLeadInMs: Long): Pair<Long, Long> {
+        val leadIn = coveredLeadInMs.coerceIn(0L, (fadeMs - 1L).coerceAtLeast(0L))
+        return (fadeMs - leadIn) to (cueMs + leadIn)
     }
 
     /**
