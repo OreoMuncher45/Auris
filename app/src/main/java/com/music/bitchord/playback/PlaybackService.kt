@@ -11710,6 +11710,13 @@ class PlaybackService : MediaLibraryService() {
                         cacheSharedSongs(local)
                         resolved.addAll(local.map { it.toMediaItem() })
                     }
+                    // A row the queue itself handed back — moved into Next in
+                    // queue, or restored by Undo — carries its entry id and
+                    // tier. Those are the queue's, not the catalogue's: rebuilt
+                    // from a cached song it would lose both. Taken as handed.
+                    isHandedBackQueueRow(item.queueEntryId, searchQuery) -> {
+                        resolved.add(item.toSong().toMediaItem())
+                    }
                     // The track the controller named, with what is known of it.
                     // Known from the session's own reads, those details are the
                     // session's: after a switch the item goes as it was handed over.
