@@ -6,6 +6,7 @@ import android.util.Log
 import com.music.bitchord.data.Http
 import com.music.bitchord.data.settings.AppSettings
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -98,12 +99,15 @@ object AutomixModels {
     /** The one fetch attempt waiting for a failure's cooldown to run out. */
     private var retryJob: Job? = null
 
+    /** A request kept while a transfer ran: merged flags, and the [generation] it was asked in. */
+    private data class PendingRequest(val force: Boolean, val explicit: Boolean, val generation: Int)
+
     /**
-     * A request that came in while a transfer was running, as (force,
-     * explicit), merged: run once the transfer ends, so one that ended early
-     * (offline mode, a failure) is asked about again rather than dropped.
+     * A request that came in while a transfer was running, merged: run once
+     * the transfer ends, so one that ended early (offline mode, a failure) is
+     * asked about again rather than dropped — unless a Delete came since.
      */
-    private var pendingRequest: Pair<Boolean, Boolean>? = null
+    private var pendingRequest: PendingRequest? = null
 
     /**
      * Called once at launch. Settles whether the models are already here and,
@@ -221,8 +225,16 @@ object AutomixModels {
             ALL.any { file.name.startsWith("${it.fileName}.unpack-") || file.name == "${it.fileName}.sha256" }
         }?.toList().orEmpty()
 
-    /** Whether any model file is on disk, whole or not: Delete still has something to free. */
-    fun anyOnDisk(): Boolean = ALL.any { fileFor(it)?.exists() == true }
+    /**
+     * Whether any model file is on disk, whole or not — a finished model, or
+     * the `.part` of one a stopped process was still writing: Delete still
+     * has something to free.
+     */
+    fun anyOnDisk(): Boolean = filesDir?.let(::anyOnDiskIn) ?: false
+
+    internal fun anyOnDiskIn(dir: File): Boolean = ALL.any { model ->
+        File(dir, model.fileName).exists() || File(dir, "${model.fileName}.part").exists()
+    }
 
     /** Where an extracted model records the digest of the weights it was unpacked from. */
     private fun digestFileOf(file: File): File = File(file.parentFile, "${file.name}.sha256")
@@ -257,8 +269,12 @@ object AutomixModels {
         synchronized(lock) {
             if (filesDir == null) return
             if (job?.isActive == true) {
-                val (wasForce, wasExplicit) = pendingRequest ?: (false to false)
-                pendingRequest = (wasForce || force) to (wasExplicit || explicit)
+                val kept = pendingRequest
+                pendingRequest = PendingRequest(
+                    force = force || kept?.force == true,
+                    explicit = explicit || kept?.explicit == true,
+                    generation = generation,
+                )
                 return
             }
             if (ALL.all(::isPresent)) {
@@ -301,21 +317,31 @@ object AutomixModels {
                     return
                 }
             }
-            job = scope.launch {
+            // Started only once it is [job], so its `finally` can never run
+            // before the assignment and see a job that is not itself.
+            val transfer = scope.launch(start = CoroutineStart.LAZY) {
                 try {
                     fetchMissing()
                 } finally {
-                    // After this job, not inside it: [request] sees it finished.
-                    val next = synchronized(lock) { pendingRequest.also { pendingRequest = null } }
-                    if (next != null) {
-                        val finished = coroutineContext[Job]
-                        scope.launch {
-                            finished?.join()
-                            request(force = next.first, explicit = next.second)
+                    // Under the lock, in one step: the transfer stops counting
+                    // as running, and the request kept meanwhile is taken and
+                    // run. A request after this sees no transfer and starts its
+                    // own; none can land in between and be left behind, and no
+                    // Delete can slip in before the replay. One kept from
+                    // before a Delete is dropped: the models were removed on
+                    // purpose. (The lock is reentrant, so [request] may take it.)
+                    synchronized(lock) {
+                        job = null
+                        val next = pendingRequest
+                        pendingRequest = null
+                        if (next != null && next.generation == generation) {
+                            request(force = next.force, explicit = next.explicit)
                         }
                     }
                 }
             }
+            job = transfer
+            transfer.start()
         }
     }
 
