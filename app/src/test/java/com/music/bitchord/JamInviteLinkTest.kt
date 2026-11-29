@@ -93,6 +93,44 @@ class JamInviteLinkTest {
     }
 
     @Test
+    fun `reads every web link exactly as the shared parser does`() {
+        val origin = "https://bitchord.kushagrasingh.in"
+        listOf(
+            "$origin/invite/ABC123",
+            "$origin/invite/abc123",
+            "HTTPS://BITCHORD.KUSHAGRASINGH.IN/INVITE/ABC123",
+            "$origin/invite/ABC123?from=share",
+            "$origin/invite/ABC123#top",
+            "  $origin/invite/ABC123  ",
+            // Non-ASCII characters that upper-case into ASCII, and non-ASCII letters and digits.
+            "$origin/invite/\u00DFabcd",
+            "$origin/invite/\u00DFabcde",
+            "$origin/invite/\uFB01abcd",
+            "$origin/invite/\u017Fabcde",
+            "$origin/invite/\u212AABCDE",
+            "$origin/invite/\u00C9ABCDE",
+            "$origin/invite/\u0661\u0662ABCD",
+            "http\u017F://bitchord.kushagrasingh.in/invite/ABC123",
+            "https://bitchord.\u212Aushagrasingh.in/invite/ABC123",
+            "$origin/invite/%41BC123",
+            "$origin/invite/ABC123/",
+        ).forEach { link ->
+            assertEquals(link, com.music.bitchord.data.listentogether.JamInvite.parse(link), JamInviteLink.parse(link))
+        }
+        assertNull(JamInviteLink.parse("$origin/invite/\u00DFabcd"))
+        assertNull(JamInviteLink.parse("$origin/invite/\u212AABCDE"))
+    }
+
+    @Test
+    fun `a scheme link refuses a non-ascii code rather than normalising it`() {
+        assertNull(JamInviteLink.parseInvite("bitchord://party/\u00DFabcd"))
+        assertNull(JamInviteLink.parseInvite("bitchord://party/%C3%9Fabcd"))
+        assertNull(JamInviteLink.parseInvite("bitchord://party/ABC\u00C9123"))
+        assertNull(JamInviteLink.parseInvite("bitchord://party?code=\uFB01abcd"))
+        assertEquals("ABC123", JamInviteLink.parseInvite("bitchord://party/ABC-123")?.code)
+    }
+
+    @Test
     fun `builds the canonical share URL`() {
         assertEquals(
             "https://bitchord.kushagrasingh.in/invite/ABC123",
@@ -621,5 +659,15 @@ class JamInviteLinkTest {
         assertEquals("Job A's late publication must be dropped", "https://server-b.example.com", currentEffective)
         assertEquals(ServerConnectionState.CustomOnline(25L), currentState)
     }
-}
 
+    /** A '?' inside the fragment is not a query: it must not pick the server. */
+    @Test
+    fun `a server named only in the fragment is ignored`() {
+        val base = "https://bitchord.kushagrasingh.in/invite/ABC123"
+        val inFragment = JamInviteLink.parseInvite("$base#top?server=https%3A%2F%2Fother.example")
+        assertEquals("ABC123", inFragment?.code)
+        assertNull(inFragment?.serverUrl)
+        val real = JamInviteLink.parseInvite("$base?server=https%3A%2F%2Fother.example#top")
+        assertEquals("https://other.example", real?.serverUrl)
+    }
+}

@@ -113,6 +113,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import com.music.bitchord.ui.player.bestPartPlayedAgain
 import com.music.bitchord.ui.player.bestPartTrackChanged
+import com.music.bitchord.ui.player.watchBestPartHeardWhilePlaying
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -1306,6 +1307,11 @@ internal fun BitChordApp(
             id?.let(::bestPartTrackChanged)
         }
     }
+    // And its crossing is marked here too, for the same reason: a best part
+    // heard while the player is closed stays heard when it reopens.
+    LaunchedEffect(player) {
+        watchBestPartHeardWhilePlaying({ player.song?.videoId }, player.position)
+    }
     // Repeat One plays the same track again: a new play, which offers its best
     // part again. Only Media3's repeat transition counts, never a seek back.
     DisposableEffect(controller) {
@@ -2091,6 +2097,14 @@ internal fun BitChordApp(
                 // Cancel any armed crossfade/AutoPlay work and erase the old
                 // cold-start snapshot before the visible queue is replaced.
                 activeController.beginRadioQueue()
+                // beginRadioQueue waits on the service: a play requested
+                // meanwhile owns the queue, and the in-place splice below has
+                // no other generation check. The snapshot is already erased,
+                // so re-commit what still plays, as the superseded path does.
+                if (request != playRequestGeneration) {
+                    activeController.commitRadioQueue()
+                    return@launch
+                }
                 val currentIndex = activeController.currentMediaItemIndex
                 val currentItem = activeController.currentMediaItem
                 if (currentIndex >= 0 && currentItem?.mediaId == seed.videoId) {
@@ -3262,6 +3276,8 @@ internal fun BitChordApp(
             isPlaying = player.isPlaying,
             isLoading = playPauseBusy,
             position = player.position,
+            // Watched from the root for as long as anything plays: see above.
+            watchesBestPartHeard = false,
             durationMs = player.durationMs,
             audioVersionSwitching = versions.switchingAudioVersion,
             qualityUpgraded = player.isQualityUpgraded,
@@ -6024,12 +6040,7 @@ private fun RootPage(
             onSongLongPress = { pageActions.openSongMenu(withAlbum(it)) },
             onSongSwipe = pageActions.onSongSwipe,
             onPlay = { songs ->
-                if (songs.isNotEmpty()) {
-                    // Play is the release in order, so a shuffle left on
-                    // from the last queue goes off before this one is built.
-                    setShuffleForNextQueue(false)
-                    pageActions.playBrowsePage(page, songs, 0)
-                }
+                playReleaseInOrder(songs) { inOrder, from -> pageActions.playBrowsePage(page, inOrder, from) }
             },
             onShuffle = { songs ->
                 pageActions.playBrowsePageShuffled(page, songs)
@@ -6798,6 +6809,17 @@ private data class PageActions(
  */
 private fun setShuffleForNextQueue(on: Boolean) {
     QueueShuffle.requestForNextQueue(on)
+}
+
+/**
+ * A release header's Play button: the release in its own order from the top,
+ * so a shuffle left on from the last queue is asked off for the queue [play]
+ * builds (`playFrom` takes the request, `playSongs` applies it).
+ */
+internal fun playReleaseInOrder(songs: List<Song>, play: (List<Song>, Int) -> Unit) {
+    if (songs.isEmpty()) return
+    setShuffleForNextQueue(false)
+    play(songs, 0)
 }
 
 /**

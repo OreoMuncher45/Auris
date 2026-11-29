@@ -1571,7 +1571,7 @@
     <string name="download_liked_songs">Tải xuống bài hát đã thích</string>
     <string name="download_liked_songs_subtitle">Tải xuống nhạc đã thích và mọi bài hát bạn thích từ giờ trở đi</string>
     <string name="show_best_part">Nút Best Part</string>
-    <string name="show_best_part_subtitle">Chuyển đến đoạn được nghe lại nhiều nhất của bài hát</string>
+    <string name="show_best_part_subtitle">Chuyển đến đoạn hay nhất của bài hát: đoạn được nghe lại nhiều nhất, hoặc điệp khúc</string>
     <string name="automix_art_transition">Art transition</string>
     <string name="automix_art_transition_subtitle">Smoothly blends cover art between tracks during AutoMix.</string>
     <string name="automix_mini_art_transition">Mini-player art transition</string>

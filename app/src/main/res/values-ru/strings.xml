@@ -1686,7 +1686,7 @@
     <string name="download_liked_songs">Скачивать понравившиеся треки</string>
     <string name="download_liked_songs_subtitle">Скачивает понравившиеся треки и каждый трек, который вам понравится в дальнейшем</string>
     <string name="show_best_part">Кнопка Best Part</string>
-    <string name="show_best_part_subtitle">Переход к самому часто переслушиваемому моменту песни</string>
+    <string name="show_best_part_subtitle">Переход к лучшему моменту песни: наиболее часто переслушиваемому или припеву</string>
     <string name="automix_art_transition">Art transition</string>
     <string name="automix_art_transition_subtitle">Smoothly blends cover art between tracks during AutoMix.</string>
     <string name="automix_mini_art_transition">Mini-player art transition</string>

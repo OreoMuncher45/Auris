@@ -1611,7 +1611,7 @@
     <string name="download_liked_songs">Beğenilen şarkıları indir</string>
     <string name="download_liked_songs_subtitle">Beğendiğin müzikleri ve bundan sonra beğendiğin her şarkıyı indirir</string>
     <string name="show_best_part">Best Part düğmesi</string>
-    <string name="show_best_part_subtitle">Şarkının en çok tekrar dinlenen kısmına atla</string>
+    <string name="show_best_part_subtitle">Şarkının en iyi kısmına atla: en çok tekrar dinlenen kısım ya da nakarat</string>
     <string name="automix_art_transition">Art transition</string>
     <string name="automix_art_transition_subtitle">Smoothly blends cover art between tracks during AutoMix.</string>
     <string name="automix_mini_art_transition">Mini-player art transition</string>
