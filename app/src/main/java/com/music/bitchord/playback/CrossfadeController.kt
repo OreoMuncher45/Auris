@@ -820,6 +820,19 @@ class CrossfadeController(
         }
     }
 
+    /**
+     * The session's queue was edited. Paused, the ticker that plans the seek
+     * bar's Automix marker stops after [PAUSED_MARKER_TICKS], so an edit that
+     * removed the next track would leave the marker describing a transition
+     * into it until play: the marker is re-planned now instead.
+     */
+    fun onQueueChanged(player: ExoPlayer) {
+        checkAutoMixVisualTimeline(player)
+        if (phase != Phase.IDLE || player.isPlaying || !AppSettings.smartFadeEnabled.value) return
+        pausedMarkerAt = 0L
+        ensureTicker()
+    }
+
     private val listener = object : Player.Listener {
         override fun onPositionDiscontinuity(
             oldPosition: Player.PositionInfo,
@@ -1829,7 +1842,9 @@ class CrossfadeController(
             val inItem = items.getOrNull(nextIndex)
             if (outItem != null && inItem != null) {
                 val outDuration = out.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
-                val geometry = mixGeometry()
+                // The planned span: the incoming duration is not known yet, and a
+                // fade it later tightens draws a window inside this one.
+                val geometry = mixGeometry(fadeMs)
                 prefetchMixWaves(
                     outItem, inItem, outDuration, queuedDurationMs(inItem),
                     geometry.outStart, geometry.outEnd, geometry.inStart, geometry.ratio,
@@ -2192,14 +2207,8 @@ class CrossfadeController(
         return true
     }
 
-    private fun effectiveFadeSpan(player: ExoPlayer): Long {
-        val remainingIncoming = player.duration
-            .takeIf { it != C.TIME_UNSET && it > 0L }
-            ?.minus(incomingCueTimeMs)
-            ?.coerceAtLeast(0L)
-        val incomingCap = remainingIncoming?.div(3) ?: Long.MAX_VALUE
-        return minOf(fadeMs, incomingCap).coerceAtLeast(1L)
-    }
+    private fun effectiveFadeSpan(player: ExoPlayer): Long =
+        FadeSpan.effective(fadeMs, player.duration, incomingCueTimeMs)
 
     /**
      * The crossfade proper.
@@ -2291,6 +2300,10 @@ class CrossfadeController(
         AutoMixVisualFeed.advance(visualGeneration, visualTime, visualEnd)
         if (progress >= 1f) AutoMixVisualFeed.complete(visualGeneration)
         publishBlend(out, player)
+        // The incoming duration often arrives after the view went up, tightening
+        // the span: redrawn when it moves, or the overlap stays planned-length and
+        // the progress, measured against the real span, runs ahead of it.
+        if (span != mixViewSpanMs && mixViewIds != null) publishMixView(out, player)
         if (AppSettings.smartMixView.value != null) AppSettings.smartMixProgress.value = progress
         rideFilters(incomingAt, outgoingAt)
 
@@ -2376,8 +2389,9 @@ class CrossfadeController(
 
     /**
      * The overlap on each track's own timeline, as the mix popup draws it,
-     * and the context shown either side of it. Fixed by the plan, so arming
-     * and the blend agree on it.
+     * and the context shown either side of it. Sized from the span the fade
+     * really runs on (see [FadeSpan]), so the popup's progress fills it in step
+     * with the blend.
      */
     private class MixGeometry(val outStart: Double, val outEnd: Double, val inStart: Double, val inEnd: Double, val ratio: Double) {
         val outSpan get() = outEnd - outStart
@@ -2388,9 +2402,8 @@ class CrossfadeController(
         val inTo get() = inEnd + context * ratio
     }
 
-    private fun mixGeometry(): MixGeometry {
-        val outEnd = fadeEndMs / 1000.0
-        val outStart = outEnd - (fadeMs / 1000.0).coerceAtLeast(0.5)
+    private fun mixGeometry(spanMs: Long): MixGeometry {
+        val (outStart, outEnd) = FadeSpan.outgoingOverlap(fadeEndMs, fadeMs, spanMs)
         val ratio = if (render.advanced) mediaRatio else 1.0
         val inStart = incomingCueTimeMs / 1000.0
         return MixGeometry(outStart, outEnd, inStart, inStart + (outEnd - outStart) * ratio, ratio)
@@ -2526,6 +2539,9 @@ class CrossfadeController(
 
     /** The media ids of the blend [AppSettings.smartMixView] is showing. */
     private var mixViewIds: Pair<String, String>? = null
+
+    /** The fade span the published mix view was drawn on, so [driveFade] redraws it if that span moves. */
+    private var mixViewSpanMs = 0L
 
     /** The media ids of the pair [AppSettings.smartMixPreview] lays out. */
     private var mixPreviewIds: Pair<String, String>? = null
@@ -2675,14 +2691,16 @@ class CrossfadeController(
         val plan = planInFlight ?: return
         val outItem = out.currentMediaItem ?: return
         val inItem = into.currentMediaItem ?: return
-        val geometry = mixGeometry()
+        val span = effectiveFadeSpan(into)
+        mixViewSpanMs = span
+        val geometry = mixGeometry(span)
         val outStart = geometry.outStart
         val outEnd = geometry.outEnd
         val outSpan = geometry.outSpan
         val beatSeconds = plan.beatSeconds
         val beats = if (beatSeconds > 0) (outSpan / beatSeconds).roundToInt() else 0
         val marks = beatMarks(outgoingAnalysis, outStart, outEnd, beatSeconds)
-        val wallSpan = (fadeMs * if (render.advanced) mediaRatio else 1.0).toFloat()
+        val wallSpan = (span * if (render.advanced) mediaRatio else 1.0).toFloat()
         val samples = MIX_VIEW_FADER_POINTS
         val fadeOut = FloatArray(samples) { outgoingLevel(it / (samples - 1f), wallSpan).coerceIn(0f, 1f) }
         val fadeIn = FloatArray(samples) { mixRise(it / (samples - 1f)).coerceIn(0f, 1f) }
@@ -5033,4 +5051,33 @@ class CrossfadeController(
         /** A retired sink has long stopped rendering by then. */
         const val LOOP_RENDERER_CLOSE_DELAY_MS = 1_500L
     }
+}
+
+/**
+ * How long a fade really runs, and where that puts it on the outgoing track.
+ * [CrossfadeController]'s faders and its mix popup both read this, so the
+ * overlap drawn is the one heard.
+ */
+internal object FadeSpan {
+    /**
+     * The planned [fadeMs], tightened to a third of what the incoming track has
+     * left after its cue, so a long fade into a short track does not swallow it.
+     * An unknown duration (zero or [C.TIME_UNSET]) leaves the plan as it is.
+     */
+    fun effective(fadeMs: Long, incomingDurationMs: Long, cueMs: Long): Long {
+        val incomingCap = if (incomingDurationMs > 0L) (incomingDurationMs - cueMs).coerceAtLeast(0L) / 3 else Long.MAX_VALUE
+        return minOf(fadeMs, incomingCap).coerceAtLeast(1L)
+    }
+
+    /**
+     * The overlap on the outgoing timeline, in seconds, as start to end. It opens
+     * where the plan's fade does — [fadeEndMs] less [fadeMs] — and lasts [spanMs];
+     * at least [MIN_VIEW_SECONDS] wide, so a near-cut still has something to draw.
+     */
+    fun outgoingOverlap(fadeEndMs: Long, fadeMs: Long, spanMs: Long): Pair<Double, Double> {
+        val end = (fadeEndMs - fadeMs + spanMs) / 1000.0
+        return (end - (spanMs / 1000.0).coerceAtLeast(MIN_VIEW_SECONDS)) to end
+    }
+
+    private const val MIN_VIEW_SECONDS = 0.5
 }
