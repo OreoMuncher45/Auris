@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.ColumnScope
 import android.media.AudioFormat
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -50,6 +51,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.music.bitchord.R
@@ -197,18 +199,25 @@ internal fun PlaybackSettings(
                 )
                 // The action sits under the description rather than on the
                 // right, where it squeezed the title and the text.
-                AutomixModels.State.Failed -> SettingsRow(
-                    icon = Icons.Rounded.Download,
-                    title = automixModelTitle,
-                    subtitleContent = {
-                        SubtitleWithAction(
-                            stringResource(R.string.automix_models_failed),
-                            stringResource(R.string.retry),
-                        )
-                    },
-                    onClick = AutomixModels::download,
-                    trailing = {},
-                )
+                AutomixModels.State.Failed -> {
+                    // A download that failed part-way keeps the model it did
+                    // finish: Delete stays on offer beside Retry to free it.
+                    val partial = remember(model) { AutomixModels.anyOnDisk() }
+                    SettingsRow(
+                        icon = Icons.Rounded.Download,
+                        title = automixModelTitle,
+                        subtitleContent = {
+                            SubtitleWithAction(
+                                stringResource(R.string.automix_models_failed),
+                                stringResource(R.string.retry),
+                                secondAction = if (partial) stringResource(R.string.delete) else null,
+                                onSecondAction = { confirmDeleteAutomixModel = true },
+                            )
+                        },
+                        onClick = AutomixModels::download,
+                        trailing = {},
+                    )
+                }
                 AutomixModels.State.Ready -> SettingsRow(
                     icon = Icons.Rounded.DownloadDone,
                     title = automixModelTitle,
@@ -518,6 +527,9 @@ private fun SubtitleWithAction(
     subtitle: String,
     action: String,
     actionColor: Color = MaterialTheme.colorScheme.primary,
+    /** A second action after [action], in the error colour, with its own tap; the row's tap stays [action]'s. */
+    secondAction: String? = null,
+    onSecondAction: () -> Unit = {},
 ) {
     Text(
         text = subtitle,
@@ -525,13 +537,23 @@ private fun SubtitleWithAction(
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         maxLines = 5,
     )
-    Text(
-        text = action,
-        style = MaterialTheme.typography.bodyMedium,
-        fontWeight = FontWeight.Medium,
-        color = actionColor,
-        modifier = Modifier.padding(top = 6.dp),
-    )
+    Row(modifier = Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+        Text(
+            text = action,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.Medium,
+            color = actionColor,
+        )
+        if (secondAction != null) {
+            Text(
+                text = secondAction,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.clickable(role = Role.Button, onClick = onSecondAction),
+            )
+        }
+    }
 }
 
 /** The Automix performance picker, opened on its row, with its warning kept whole at the head. */

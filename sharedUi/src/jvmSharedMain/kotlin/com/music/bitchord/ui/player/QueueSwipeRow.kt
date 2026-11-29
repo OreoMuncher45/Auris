@@ -84,6 +84,8 @@ private class SwipeMotion(val track: QueueTrack) {
     var collapse by mutableFloatStateOf(1f)
     var alpha by mutableFloatStateOf(1f)
     var committing by mutableStateOf(false)
+    /** The released edit has been handed to the queue (or refused); set once. */
+    var dispatched = false
     var dragging = false
     var armed = false
 }
@@ -135,6 +137,24 @@ internal fun QueueSwipeRow(
     fun actionAt(offset: Float): QueueSwipeAction =
         if ((offset < 0f) == ltr) QueueSwipeAction.REMOVE else QueueSwipeAction.QUEUE
 
+    /**
+     * Hands a released swipe's edit to the queue, once. Plain and synchronous,
+     * so it can also run from the animation's `finally`: the row leaving
+     * composition mid-slide cancels the animation, never the edit.
+     */
+    fun dispatch(motion: SwipeMotion, action: QueueSwipeAction): Boolean {
+        if (motion.dispatched) return false
+        motion.dispatched = true
+        return holder.enabled && holder.canCommit(motion.track, action) &&
+            try {
+                holder.onCommit(motion.track, action)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                false
+            }
+    }
+
     fun settle(motion: SwipeMotion, cancelled: Boolean) {
         if (!motion.dragging) return
         motion.dragging = false
@@ -162,14 +182,7 @@ internal fun QueueSwipeRow(
                             motion.collapse = value
                         }
                     }
-                    val accepted = holder.enabled && holder.canCommit(motion.track, action) &&
-                        try {
-                            holder.onCommit(motion.track, action)
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (_: Exception) {
-                            false
-                        }
+                    val accepted = dispatch(motion, action)
                     if (accepted && action == QueueSwipeAction.REMOVE) {
                         // The row is on its way out; the list disposes it, and
                         // this scope with it. Only if that never happens does
@@ -195,6 +208,9 @@ internal fun QueueSwipeRow(
                     motion.offset = value
                 }
             } finally {
+                // Cancelled before the edit went (the row scrolled out of the
+                // list and took this scope with it): the release still counts.
+                if (commit && !motion.dispatched) dispatch(motion, action)
                 // A newer drag owns the row now; leave its motion alone.
                 if (holder.generation == generation) holder.motion = null
             }
@@ -243,6 +259,11 @@ internal fun QueueSwipeRow(
                     detectHorizontalDragGestures(
                         onDragStart = {
                             val current = holder.track ?: return@detectHorizontalDragGestures
+                            // A released swipe still on its way to the queue
+                            // keeps the row until its edit is handed over.
+                            if (holder.motion?.let { it.committing && !it.dispatched } == true) {
+                                return@detectHorizontalDragGestures
+                            }
                             holder.generation++
                             holder.job?.cancel()
                             val started = holder.motion?.takeIf { !it.committing && it.track.key == current.key }
