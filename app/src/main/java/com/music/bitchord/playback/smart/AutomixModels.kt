@@ -99,6 +99,13 @@ object AutomixModels {
     private var retryJob: Job? = null
 
     /**
+     * A request that came in while a transfer was running, as (force,
+     * explicit), merged: run once the transfer ends, so one that ended early
+     * (offline mode, a failure) is asked about again rather than dropped.
+     */
+    private var pendingRequest: Pair<Boolean, Boolean>? = null
+
+    /**
      * Called once at launch. Settles whether the models are already here and,
      * whenever Automix is (or becomes) on without them, starts fetching them
      * as soon as the connection allows it.
@@ -248,7 +255,12 @@ object AutomixModels {
      */
     private fun request(force: Boolean, explicit: Boolean) {
         synchronized(lock) {
-            if (filesDir == null || job?.isActive == true) return
+            if (filesDir == null) return
+            if (job?.isActive == true) {
+                val (wasForce, wasExplicit) = pendingRequest ?: (false to false)
+                pendingRequest = (wasForce || force) to (wasExplicit || explicit)
+                return
+            }
             if (ALL.all(::isPresent)) {
                 _state.value = State.Ready
                 return
@@ -289,7 +301,21 @@ object AutomixModels {
                     return
                 }
             }
-            job = scope.launch { fetchMissing() }
+            job = scope.launch {
+                try {
+                    fetchMissing()
+                } finally {
+                    // After this job, not inside it: [request] sees it finished.
+                    val next = synchronized(lock) { pendingRequest.also { pendingRequest = null } }
+                    if (next != null) {
+                        val finished = coroutineContext[Job]
+                        scope.launch {
+                            finished?.join()
+                            request(force = next.first, explicit = next.second)
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -370,6 +396,9 @@ object AutomixModels {
         val part = File(target.parentFile, "${model.fileName}.part")
         val url = RELEASE_URL + model.fileName
         val request = Request.Builder().url(url).build()
+        // Before the request as well as between reads: a model that starts
+        // after offline mode came on is not fetched at all.
+        if (offlineNow()) throw OfflineStop()
         Log.i(TAG, "Fetching $url")
         try {
             Http.client.newCall(request).execute().use { response ->

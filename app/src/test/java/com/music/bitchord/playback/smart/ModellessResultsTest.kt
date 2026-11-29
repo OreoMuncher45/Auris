@@ -127,4 +127,17 @@ class ModellessResultsTest {
         results.release("a", claims) { null }
         assertEquals(800_000L, claims[headAttemptKey("a", "copy")])
     }
+
+    @Test
+    fun `dropping a provisional whole-track result clears its provisional mark`() {
+        val modelless = ModellessResults()
+        val dsp = analysis("a")
+        val results = cacheOf("a" to dsp)
+        val provisional = mutableSetOf("a")
+        modelless.record("a", dsp, "a#opus")
+
+        modelless.drop(results, mutableSetOf("a#opus"), mutableMapOf("a" to "a#opus"), provisional, mutableMapOf())
+
+        assertTrue(provisional.isEmpty())
+    }
 }
