@@ -414,6 +414,8 @@ class SleepTimerFadeTest {
         val seen = mutableListOf<SleepTimer.Schedule?>()
         val job = launch { SleepTimer.schedule(fade).collect { seen += it } }
         try {
+            // Let the collector start, so it sees "no timer" first.
+            runCurrent()
             SleepTimer.deadline.value = 900_000L
             runCurrent()
             fade.value = true
