@@ -343,6 +343,19 @@ object Downloads {
     private val running = LinkedHashMap<String, Job?>()
 
     /**
+     * Which claim each [running] entry is: a number [takeNextClaim] hands the
+     * worker, so its [onRunning] and [onIdle] act only on its own claim. A
+     * cancelled track asked for again can be claimed by another worker before
+     * the first one reports; the job alone can't tell the two apart in the gap
+     * before a job is attached. Same keys as [running]. Under [lock].
+     */
+    private val claims = HashMap<String, Long>()
+    private var claimCounter = 0L
+
+    /** A track a worker took off the queue, and which claim on it is the worker's. */
+    internal class Claim(val song: Song, val number: Long)
+
+    /**
      * Queued tracks whose service start is still unanswered, to how many
      * enqueue calls are waiting on that answer. Guarded by [lock].
      *
@@ -609,10 +622,14 @@ object Downloads {
         if (!AppSettings.downloadsAllowedNow && id !in fromCache) {
             // Distinct from the duplicate-tap no-op below: nothing is in flight
             // here to leave alone, and a refusal nobody is told about reads as a
-            // dead button. A download already queued or running started on a
-            // connection that allowed it and is none of this check's business.
-            val inFlight = _active.value[id]
-            if (inFlight !is DownloadState.Queued && inFlight !is DownloadState.Running) {
+            // dead button. A download already queued, starting or running
+            // started on a connection that allowed it and is none of this
+            // check's business, but this ask still joins it, as [enqueueBatch]
+            // has it, so a sync pass's rollback can't take it back.
+            val inFlight = synchronized(lock) {
+                (id in pending || id in running || id in starting).also { if (it) adopt(id) }
+            }
+            if (!inFlight) {
                 DownloadSession.queued(song, from)
                 fail(id, WIFI_ONLY_REFUSAL)
             }
@@ -792,6 +809,12 @@ object Downloads {
         fromCache += videoIds
     }
 
+    /** Undoes [preferCachedCopy] alone, leaving the queue as it is: for tests of the Wi-Fi rule. */
+    @androidx.annotation.VisibleForTesting
+    internal fun forgetCachedCopyPreference(videoIds: Collection<String>) {
+        fromCache.removeAll(videoIds.toSet())
+    }
+
     /** Whether [videoId] was asked for from the song cache; a set lookup, safe on the main thread. */
     fun wantsCachedCopy(videoId: String): Boolean = videoId in fromCache
 
@@ -832,7 +855,7 @@ object Downloads {
         if (ours.isEmpty()) return
         val gone = HashSet<String>(ours.size * 2)
         val jobs = synchronized(lock) {
-            ours.mapNotNull { id ->
+            val jobs = ours.mapNotNull { id ->
                 val admission = admissions[id]
                 if (admission == null || admission.adopted || admission.token != enqueued.tokens[id]) {
                     return@mapNotNull null
@@ -840,8 +863,13 @@ object Downloads {
                 gone += id
                 dropUnderLock(id)
             }
+            // The rows go under the same lock: a fresh ask for one of these
+            // admits it only after this, and its Queued row and session entry
+            // are published after its admission, so this can't erase them.
+            unpublish(gone)
+            jobs
         }
-        takeBack(gone, jobs)
+        jobs.forEach { it.cancel() }
     }
 
     /**
@@ -852,8 +880,10 @@ object Downloads {
         if (videoIds.isEmpty()) return
         val gone = videoIds.toHashSet()
         fromCache.removeAll(gone)
-        val jobs = synchronized(lock) { gone.mapNotNull { dropUnderLock(it) } }
-        takeBack(gone, jobs)
+        val jobs = synchronized(lock) {
+            gone.mapNotNull { dropUnderLock(it) }.also { unpublish(gone) }
+        }
+        jobs.forEach { it.cancel() }
     }
 
     /** Takes [id] off the queue and out of every start's books; its job, if one is running. Under [lock]. */
@@ -863,11 +893,16 @@ object Downloads {
         confirmed.remove(id)
         takenWhileStarting.remove(id)
         admissions.remove(id)
+        claims.remove(id)
         return if (id in running) running.remove(id) else null
     }
 
-    private fun takeBack(gone: Set<String>, jobs: List<Job>) {
-        jobs.forEach { it.cancel() }
+    /**
+     * Drops [gone]'s progress rows and session entries. Under [lock], with the
+     * drop that took them off the queue: see [withdraw]. Both are lock-free
+     * state updates, one copy each, and call nothing that takes [lock].
+     */
+    private fun unpublish(gone: Set<String>) {
         if (gone.isEmpty()) return
         _active.update { it - gone }
         DownloadSession.forgetAll(gone)
@@ -1854,27 +1889,50 @@ object Downloads {
      * instant where a track is in neither the queue nor the running slot and a
      * [cancel] for it would quietly do nothing.
      */
-    internal fun takeNext(): Song? = synchronized(lock) {
+    internal fun takeNext(): Song? = takeNextClaim()?.song
+
+    /** [takeNext], with the claim number the worker passes to [onRunning] and [onIdle]. */
+    internal fun takeNextClaim(): Claim? = synchronized(lock) {
         val entry = pending.entries.firstOrNull() ?: return null
         pending.remove(entry.key)
         running[entry.key] = null
+        val number = ++claimCounter
+        claims[entry.key] = number
         starting[entry.key]?.let { takenWhileStarting[entry.key] = it.generation }
-        entry.value
+        Claim(entry.value, number)
     }
 
-    /** Attach the job fetching [videoId], unless it has been cancelled meanwhile. */
-    internal fun onRunning(videoId: String, job: Job) {
+    /** Whether [claim] is [videoId]'s current claim; null matches any. Under [lock]. */
+    private fun holds(videoId: String, claim: Long?): Boolean =
+        videoId in running && (claim == null || claims[videoId] == claim)
+
+    /**
+     * Attach the job fetching [videoId], unless it has been cancelled
+     * meanwhile, or claimed again by another worker since [claim] was made.
+     */
+    internal fun onRunning(videoId: String, job: Job, claim: Long? = null) {
         val cancelled = synchronized(lock) {
-            if (videoId !in running) return@synchronized true
+            if (!holds(videoId, claim)) return@synchronized true
             running[videoId] = job
             false
         }
         if (cancelled) job.cancel()
     }
 
-    /** [videoId] is finished, one way or another, and no longer holds a worker. */
-    internal fun onIdle(videoId: String) {
-        synchronized(lock) { running.remove(videoId) }
+    /**
+     * [videoId] is finished, one way or another, and no longer holds a worker.
+     *
+     * Clears the entry only while it is still [claim]: a cancelled track can
+     * be asked for again and claimed by another worker before this worker's
+     * join returns, and that replacement's claim is not this one to clear.
+     */
+    internal fun onIdle(videoId: String, claim: Long? = null) {
+        synchronized(lock) {
+            if (holds(videoId, claim)) {
+                running.remove(videoId)
+                claims.remove(videoId)
+            }
+        }
     }
 
     /** Whether [videoId] is queued or downloading. */
@@ -1892,7 +1950,10 @@ object Downloads {
      * forever as already in flight.
      */
     internal fun onStopped() {
-        synchronized(lock) { running.clear() }
+        synchronized(lock) {
+            running.clear()
+            claims.clear()
+        }
     }
 
     /**
