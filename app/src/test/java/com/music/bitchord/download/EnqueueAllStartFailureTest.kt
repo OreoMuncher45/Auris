@@ -139,4 +139,23 @@ class EnqueueAllStartFailureTest {
         }
         assertEquals(setOf("p1"), Downloads.enqueueAll(context, listOf(song("p1")), automatic = true))
     }
+
+    /**
+     * A worker already running claims the track while this call's service
+     * start is unanswered, then the start fails. The track is downloading,
+     * so it must be reported as admitted rather than refused.
+     */
+    @Test
+    fun `a track a running worker claimed is admitted even when the start fails`() {
+        var claimed: String? = null
+        val first = FailsAfter(app) { claimed = Downloads.takeNext()?.videoId }
+        try {
+            val admitted = Downloads.enqueueAll(first, listOf(song("p1")), automatic = true)
+            assertEquals("p1", claimed)
+            assertEquals(setOf("p1"), admitted)
+            assertEquals(1, first.startAttempts)
+        } finally {
+            Downloads.onIdle("p1")
+        }
+    }
 }

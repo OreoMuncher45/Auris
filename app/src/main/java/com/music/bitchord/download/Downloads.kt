@@ -420,9 +420,17 @@ object Downloads {
                     if (admittedUnder(id, generation)) kept += id
                 } else if (attempt.waiters > 1) {
                     attempt.waiters--
+                    // A worker already took it off the queue: it is downloading,
+                    // whatever the other waiters' starts answer.
+                    if (id !in pending && admittedUnder(id, generation)) kept += id
                 } else {
                     starting.remove(id)
-                    if (pending.remove(id) != null) dropped += id
+                    when {
+                        pending.remove(id) != null -> dropped += id
+                        // Claimed by a worker already running before this start
+                        // failed: it is downloading, so it was admitted.
+                        admittedUnder(id, generation) -> kept += id
+                    }
                 }
             }
             kept to dropped
