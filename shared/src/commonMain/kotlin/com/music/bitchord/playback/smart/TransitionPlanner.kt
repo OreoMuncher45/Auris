@@ -104,13 +104,13 @@ private val SPOKEN_TEXT = Regex(
  */
 private val LIVE_TEXT = Regex(
     // A bracketed tag: "(Live)", "(Acoustic Live)", "(Live Acoustic)", "[Live at Wembley]", "(Live Version)",
-    // "(Live 2016)", "(Live, 2016)", "(Live and Acoustic)", "(Live Remaster)". "And" only before a
+    // "(Live 2016)", "(Live, 2016)", "(Live and Acoustic)", "(Live & Acoustic)", "(Live Remaster)". "And" or "&" only before a
     // recognised modifier: "Live and Let Die" is a song title, not a label.
     // "(Live: Wembley)" too: a colon after the word is a label, never a title.
-    """[(\[]\s*(?:(?:acoustic|unplugged|stripped|solo|piano|radio|remastered|remaster|full\s+band)\s+)?live(?:\s*,?\s+(?:(?:at|from|in|on|version|session|recording|performance|edit|acoustic|remaster|remastered|and\s+(?:acoustic|unplugged|stripped|remaster|remastered|orchestral))|\d{4})\b[^)\]]*|\s*:[^)\]]*)?\s*[)\]]""" +
+    """[(\[]\s*(?:(?:acoustic|unplugged|stripped|solo|piano|radio|remastered|remaster|full\s+band)\s+)?live(?:\s*,?\s+(?:(?:at|from|in|on|version|session|recording|performance|edit|acoustic|remaster|remastered|(?:and|&)\s+(?:acoustic|unplugged|stripped|remaster|remastered|orchestral))|\d{4})\b[^)\]]*|\s*:[^)\]]*)?\s*[)\]]""" +
         // A dash suffix: "Song - Live", "Song – Live from the Garden", "Song - Live 2016", "Song - Live Remaster",
         // "Song - Live: Wembley".
-        """|[-–—]\s*live(?:\s*,?\s+(?:(?:at|from|in|on|version|session|recording|performance|edit|acoustic|remaster|remastered|and\s+(?:acoustic|unplugged|stripped|remaster|remastered|orchestral))|\d{4})\b.*|\s*:.*)?\s*$""",
+        """|[-–—]\s*live(?:\s*,?\s+(?:(?:at|from|in|on|version|session|recording|performance|edit|acoustic|remaster|remastered|(?:and|&)\s+(?:acoustic|unplugged|stripped|remaster|remastered|orchestral))|\d{4})\b.*|\s*:.*)?\s*$""",
     RegexOption.IGNORE_CASE,
 )
 
@@ -191,6 +191,15 @@ data class TransitionPlan(
     val incomingCueTime: Double = 0.0,
     /** Where the incoming track's arrangement lands, on its own timeline. */
     val incomingHandoffTime: Double = 0.0,
+    /**
+     * How much of the fade, at its start, plays over the incoming track's
+     * lead-in silence: a cue the skip cap moved before the audible start opens
+     * the fade that much earlier, so the incoming track is sounding when the
+     * fade proper begins. Nothing fades over this part: the renderer holds
+     * the outgoing track at full level through it and runs the faders, the
+     * handoff and a short track's cap over the rest, the audible fade.
+     */
+    val coveredLeadInSeconds: Double = 0.0,
     /**
      * The speed the incoming track plays at through the blend, to meet the
      * outgoing tempo: above 1 for a slower incoming song, below 1 for a faster
@@ -507,6 +516,22 @@ private fun cappedIncomingCue(cue: Double, nextAnalysis: TrackAnalysis, nextLeng
     val shift = if (beat > 0) ceil(over / (4 * beat)) * 4 * beat else over
     return max(0.0, cue - shift)
 }
+
+/**
+ * The most incoming lead-in silence a crossfade opens earlier to cover when the
+ * skip cap cues the song before it makes sound.
+ */
+private const val MAX_COVERED_LEAD_IN_SECONDS = 12.0
+
+/**
+ * The incoming lead-in silence a crossfade cued at [cappedCue] must open
+ * earlier by, so the incoming song is sounding from [audibleStart] for the
+ * whole fade asked for: what the skip cap left between the two, bounded by
+ * [MAX_COVERED_LEAD_IN_SECONDS] so a pathological lead-in never turns it into
+ * a minutes-long fade. Zero when the cue is already where the song sounds.
+ */
+private fun coveredLeadIn(audibleStart: Double, cappedCue: Double): Double =
+    clamp(audibleStart - cappedCue, 0.0, MAX_COVERED_LEAD_IN_SECONDS)
 
 /** Where the incoming track first makes sound, so the fade is not cued into its lead-in silence. */
 private fun incomingStartPoint(analysis: TrackAnalysis): Double =
@@ -1645,8 +1670,15 @@ private fun planTransitionInner(
 
     val policy = assessTransitionTier(analysis, nextAnalysis, advanced)
     if (policy.tier == TransitionTier.PLAIN_CROSSFADE) {
-        val transitionStart = max(0.0, mixAnchor - standardFade)
         val plainNextLength = max(nextAnalysis.duration.orZero(), trackDurationSeconds(nextTrack))
+        // The skip limit holds here too: a late audible start is no reason
+        // to cue past what every other plan may skip.
+        val audibleStart = incomingStartPoint(nextAnalysis)
+        val incomingCueTime = cappedIncomingCue(audibleStart, nextAnalysis, plainNextLength)
+        // A cue the cap moved into the lead-in silence opens the fade that much
+        // earlier, so the whole fade is heard over the incoming audio.
+        val leadIn = coveredLeadIn(audibleStart, incomingCueTime)
+        val transitionStart = max(0.0, mixAnchor - standardFade - leadIn)
         val started = playbackTime >= transitionStart
         return TransitionPlan(
             shouldStart = started,
@@ -1655,9 +1687,8 @@ private fun planTransitionInner(
             transitionEnd = mixAnchor,
             fadeSeconds = mixAnchor - transitionStart,
             transitionStyle = TransitionStyle.EQUAL_POWER,
-            // The skip limit holds here too: a late audible start is no reason
-            // to cue past what every other plan may skip.
-            incomingCueTime = cappedIncomingCue(incomingStartPoint(nextAnalysis), nextAnalysis, plainNextLength),
+            incomingCueTime = incomingCueTime,
+            coveredLeadInSeconds = min(leadIn, mixAnchor - transitionStart),
             policyReasons = policy.reasons,
             reason = if (started) "smart-plain-crossfade" else "before-plain-crossfade-window",
         )
@@ -1671,9 +1702,15 @@ private fun planTransitionInner(
     // crossfade at the real end of the song, into the incoming intro, is what
     // sounds right for these.
     if (isUnmixablePair(analysis, nextAnalysis)) {
-        val transitionStart = max(0.0, finalMixAnchor - standardFade)
         // Capped before the vocal overlap is measured, so it describes what will play.
-        val incomingCueTime = cappedIncomingCue(incomingStartPoint(nextAnalysis), nextAnalysis, nextLength)
+        val audibleStart = incomingStartPoint(nextAnalysis)
+        val incomingCueTime = cappedIncomingCue(audibleStart, nextAnalysis, nextLength)
+        // The cap can cue the incoming song inside its lead-in silence. The fade
+        // then opens that much earlier, so the incoming song is sounding by the
+        // outgoing content end and the fade is heard over the incoming audio,
+        // not into silence.
+        val leadIn = coveredLeadIn(audibleStart, incomingCueTime)
+        val transitionStart = max(0.0, finalMixAnchor - standardFade - leadIn)
         val started = playbackTime >= transitionStart
         return capIncomingSkip(
             TransitionPlan(
@@ -1685,6 +1722,7 @@ private fun planTransitionInner(
                 transitionStyle = TransitionStyle.EQUAL_POWER,
                 incomingCueTime = incomingCueTime,
                 incomingHandoffTime = incomingCueTime,
+                coveredLeadInSeconds = min(leadIn, finalMixAnchor - transitionStart),
                 vocalOverlap = plannedVocalOverlap(
                     analysis = analysis,
                     nextAnalysis = nextAnalysis,
@@ -2027,11 +2065,17 @@ private fun mixPlan(
     // The skip cap first, so the vocal check and the gesture it picks describe
     // the audio that will really play in the overlap.
     val cappedCueTime = cappedIncomingCue(finalIncomingCueTime, nextAnalysis, nextLength)
-    val cappedHandoffTime = if (cappedCueTime == finalIncomingCueTime) {
-        scheduledHandoffTime
-    } else {
-        max(cappedCueTime, scheduledHandoffTime - (finalIncomingCueTime - cappedCueTime))
-    }
+    // Never before the cue: the arrangement lands on what plays from the cue on.
+    // An unmatched pair cues its audible start but hands off at the ranked drop,
+    // which can be earlier (a drop ranked at 0.0, or inside a long lead-in).
+    val cappedHandoffTime = max(
+        cappedCueTime,
+        if (cappedCueTime == finalIncomingCueTime) {
+            scheduledHandoffTime
+        } else {
+            scheduledHandoffTime - (finalIncomingCueTime - cappedCueTime)
+        },
+    )
     val hasBassContent = analysis.lowEnergyCurve.isNotEmpty() || nextAnalysis.lowEnergyCurve.isNotEmpty()
     val measuredVocalOverlap = plannedVocalOverlap(
         analysis = analysis,

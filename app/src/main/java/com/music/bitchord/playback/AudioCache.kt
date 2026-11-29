@@ -3698,7 +3698,18 @@ object AudioCache {
         return cachedAt(length - tail, tail) >= tail
     }
 
-    data class Rendition(val key: String, val contentLength: Long, val cachedPrefix: Long) {
+    /**
+     * One cache entry of a recording. [servedByYouTube] is its recorded
+     * origin ([recordServed]): whether YouTube's own server filled it, which a
+     * key alone cannot say — the plain key can hold a pinned substitute's
+     * bytes, see [AutomixAnalysisSource.isCanonicalYouTubeRendition].
+     */
+    data class Rendition(
+        val key: String,
+        val contentLength: Long,
+        val cachedPrefix: Long,
+        val servedByYouTube: Boolean = false,
+    ) {
         val isComplete: Boolean get() = contentLength > 0 && cachedPrefix >= contentLength
     }
 
@@ -3821,12 +3832,22 @@ object AudioCache {
     fun cacheKeyOf(uri: Uri): String = keyFactory.buildCacheKey(DataSpec(uri))
 
     private fun renditionFor(key: String): Rendition? {
-        val contentLength =
-            ContentMetadata.getContentLength(cache.getContentMetadata(key)).coerceAtLeast(0L)
+        val meta = cache.getContentMetadata(key)
+        val contentLength = ContentMetadata.getContentLength(meta).coerceAtLeast(0L)
         val probe = contentLength.takeIf { it > 0 } ?: HEAD_PROBE_BYTES
         val prefix = cache.getCachedLength(key, 0, probe).coerceAtLeast(0L)
-        return if (prefix <= 0L) null else Rendition(key, contentLength, prefix)
+        return if (prefix <= 0L) null else Rendition(key, contentLength, prefix, isYouTubeOrigin(meta))
     }
+
+    /**
+     * Whether YouTube's own server filled [key], by its recorded origin. False
+     * for an entry with no origin recorded: nothing shows whose bytes it holds.
+     */
+    fun servedByYouTube(key: String): Boolean =
+        ::cache.isInitialized && runCatching { isYouTubeOrigin(cache.getContentMetadata(key)) }.getOrDefault(false)
+
+    private fun isYouTubeOrigin(meta: ContentMetadata): Boolean =
+        meta.get(META_ORIGIN, null as String?) == Origin.YOUTUBE.name
 
     /**
      * A reader over one named [Rendition], whatever the player is currently

@@ -122,9 +122,20 @@ class AutoBrowseContextsTest {
     fun theSelectedItemPrefersStartIndexThenTheOnlyItemThenABrowseRow() {
         val ids = listOf("x", "auto-browse:t:0", "y")
         assertEquals("y", AutoBrowseContexts.pickSelected(ids, 2) { it })
-        assertEquals("auto-browse:t:0", AutoBrowseContexts.pickSelected(ids, -1) { it })
+        assertEquals("auto-browse:t:0", AutoBrowseContexts.pickSelected(ids, 9) { it })
         assertEquals("only", AutoBrowseContexts.pickSelected(listOf("only"), 5) { it })
         assertNull(AutoBrowseContexts.pickSelected(listOf("x", "y"), 9) { it })
         assertFalse(AutoBrowseContexts.isAutoBrowseId(null))
+    }
+
+    @Test
+    fun anUnsetStartIndexPicksTheFirstItemNotALaterBrowseRow() {
+        val unset = androidx.media3.common.C.INDEX_UNSET
+        assertEquals("x", AutoBrowseContexts.pickSelected(listOf("x", "auto-browse:t:1"), unset) { it })
+        assertEquals(
+            "auto-browse:t:0",
+            AutoBrowseContexts.pickSelected(listOf("auto-browse:t:0", "auto-browse:t:1"), unset) { it },
+        )
+        assertNull(AutoBrowseContexts.pickSelected(emptyList<String>(), unset) { it })
     }
 }
