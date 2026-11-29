@@ -19,6 +19,7 @@ class SpokenOrLiveTest {
         assertFalse(isSpokenOrLiveForTest("Live and Let Die", "Wings"))
         assertFalse(isSpokenOrLiveForTest("Medley - Live and Let Die", "Some Artist"))
         assertFalse(isSpokenOrLiveForTest("Song (Live and Let Die Cover)", "Some Artist"))
+        assertFalse(isSpokenOrLiveForTest("Medley - Live & Let Die", "Some Artist"))
     }
 
     @Test
@@ -34,6 +35,8 @@ class SpokenOrLiveTest {
         assertTrue(isSpokenOrLiveForTest("Song (Live, 2016)", "Artist"))
         assertTrue(isSpokenOrLiveForTest("Song - Live, 2016", "Artist"))
         assertTrue(isSpokenOrLiveForTest("Song (Live and Acoustic)", "Artist"))
+        assertTrue(isSpokenOrLiveForTest("Song (Live & Acoustic)", "Artist"))
+        assertTrue(isSpokenOrLiveForTest("Song - Live & Unplugged", "Artist"))
         assertTrue(isSpokenOrLiveForTest("Song (Live Remaster)", "Artist"))
         assertTrue(isSpokenOrLiveForTest("Song (Live Remastered)", "Artist"))
         assertTrue(isSpokenOrLiveForTest("Song - Live Remaster", "Artist"))

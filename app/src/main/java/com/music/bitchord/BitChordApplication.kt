@@ -397,6 +397,9 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory {
                 // A larger YouTube cover than the video has 404s; this
                 // falls back to the size every video has. See the class.
                 add(YouTubeThumbnailFallback())
+                // A local track's own cover that MediaProvider answers
+                // nothing for falls back to its album's. See the class.
+                add(com.music.bitchord.data.LocalArtworkFallback(this@BitChordApplication))
             }
             .memoryCache {
                 // A fifth of the heap, as before, except on a phone that calls

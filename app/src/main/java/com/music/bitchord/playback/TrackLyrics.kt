@@ -23,10 +23,15 @@ internal class TrackLyrics {
         return dropped
     }
 
-    /** The lookup for [trackId] found [found]; false, publishing nothing, when another track owns the lines now. */
+    /**
+     * The lookup for [trackId] found [found]; false, publishing nothing, when
+     * another track owns the lines now. Plain (untimed) lines are kept as no
+     * lines: every one of them starts at 0, so the ticker would pin the last
+     * of them to the lock screen for the whole track.
+     */
     fun publish(trackId: String, found: List<LyricLine>?): Boolean {
         if (owner != trackId) return false
-        lines = found
+        lines = found?.takeIf { candidate -> candidate.any { it.isTimed } }
         return true
     }
 

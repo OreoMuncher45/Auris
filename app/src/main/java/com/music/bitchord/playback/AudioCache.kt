@@ -288,6 +288,20 @@ object AudioCache {
             state.edit().putInt(KEY_MATCHING_SCHEMA, MATCHING_SCHEMA).apply()
             TrackLog.d(TAG, "invalidated ${stale.size} source cache entries after matcher upgrade")
         }
+        // Before renditions had keys of their own, Premium and ordinary
+        // YouTube audio shared one entry per id, and a partial entry could be
+        // filled from both. Entries from then go once, here, rather than on
+        // every switch: a partial one always (it may already be spliced), and
+        // every one when Premium is on (it may hold Premium bytes under the
+        // ordinary key). A key a reader holds is skipped; it is ordinary cache
+        // and the next play refills it under its own key.
+        if (state.getInt(KEY_RENDITION_KEYS, 0) < RENDITION_KEYS) {
+            val premium = AppSettings.youtubePremiumAudio.value
+            val stale = cache.keys.filter { isPreRenditionYouTubeKey(it) && (premium || !isComplete(it)) }
+            val removed = stale.count { runCatching { cache.removeResource(it) }.isSuccess }
+            state.edit().putInt(KEY_RENDITION_KEYS, RENDITION_KEYS).apply()
+            TrackLog.d(TAG, "dropped $removed of ${stale.size} YouTube entries from before rendition keys")
+        }
         // Nothing is playing yet, so nothing an addon served is worth keeping —
         // see [dropForeignEntries].
         dropForeignEntries(keep = emptySet())
@@ -1623,6 +1637,21 @@ object AudioCache {
 
     private const val KEY_MATCHING_SCHEMA = "matching_schema"
     private const val MATCHING_SCHEMA = 3
+
+    /** Bumped when YouTube's entries were first keyed by rendition; see [init]. */
+    private const val KEY_RENDITION_KEYS = "rendition_keys"
+    private const val RENDITION_KEYS = 1
+
+    private val YOUTUBE_ID = Regex("[A-Za-z0-9_-]{11}")
+
+    /**
+     * A YouTube entry as it was keyed before renditions had keys of their own:
+     * the plain id, or its analysis copy and that copy's substitute.
+     */
+    internal fun isPreRenditionYouTubeKey(key: String): Boolean {
+        val id = key.removeSuffix("#analysis$ALT_SUFFIX").removeSuffix("#analysis")
+        return YOUTUBE_ID.matches(id)
+    }
 
     /**
      * Versioned substitute bucket.
@@ -3669,7 +3698,18 @@ object AudioCache {
         return cachedAt(length - tail, tail) >= tail
     }
 
-    data class Rendition(val key: String, val contentLength: Long, val cachedPrefix: Long) {
+    /**
+     * One cache entry of a recording. [servedByYouTube] is its recorded
+     * origin ([recordServed]): whether YouTube's own server filled it, which a
+     * key alone cannot say — the plain key can hold a pinned substitute's
+     * bytes, see [AutomixAnalysisSource.isCanonicalYouTubeRendition].
+     */
+    data class Rendition(
+        val key: String,
+        val contentLength: Long,
+        val cachedPrefix: Long,
+        val servedByYouTube: Boolean = false,
+    ) {
         val isComplete: Boolean get() = contentLength > 0 && cachedPrefix >= contentLength
     }
 
@@ -3792,12 +3832,22 @@ object AudioCache {
     fun cacheKeyOf(uri: Uri): String = keyFactory.buildCacheKey(DataSpec(uri))
 
     private fun renditionFor(key: String): Rendition? {
-        val contentLength =
-            ContentMetadata.getContentLength(cache.getContentMetadata(key)).coerceAtLeast(0L)
+        val meta = cache.getContentMetadata(key)
+        val contentLength = ContentMetadata.getContentLength(meta).coerceAtLeast(0L)
         val probe = contentLength.takeIf { it > 0 } ?: HEAD_PROBE_BYTES
         val prefix = cache.getCachedLength(key, 0, probe).coerceAtLeast(0L)
-        return if (prefix <= 0L) null else Rendition(key, contentLength, prefix)
+        return if (prefix <= 0L) null else Rendition(key, contentLength, prefix, isYouTubeOrigin(meta))
     }
+
+    /**
+     * Whether YouTube's own server filled [key], by its recorded origin. False
+     * for an entry with no origin recorded: nothing shows whose bytes it holds.
+     */
+    fun servedByYouTube(key: String): Boolean =
+        ::cache.isInitialized && runCatching { isYouTubeOrigin(cache.getContentMetadata(key)) }.getOrDefault(false)
+
+    private fun isYouTubeOrigin(meta: ContentMetadata): Boolean =
+        meta.get(META_ORIGIN, null as String?) == Origin.YOUTUBE.name
 
     /**
      * A reader over one named [Rendition], whatever the player is currently

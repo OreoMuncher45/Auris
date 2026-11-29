@@ -90,6 +90,7 @@ import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
 import com.google.common.util.concurrent.MoreExecutors
 import kotlinx.coroutines.guava.future
+import com.music.bitchord.playback.audio.SleepFadeLevel
 import com.music.bitchord.playback.audio.ContainerBitrate
 import com.music.bitchord.playback.audio.BitPerfectMixer
 import com.music.bitchord.playback.audio.ExclusiveSession
@@ -2726,33 +2727,35 @@ private suspend fun fetchFreshPlaylistCards(): List<ShelfItem>? = playlistsMutex
             // The player this fired on, which is by definition the one the
             // session is currently pointed at.
             val exoPlayer = player ?: return
+            // Emptied while paused fires no isPlaying change: clear the widgets here.
+            if (timeline.isEmpty) publishWidgetState()
             if (exoPlayer.isPlaying) prefetchAround(exoPlayer)
             // A queue edit can change what follows gaplessly, and the loudness
             // stage switches to that track on its own at the boundary.
             activeLoudness().nextMediaId = nextMediaIdOf(exoPlayer)
             if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) {
 if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) {
-         val activePending = synchronized(spotifyQueueAppendLock) {
-             pendingSpotifyQueueAppends.keys.toList()
-         }
-         if (activePending.isNotEmpty()) {
-             val presentTokens = HashSet<Long>()
-             for (index in 0 until exoPlayer.mediaItemCount) {
-                 val token = exoPlayer.getMediaItemAt(index).mediaMetadata.extras
-                     ?.getLong(EXTRA_AUTO_QUEUE_TOKEN, 0L) ?: 0L
-                 if (token != 0L) presentTokens += token
-             }
-             activePending.forEach { pending ->
-                 if (pending.queueToken in presentTokens) {
-                     pending.applied = true
-                     pending.appliedSignal.complete(Unit)
-                 } else if (pending.applied) {
-                     cancelPendingSpotifyQueueAppend(expected = pending)
-                 }
-             }
-         }
-     }
-     crossfade?.checkAutoMixVisualTimeline(exoPlayer)
+                val activePending = synchronized(spotifyQueueAppendLock) {
+                    pendingSpotifyQueueAppends.keys.toList()
+                }
+                if (activePending.isNotEmpty()) {
+                    val presentTokens = HashSet<Long>()
+                    for (index in 0 until exoPlayer.mediaItemCount) {
+                        val token = exoPlayer.getMediaItemAt(index).mediaMetadata.extras
+                            ?.getLong(EXTRA_AUTO_QUEUE_TOKEN, 0L) ?: 0L
+                        if (token != 0L) presentTokens += token
+                    }
+                    activePending.forEach { pending ->
+                        if (pending.queueToken in presentTokens) {
+                            pending.applied = true
+                            pending.appliedSignal.complete(Unit)
+                        } else if (pending.applied) {
+                            cancelPendingSpotifyQueueAppend(expected = pending)
+                        }
+                    }
+                }
+            }
+            crossfade?.onQueueChanged(exoPlayer)
                 castPlayback.onLocalQueueChanged()
                 saveQueueSnapshot(exoPlayer)
                 refreshCustomLayouts()
@@ -3612,7 +3615,9 @@ if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) {
             } else {
                 emptyList()
             }
-            if (activePlayer.currentMediaItem?.mediaId != currentItem.mediaId || !sameContinuation ||
+            // The same queue row, not the same song: a duplicate of it
+            // elsewhere in the queue has its own entry id.
+            if (activePlayer.currentMediaItem?.queueKey() != currentItem.queueKey() || !sameContinuation ||
                 !queueOnlyGrewByContinuation(originalManualQueue, activeManualQueue, addedSince)
             ) {
                 return@launch
@@ -3633,6 +3638,12 @@ if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) {
     }
 
     private var versionSwapJob: Job? = null
+
+    /** While a version swap's own volume morph runs: the part the sleep fade waits out. */
+
+    @Volatile
+
+    private var versionSwapFading = false
     private var versionSwapGeneration = 0
 
     /**
@@ -3717,7 +3728,9 @@ if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) {
                 // Crossfade is unconditional: the setting that used to gate it
                 // is gone, so the only thing that can decline the fade is having
                 // no standby player to fade with.
-                val canCrossfade = standbyPlayer != null &&
+                // Nor under the sleep timer's fade, which owns the volume: the
+                // swap goes in directly and keeps the faded level.
+                val canCrossfade = standbyPlayer != null && !SleepTimer.fadingOut &&
                     (activePlayer.isPlaying || activePlayer.playbackState == Player.STATE_READY)
 
                 if (!canCrossfade || standbyPlayer == null) {
@@ -3862,6 +3875,41 @@ if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) {
                 }
             }
 
+            // The track may have moved on while the standby aligned. Both
+            // adoption paths below hand playback to the standby's copy of the
+            // track the swap began on, so neither may run for another one: the
+            // standby is retired and the active player, with whatever gain the
+            // sleep fade gave it, is left alone.
+            if (!versionSwapStillCurrent(
+                    activeIsPlaying = player === activePlayer,
+                    indexAtStart = currentIndex,
+                    indexNow = activePlayer.currentMediaItemIndex,
+                    mediaIdAtStart = currentItem.mediaId,
+                    mediaIdNow = activePlayer.currentMediaItem?.mediaId,
+                )
+            ) {
+                standbyPlayer.stop()
+                standbyPlayer.clearMediaItems()
+                standbyPlayer.volume = 1f
+                swappingMediaId = null
+                return@launch
+            }
+
+            // The sleep timer's fade started while the standby got ready: it
+            // owns the volume now, so the swap goes in at the faded level
+            // instead of morphing a full-volume copy in under it.
+            if (SleepTimer.fadingOut) {
+                // The fade's own gain, which adoption keeps rather than
+                // resetting to full; and the listener's play intent as it is
+                // now, a pause made while the standby aligned included.
+                val gain = SleepTimer.handoffGain(sleepFadeGain)
+                standbyPlayer.volume = gain
+                standbyPlayer.playWhenReady = activePlayer.playWhenReady
+                adoptPlayerForVersionSwap(outgoing = activePlayer, incoming = standbyPlayer, incomingGain = gain)
+                onSwapCommitted?.invoke()
+                return@launch
+            }
+
             // Smooth equal-power crossfade transition (~550ms audio morph)
             val swapCrossfadeMs = 550L
             val fadeStart = SystemClock.elapsedRealtime()
@@ -3869,6 +3917,7 @@ if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) {
                 AppSettings.smartMixInProgress.value = true
             }
 
+            versionSwapFading = true
             try {
                 while (isActive) {
                     val elapsed = SystemClock.elapsedRealtime() - fadeStart
@@ -3906,6 +3955,7 @@ if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) {
                 adoptPlayerForVersionSwap(outgoing = activePlayer, incoming = standbyPlayer)
                 onSwapCommitted?.invoke()
             } finally {
+                versionSwapFading = false
                 loudnessA.setBlendTrim(1f)
                 loudnessB.setBlendTrim(1f)
                 if (!smartAlignEnabled) {
@@ -4124,7 +4174,7 @@ if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) {
         }
     }
 
-    private fun adoptPlayerForVersionSwap(outgoing: ExoPlayer, incoming: ExoPlayer) {
+    private fun adoptPlayerForVersionSwap(outgoing: ExoPlayer, incoming: ExoPlayer, incomingGain: Float = 1f) {
         setSessionOwner(outgoing, owns = false)
         setSessionOwner(incoming, owns = true)
 
@@ -4148,7 +4198,7 @@ if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) {
         // a queue under it.
         crossfade?.rebind()
 
-        incoming.volume = 1f
+        incoming.volume = incomingGain
         outgoing.stop()
         outgoing.clearMediaItems()
         outgoing.volume = 1f
@@ -4239,6 +4289,14 @@ if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) {
         // two checks are cheap and neither may be armed under this fade.
         if (upgradeFadeActive || versionSwapJob?.isActive == true) return UpgradeSwap.Abandoned
         if (crossfade?.isTransitioning() == true) return UpgradeSwap.Abandoned
+        // The sleep timer's fade owns the volume, so no second fade under it.
+        // With smart alignment on, the direct swap would land at the old
+        // timestamp unmeasured, off the passage being heard: the proved copy is
+        // shelved for the next play instead. Without it, the direct swap is what
+        // would happen anyway.
+        if (SleepTimer.fadingOut) {
+            return if (AppSettings.smartVersionAlignment.value) UpgradeSwap.Abandoned else UpgradeSwap.Fallback
+        }
         if (crossfade == null) return UpgradeSwap.Fallback
 
         val active = player ?: return UpgradeSwap.Fallback
@@ -4491,6 +4549,13 @@ if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) {
                 about = mediaId,
             )
 
+            // The first volume write is here. The sleep timer's fade, if it
+            // began while the standby got ready, owns the volume: the upgrade
+            // is shelved for later instead of blending under it.
+            if (!SleepTimer.claimUpgradeBlend()) {
+                TrackLog.d("BitChord", "upgrade fade deferred: the sleep timer is fading out", about = mediaId)
+                return UpgradeSwap.Abandoned
+            }
             var progress = 0f
             var lastTick = SystemClock.elapsedRealtime()
             var pausedSince: Long? = null
@@ -4602,6 +4667,7 @@ if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) {
             // readers rather than letting them run out their timeout.
             alignmentJob?.cancel()
             upgradeFadeActive = false
+            SleepTimer.releaseUpgradeBlend()
             AppSettings.versionAlignmentInProgress.value = false
             loudnessA.setBlendTrim(1f)
             loudnessB.setBlendTrim(1f)
@@ -4613,7 +4679,9 @@ if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) {
                 standby.clearMediaItems()
                 standby.playWhenReady = false
                 standby.volume = 1f
-                active.volume = 1f
+                // Not under the sleep timer's fade, which owns this player's
+                // volume and would hear it jump to full until its next step.
+                if (SleepTimer.upgradeMayRestoreVolume) active.volume = 1f
             }
         }
     }
@@ -5352,6 +5420,7 @@ if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) {
                 }
                 LikeState.set(resolved, target)
                 YtMusicRepository.rate(resolved, target)
+                    .onSuccess { followLikeIntoDownloads(target) }
                     .onFailure {
                         LikeState.set(videoId, previous)
                         LikeState.set(resolved, previous)
@@ -5364,12 +5433,28 @@ if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) {
 
         favoriteActionJob = scope.launch {
             YtMusicRepository.rate(videoId, target)
+                .onSuccess { followLikeIntoDownloads(target) }
                 .onFailure {
                     LikeState.set(videoId, previous)
                     refreshCustomLayouts()
                     TrackLog.w("BitChord", "notification favorite failed: ${it.message}", about = videoId)
                 }
         }
+    }
+
+    /**
+     * A like from the notification belongs on the device when Liked Music is
+     * kept downloaded, the same as one from the player — see
+     * [com.music.bitchord.ui.MainViewModel]'s `writeLike`. The refresh itself
+     * does nothing when it is not.
+     */
+    private fun followLikeIntoDownloads(target: LikeStatus) {
+        if (target != LikeStatus.LIKE) return
+        com.music.bitchord.download.DownloadedPlaylistSync.refresh(
+            this,
+            YtMusicRepository.LIKED_MUSIC,
+            force = true,
+        )
     }
 
     /**
@@ -8809,7 +8894,19 @@ if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) {
      */
     private fun publishWidgetState(playing: Boolean? = null) {
         val exoPlayer = player ?: return
-        val song = exoPlayer.currentMediaItem?.toSong() ?: return
+        val current = exoPlayer.currentMediaItem
+        if (current == null) {
+            // The queue is empty: the tile and widgets must stop showing the
+            // last track as playing. A null with items still queued is a
+            // playlist being swapped in, and keeps what is shown.
+            val shown = MediaWidgetSnapshot.load(this)
+            if (MediaWidgetSnapshot.shouldClear(hasCurrentItem = false, queuedItems = exoPlayer.mediaItemCount, shownHasTrack = shown.hasTrack)) {
+                MediaWidgetSnapshot.save(this, MediaWidgetSnapshot.EMPTY)
+                MediaWidget.refresh(this)
+            }
+            return
+        }
+        val song = current.toSong()
         // LikeState only knows ratings this process has seen: a fresh service
         // started from the widget or a restart has none until something seeds
         // it. Unknown is not "not liked", so keep what was last published for
@@ -9143,19 +9240,155 @@ if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) {
     }
 
     /**
-     * Pause when the sleep timer runs out.
+     * Pause when the sleep timer runs out, fading the music out over its last
+     * [SleepTimer.FADE_OUT_DURATION_MS] first when [AppSettings.sleepTimerFadeOut]
+     * is on.
      *
      * `collectLatest` is what makes re-setting the timer work: the pending wait
      * is cancelled and restarted on the new deadline instead of both firing.
+     * A cancel or a reset mid-fade lands in the `finally`, which turns the
+     * player back up.
      */
+    /** The gain the sleep fade has the session player at, while it runs; null otherwise. */
+    @Volatile
+    private var sleepFadeGain: Float? = null
+
+    /**
+     * The sleep timer's pause at its deadline: the receiver's confirmed and
+     * retried while casting; locally the player and, for a quality-upgrade
+     * overlap still running, the standby too.
+     */
+    private suspend fun pauseSleepTimerOutput() {
+        SleepTimer.pauseAtDeadline(
+            castActive = { castPlayback.active },
+            confirmCastPause = castPlayback::pauseAndConfirm,
+            pauseLocal = {
+                val active = player
+                active?.pause()
+                spare?.takeIf { it !== active }?.pause()
+            },
+        )
+    }
+
     private fun watchSleepTimer() {
         scope.launch {
-            SleepTimer.deadline.collectLatest { deadline ->
-                if (deadline == null) return@collectLatest
-                val remaining = deadline - SystemClock.elapsedRealtime()
-                if (remaining > 0) delay(remaining)
-                player?.pause()
-                SleepTimer.cancel()
+            // Re-armed when the fade switch changes too, so it applies to the
+            // countdown already running: the same deadline, faded or not.
+            SleepTimer.schedule(AppSettings.sleepTimerFadeOut).collectLatest { schedule ->
+                if (schedule == null) return@collectLatest
+                val deadline = schedule.deadline
+                // The player this timer turned down, if it did. Only that one
+                // is turned back up: the crossfade owns both players' volume
+                // the rest of the time, and resetting it whenever a timer is
+                // cancelled would cut into a blend it is running.
+                var faded: ExoPlayer? = null
+                try {
+                    val fadeMs = schedule.fadeMs
+                    val wait = deadline - SystemClock.elapsedRealtime() - fadeMs
+                    if (wait > 0) delay(wait)
+                    // Fades the receiver over what is left before [deadline] and
+                    // pauses it there. True when the timer is done with; false
+                    // when playback is back on the phone, whose path takes over.
+                    suspend fun castFade(): Boolean {
+                        // The receiver is what is playing, and the phone's
+                        // player is held paused: the fade is the song's own
+                        // volume on the receiver, put back after the pause.
+                        val fade = SleepTimer.fadeOutCast(
+                            volume = if (fadeMs > 0) castPlayback.streamVolume() else null,
+                            spanMs = deadline - SystemClock.elapsedRealtime(),
+                            stepMs = SleepTimer.CAST_FADE_STEP_MS,
+                            now = SystemClock::elapsedRealtime,
+                            castActive = { castPlayback.active },
+                            playing = { castPlayback.playWhenReady },
+                            pause = castPlayback::pauseAndConfirm,
+                        )
+                        if (fade == SleepTimer.CastFade.PAUSE_FAILED) {
+                            TrackLog.d("BitChordSleepTimer", "the Cast receiver never confirmed the sleep timer's pause")
+                        }
+                        return when (SleepTimer.afterCastFade(fade, castActiveNow = castPlayback.active)) {
+                            SleepTimer.AfterCastFade.CANCEL -> {
+                                SleepTimer.cancel()
+                                true
+                            }
+                            // The listener paused: the timer still stands. Whatever
+                            // is playing at the deadline (resumed, or moved) is paused then.
+                            SleepTimer.AfterCastFade.WAIT_DEADLINE -> {
+                                val left = deadline - SystemClock.elapsedRealtime()
+                                if (left > 0) delay(left)
+                                pauseSleepTimerOutput()
+                                SleepTimer.cancel()
+                                true
+                            }
+                            // On the phone now (moved during the fade, the pause or the
+                            // restore): the local path below fades and pauses it at the
+                            // same deadline.
+                            SleepTimer.AfterCastFade.CONTINUE_LOCAL -> false
+                        }
+                    }
+                    if (castPlayback.active && castFade()) return@collectLatest
+                    if (fadeMs > 0) {
+                        // No new blend from here on — see [SleepTimer.fadingOut].
+                        // One already running owns the volumes until it lands,
+                        // so the fade starts after it, over what time is left,
+                        // rather than jumping the new track down mid-rise. A
+                        // version swap's or quality upgrade's fade is waited out
+                        // the same way: both write the two players' volumes too.
+                        // Only the fade itself, not a swap still fetching and
+                        // measuring: that goes in at the faded level once
+                        // [SleepTimer.fadingOut] is set, and waiting it out
+                        // could leave no time to fade at all.
+                        SleepTimer.fadingOut = true
+                        while ((crossfade?.isTransitioning() == true ||
+                                versionSwapFading || SleepTimer.upgradeBlending) &&
+                            SystemClock.elapsedRealtime() < deadline
+                        ) {
+                            delay(FADE_STEP_MS)
+                        }
+                        val span = deadline - SystemClock.elapsedRealtime()
+                        while (span > 0) {
+                            // Casting began mid-fade: what the listener hears is
+                            // the receiver now. The phone's player goes back to
+                            // full (it is held paused while casting) and the
+                            // receiver is faded over what is left of the span,
+                            // to the same deadline.
+                            if (castPlayback.active) {
+                                sleepFadeGain = null
+                                SleepFadeLevel.gain = 1f
+                                faded?.volume = 1f
+                                faded = null
+                                if (castFade()) return@collectLatest
+                            }
+                            val left = (deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+                            val gain = SleepTimer.fadeVolume(left, span)
+                            sleepFadeGain = gain
+                            // Under bit-perfect the player's volume is held at
+                            // unity: the sinks fade the samples from this instead.
+                            SleepFadeLevel.gain = gain
+                            player?.let {
+                                it.volume = gain
+                                faded = it
+                            }
+                            if (left <= 0L) break
+                            delay(FADE_STEP_MS)
+                        }
+                    }
+                    // While casting, the phone's player is already held paused
+                    // and the receiver is what is playing, so that is what stops.
+                    // Locally, the standby too: a quality-upgrade overlap still
+                    // running at the deadline would otherwise play on at its
+                    // blend volume until the upgrade loop copies the pause over.
+                    // Wherever playback is now: a local fade that ended with the
+                    // session moved to a receiver gets the confirmed Cast pause.
+                    pauseSleepTimerOutput()
+                    SleepTimer.cancel()
+                } finally {
+                    SleepTimer.fadingOut = false
+                    sleepFadeGain = null
+                    SleepFadeLevel.gain = 1f
+                    // The player the fade last turned down: after a rebuild, the
+                    // replacement (see [rebuildPlayers]), never a released one.
+                    (player?.takeIf { faded != null } ?: faded)?.volume = 1f
+                }
             }
         }
     }
@@ -9859,6 +10092,9 @@ if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) {
         mediaSession?.player = newSessionPlayer(newActive, newCrossfade)
         applyOutputRoute()
         if (items.isNotEmpty()) newActive.prepare()
+        // Mid sleep fade: the replacement starts where the fade had the old one,
+        // not at full gain until the fade's next step reaches it.
+        sleepFadeGain?.let { newActive.volume = it }
         newActive.playWhenReady = playWhenReady
 
         oldActive.release()
@@ -10921,7 +11157,9 @@ if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) {
                     order = AppSettings.lyricsSourceOrder.value,
                     prioritizeSyllableSync = AppSettings.prioritizeSyllableSync.value,
                 )
-                lines = found?.lines?.takeIf(EmbeddedLyrics::isSynced) ?: embedded ?: found?.lines
+                // Only timed lines: plain words can't follow the position,
+                // and [TrackLyrics.publish] would drop them anyway.
+                lines = found?.lines?.takeIf(EmbeddedLyrics::isSynced)
             }
             withContext(Dispatchers.Main) {
                 if (serviceLyrics.publish(trackId, lines) && player?.isPlaying == true) {
@@ -14033,6 +14271,8 @@ private data class SpotifyHubBundle(
             .build()
 
     private companion object {
+        /** How often the sleep timer's fade-out steps the volume: ten a second is smooth to the ear. */
+        const val FADE_STEP_MS = 100L
         const val MEDIA_ROOT_ID = "root"
         const val MEDIA_SPOTIFY_ID = "spotify"
         const val MEDIA_FLOW_PLAY_ID = "auto:flow"

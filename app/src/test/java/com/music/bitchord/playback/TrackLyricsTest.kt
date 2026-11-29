@@ -8,8 +8,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TrackLyricsTest {
-    private val a = listOf(LyricLine(0, "first song"))
-    private val b = listOf(LyricLine(0, "second song"))
+    private val a = listOf(LyricLine(0, "first song", timed = true))
+    private val b = listOf(LyricLine(0, "second song", timed = true))
 
     @Test
     fun aNewTracksLookupDropsThePreviousTracksLinesAtOnce() {
@@ -50,5 +50,24 @@ class TrackLyricsTest {
         assertNull(lyrics.lines)
         assertFalse(lyrics.publish("A", a))
         assertFalse(lyrics.lookUp("A"))
+    }
+
+    @Test
+    fun plainUntimedLinesArePublishedAsNoLines() {
+        // Every plain line starts at 0: followed by position, the last of
+        // them would sit on the lock screen for the whole track.
+        val lyrics = TrackLyrics()
+        lyrics.lookUp("A")
+        assertTrue(lyrics.publish("A", listOf(LyricLine(0, "verse"), LyricLine(0, "chorus"))))
+        assertNull(lyrics.lines)
+    }
+
+    @Test
+    fun timedLinesArePublished() {
+        val timed = listOf(LyricLine(0, "intro", timed = true), LyricLine(12_000, "verse"))
+        val lyrics = TrackLyrics()
+        lyrics.lookUp("A")
+        assertTrue(lyrics.publish("A", timed))
+        assertEquals(timed, lyrics.lines)
     }
 }

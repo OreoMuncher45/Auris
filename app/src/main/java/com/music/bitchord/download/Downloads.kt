@@ -29,6 +29,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -36,6 +37,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import java.util.concurrent.ConcurrentHashMap
@@ -341,6 +343,184 @@ object Downloads {
     private val running = LinkedHashMap<String, Job?>()
 
     /**
+     * Which claim each [running] entry is: a number [takeNextClaim] hands the
+     * worker, so its [onRunning] and [onIdle] act only on its own claim. A
+     * cancelled track asked for again can be claimed by another worker before
+     * the first one reports; the job alone can't tell the two apart in the gap
+     * before a job is attached. Same keys as [running]. Under [lock].
+     */
+    private val claims = HashMap<String, Long>()
+    private var claimCounter = 0L
+
+    /**
+     * Which ask each track's progress row belongs to: stamped, under [lock],
+     * by every ask that publishes one (a fresh admission, or a refusal), and
+     * read by a worker when it claims the track. A cancelled job clears the
+     * row only while the stamp is still the one it claimed under, so a newer
+     * ask's row (queued, running or failed) is never erased by an older job's
+     * late cleanup; see [clearCancelled]. Kept as long as the track's
+     * [admissions] entry, and dropped with it in [dropUnderLock]: a row a
+     * finished worker left (its failure, say) still belongs to the ask that
+     * stamped it, until a newer ask stamps over it.
+     *
+     * The one ownership rule, for [withdraw] and [clearCancelled] alike: a
+     * row is the ask's whose stamp is current. [withdraw] takes a track back
+     * only while its admission is the pass's own, nobody joined it, and its
+     * stamp is still the current one; a cancelled run clears only while the
+     * stamp it claimed under is current. The states it covers are pinned in
+     * `DownloadClaimsTest`'s state table.
+     * Under [lock].
+     */
+    private val rowStamps = HashMap<String, Long>()
+    private var rowStampCounter = 0L
+
+    /** A new ask is about to publish [id]'s row. Under [lock]. */
+    private fun stampRow(id: String) {
+        rowStamps[id] = ++rowStampCounter
+    }
+
+    /**
+     * A track a worker took off the queue: which claim on it is the worker's,
+     * and the row stamp it was claimed under.
+     */
+    internal class Claim(val song: Song, val number: Long, val rowStamp: Long?)
+
+    /**
+     * Queued tracks whose service start is still unanswered, to how many
+     * enqueue calls are waiting on that answer. Guarded by [lock].
+     *
+     * A track here is in [pending] only provisionally: if every caller's
+     * start fails it is taken back off the queue. So a second caller does not
+     * count it as already queued — it joins the wait and starts the service
+     * too, and only a start that succeeds makes it real for either of them.
+     */
+    private val starting = HashMap<String, StartAttempt>()
+
+    /**
+     * One track's unanswered service start: which attempt it is, and how many
+     * enqueue calls wait on it. A [cancel] ends the attempt, so a start that
+     * answers afterwards (or a retry that queued the track again) can never be
+     * settled against the wrong one.
+     */
+    private class StartAttempt(val generation: Long, var waiters: Int)
+
+    /** The attempt a successful start last confirmed for each queued id, so its joined waiters see it. Under [lock]. */
+    private val confirmed = HashMap<String, Long>()
+    private var startGeneration = 0L
+
+    /**
+     * Ids a worker took off the queue while their start was still unanswered,
+     * to that attempt. A file already on disk can be prepared and finished
+     * before the start returns, leaving the id in neither [pending] nor
+     * [running]; it was admitted all the same. Under [lock].
+     */
+    private val takenWhileStarting = HashMap<String, Long>()
+
+    /**
+     * Each id's latest admission: the attempt that put it on the queue afresh
+     * ([waitOnStart] with `fresh`), and whether any other call has asked for
+     * it since. [withdraw] takes a track back only while its admission is
+     * still the withdrawing call's own and no one else has joined it, so a
+     * listener's newer ask for the same track — after a [cancel], or joined
+     * onto the queued one — is never undone by a sync pass's rollback.
+     *
+     * Replaced by the next fresh admission and dropped by [cancel], with the
+     * same lifetime as [confirmed]; one small entry per id. Under [lock].
+     */
+    private val admissions = HashMap<String, Admission>()
+
+    /**
+     * [rowStamp] is the row stamp ([rowStamps]) this admission published
+     * under: once another ask has published a row for the track (a refusal
+     * after this one's download finished, say), the row is no longer this
+     * admission's to take back.
+     */
+    private class Admission(val token: Long, val rowStamp: Long) {
+        var adopted = false
+    }
+
+    /** Another call asked for [id] while it was queued, running or starting. Under [lock]. */
+    private fun adopt(id: String) {
+        admissions[id]?.adopted = true
+    }
+
+    /** Whether [id] counts as admitted under [generation]. Under [lock]. */
+    private fun admittedUnder(id: String, generation: Long): Boolean =
+        id in pending || id in running || takenWhileStarting[id] == generation
+
+    /** Joins [id]'s unanswered start, or begins one; returns the attempt waited on. Under [lock]. */
+    private fun waitOnStart(id: String, fresh: Boolean): Long {
+        val attempt = starting[id]
+        if (!fresh && attempt != null) {
+            attempt.waiters++
+            adopt(id)
+            return attempt.generation
+        }
+        val created = StartAttempt(++startGeneration, 1)
+        starting[id] = created
+        takenWhileStarting.remove(id)
+        stampRow(id)
+        admissions[id] = Admission(created.generation, rowStampCounter)
+        return created.generation
+    }
+
+    /**
+     * Settle the service start [ids] were waiting on, under [lock].
+     *
+     * A start that worked confirms them all. A failed one takes back each id
+     * no other caller is still waiting on and no successful start has already
+     * confirmed. Returns the ids that are now really queued or running, and
+     * the ids this failure took off the queue.
+     */
+    private fun settleStart(attempts: Map<String, Long>, started: Boolean): Pair<Set<String>, List<String>> =
+        synchronized(lock) {
+            val dropped = ArrayList<String>()
+            val kept = HashSet<String>()
+            for ((id, generation) in attempts) {
+                // Cancelled, or replaced by a newer attempt: not this answer's to
+                // settle, and not this caller's to report as admitted either; a
+                // replacement that started is its own caller's.
+                val attempt = starting[id]?.takeIf { it.generation == generation }
+                if (attempt == null) {
+                    // Already confirmed by another waiter's successful answer to this
+                    // same attempt: admitted, whatever this call's own start did,
+                    // as long as [confirmed] still records this attempt for the id.
+                    if (confirmed[id] == generation && admittedUnder(id, generation)) kept += id
+                    continue
+                }
+                if (started) {
+                    starting.remove(id)
+                    confirmed[id] = generation
+                    if (admittedUnder(id, generation)) kept += id
+                } else if (attempt.waiters > 1) {
+                    attempt.waiters--
+                    // A worker already took it off the queue: it is downloading,
+                    // whatever the other waiters' starts answer.
+                    if (id !in pending && admittedUnder(id, generation)) kept += id
+                } else {
+                    starting.remove(id)
+                    when {
+                        pending.remove(id) != null -> dropped += id
+                        // Claimed by a worker already running before this start
+                        // failed: it is downloading, so it was admitted.
+                        admittedUnder(id, generation) -> kept += id
+                    }
+                }
+            }
+            // The failures are published here, under the lock, while their
+            // rows are still these asks': a re-ask after the drop publishes
+            // after, and this can't overwrite it. One copy of the map and one
+            // manager update for the whole batch: per track, a failed start
+            // for a large batch copied the map once per track, all under the lock.
+            if (dropped.isNotEmpty()) {
+                val failure = DownloadState.Failed(START_REFUSAL)
+                _active.update { current -> current + dropped.associateWith { failure } }
+                DownloadSession.failedAll(dropped, START_REFUSAL)
+            }
+            kept to dropped
+        }
+
+    /**
      * Completed once the index has been read off disk.
      *
      * The read happens on a background thread, so for a moment after [init]
@@ -489,33 +669,59 @@ object Downloads {
         if (!AppSettings.downloadsAllowedNow && id !in fromCache) {
             // Distinct from the duplicate-tap no-op below: nothing is in flight
             // here to leave alone, and a refusal nobody is told about reads as a
-            // dead button. A download already queued or running started on a
-            // connection that allowed it and is none of this check's business.
-            val inFlight = _active.value[id]
-            if (inFlight !is DownloadState.Queued && inFlight !is DownloadState.Running) {
-                DownloadSession.queued(song, from)
-                fail(id, WIFI_ONLY_REFUSAL)
+            // dead button. A download already queued, starting or running
+            // started on a connection that allowed it and is none of this
+            // check's business, but this ask still joins it, as [enqueueBatch]
+            // has it, so a sync pass's rollback can't take it back.
+            // The refusal's row is published under the lock with its stamp, as
+            // every row write is: see [publishIfClaimed].
+            synchronized(lock) {
+                if (id in pending || id in running || id in starting) {
+                    adopt(id)
+                } else {
+                    stampRow(id)
+                    DownloadSession.queued(song, from)
+                    _active.update { it + (id to DownloadState.Failed(WIFI_ONLY_REFUSAL)) }
+                    DownloadSession.failed(id, WIFI_ONLY_REFUSAL)
+                }
             }
             return
         }
-        synchronized(lock) {
-            if (id in pending || id in running) return
-            pending[id] = song
+        var attempt = 0L
+        val joined = synchronized(lock) {
+            when {
+                // Another call's start is still unanswered: wait on it too,
+                // and start the service from here as well. See [starting].
+                id in starting -> {
+                    attempt = waitOnStart(id, fresh = false)
+                    true
+                }
+                id in pending || id in running -> {
+                    adopt(id)
+                    return
+                }
+                else -> {
+                    pending[id] = song
+                    attempt = waitOnStart(id, fresh = true)
+                    // Published with the admission, under the lock: a cancel
+                    // or rollback landing next can't be undone by a late write.
+                    _active.update { it + (id to DownloadState.Queued) }
+                    DownloadSession.queued(song, from)
+                    false
+                }
+            }
         }
-        _active.update { it + (id to DownloadState.Queued) }
-        DownloadSession.queued(song, from)
 
         val app = context.applicationContext
-        runCatching {
+        val started = runCatching {
             ContextCompat.startForegroundService(app, Intent(app, DownloadService::class.java))
         }.onFailure {
             // Refused only when the app has no window and no exemption, which
             // means the queue has nothing to drain it and would sit there
             // looking accepted forever.
             Log.w(TAG, "could not start the download service: ${it.message}")
-            synchronized(lock) { pending.remove(id) }
-            fail(id, "Downloads can't start right now")
-        }
+        }.isSuccess
+        settleStart(mapOf(id to attempt), started)
     }
 
     /**
@@ -534,45 +740,103 @@ object Downloads {
      *
      * @param automatic whether this is the app asking rather than the listener.
      *   See [enqueue]: an automatic ask never clears a [deletedByHand] mark.
+     * @return the ids that are queued or already downloading after the call.
+     *   A song refused by Wi-Fi only, or dropped because the service could not
+     *   start, is left out, so a caller keeping a record can try it again.
      */
-    fun enqueueAll(context: Context, songs: List<Song>, from: String? = null, automatic: Boolean = false) {
-        if (songs.isEmpty()) return
+    fun enqueueAll(context: Context, songs: List<Song>, from: String? = null, automatic: Boolean = false): Set<String> =
+        enqueueBatch(context, songs, from, automatic).admitted
+
+    /**
+     * What one [enqueueBatch] call did: [admitted] is [enqueueAll]'s answer,
+     * and [queuedHere] the part of it this call put on the queue itself — not
+     * a track already queued or running, nor one another call was starting.
+     */
+    internal class Enqueued(
+        val admitted: Set<String>,
+        private val accepted: List<Song>,
+        private val kept: Set<String>,
+        /** The attempt each asked id was admitted or waited on under: its [Admission.token]. */
+        internal val tokens: Map<String, Long>,
+    ) {
+        /** Worked out only when asked for: almost every caller never does. */
+        val queuedHere: List<String> get() = accepted.mapNotNull { song -> song.videoId.takeIf { it in kept } }
+    }
+
+    /** [enqueueAll], also saying which tracks this call queued; see [withdraw]. */
+    internal fun enqueueBatch(context: Context, songs: List<Song>, from: String? = null, automatic: Boolean = false): Enqueued {
+        if (songs.isEmpty()) return Enqueued(emptySet(), emptyList(), emptySet(), emptyMap())
         val app = context.applicationContext
         val accepted = mutableListOf<Song>()
         val refused = mutableListOf<Song>()
+        val already = mutableSetOf<String>()
+        // Queued by another call whose service start is still unanswered.
+        val joined = mutableListOf<String>()
+        val attempts = HashMap<String, Long>()
         if (!automatic) clearDeletedByHand(songs.map { it.videoId })
         synchronized(lock) {
-            for (song in songs) {
+            // One ask per track: a list that names a track twice would
+            // otherwise admit the first copy and count the second as already
+            // queued — by this very call.
+            for (song in songs.distinctBy { it.videoId }) {
                 val id = song.videoId
-                if (id in pending || id in running) continue
+                if (id in starting) {
+                    // Not admitted yet, only provisionally queued: see [starting].
+                    attempts[id] = waitOnStart(id, fresh = false)
+                    joined += id
+                    continue
+                }
+                if (id in pending || id in running) {
+                    adopt(id)
+                    already += id
+                    continue
+                }
+                // Read here, under the queue's lock, rather than trusted from
+                // the caller's earlier read: a track the listener deleted
+                // while a sync pass was browsing must not come back.
+                if (automatic && id in _deletedByHand.value) continue
                 if (!AppSettings.downloadsAllowedNow && id !in fromCache) {
+                    stampRow(id)
                     refused += song
                     continue
                 }
                 pending[id] = song
+                attempts[id] = waitOnStart(id, fresh = true)
                 accepted += song
             }
-        }
-        if (accepted.isNotEmpty()) {
-            _active.update { current ->
-                var next = current
-                for (song in accepted) next = next + (song.videoId to DownloadState.Queued)
-                next
+            // Published inside the lock with the admissions, as every row write
+            // is: a cancel or rollback right after can't be undone by these.
+            if (accepted.isNotEmpty()) {
+                // One copy of the map for the whole batch, not one per track: the
+                // per-track `next + entry` copied the whole map each time, which is
+                // quadratic in the size of the batch.
+                _active.update { current -> current + accepted.map { it.videoId to DownloadState.Queued } }
+                DownloadSession.queuedAll(accepted, from)
             }
-            DownloadSession.queuedAll(accepted, from)
+            if (refused.isNotEmpty()) {
+                // Each refused track is still owed a row saying why, but in one
+                // copy of the map and two of the list for the whole batch: queuing
+                // and failing them one at a time scanned and copied both per track,
+                // which is quadratic in the size of the batch — and had the batch go
+                // quiet once per track rather than once, after its last.
+                val failures = LinkedHashMap<String, DownloadState>(refused.size * 2)
+                for (song in refused) failures[song.videoId] = DownloadState.Failed(WIFI_ONLY_REFUSAL)
+                DownloadSession.queuedAll(refused, from)
+                _active.update { it + failures }
+                DownloadSession.failedAll(failures.keys, WIFI_ONLY_REFUSAL)
+            }
         }
-        for (song in refused) {
-            DownloadSession.queued(song, from)
-            fail(song.videoId, WIFI_ONLY_REFUSAL)
-        }
-        if (accepted.isEmpty()) return
-        runCatching {
+        if (accepted.isEmpty() && joined.isEmpty()) return Enqueued(already, emptyList(), emptySet(), emptyMap())
+        val started = runCatching {
             ContextCompat.startForegroundService(app, Intent(app, DownloadService::class.java))
         }.onFailure {
             Log.w(TAG, "could not start the download service: ${it.message}")
-            synchronized(lock) { accepted.forEach { pending.remove(it.videoId) } }
-            accepted.forEach { fail(it.videoId, "Downloads can't start right now") }
-        }
+        }.isSuccess
+        // Only what a successful start confirmed counts as admitted: a track
+        // a failed start took back off the queue is left for the caller to
+        // try again, whichever call first queued it.
+        val (kept, _) = settleStart(attempts, started)
+        return Enqueued(already + kept, accepted, kept, attempts)
     }
 
     /**
@@ -599,6 +863,12 @@ object Downloads {
         fromCache += videoIds
     }
 
+    /** Undoes [preferCachedCopy] alone, leaving the queue as it is: for tests of the Wi-Fi rule. */
+    @androidx.annotation.VisibleForTesting
+    internal fun forgetCachedCopyPreference(videoIds: Collection<String>) {
+        fromCache.removeAll(videoIds.toSet())
+    }
+
     /** Whether [videoId] was asked for from the song cache; a set lookup, safe on the main thread. */
     fun wantsCachedCopy(videoId: String): Boolean = videoId in fromCache
 
@@ -613,17 +883,89 @@ object Downloads {
      */
     fun cancel(videoId: String) {
         fromCache.remove(videoId)
+        // Ends its unanswered start too: a retry queues afresh, and the old
+        // start's answer settles nothing.
+        // The row and the manager entry go under the lock, with the drop: a
+        // re-ask admits only after this, so its new Queued row is published
+        // after, never erased by this cancel. A download the user called off
+        // is not something they need reminding to check on, so it leaves the
+        // manager rather than sitting in it as a permanent "cancelled" row.
         val job = synchronized(lock) {
-            pending.remove(videoId)
-            if (videoId !in running) return@synchronized null
-            running.remove(videoId)
+            dropUnderLock(videoId).also { unpublish(setOf(videoId)) }
         }
         job?.cancel()
-        clear(videoId)
-        // A download the user called off is not something they need reminding to
-        // check on, so it leaves the manager rather than sitting in it as a
-        // permanent "cancelled" row.
-        DownloadSession.forget(videoId)
+    }
+
+    /**
+     * Take back the tracks an [enqueueBatch] call itself queued ([Enqueued.queuedHere])
+     * — for a sync pass that finds, after enqueuing, that an opt-out landed
+     * while it did. Unlike [cancel] it undoes this ask and nothing else: it
+     * leaves [fromCache] alone, and takes a track back only while its
+     * [admissions] entry is still the one [enqueued] made and no other call
+     * has joined it. A listener who cancelled and asked again, or asked while
+     * the pass's track was queued or starting, keeps their download. One copy
+     * of the progress map and of the session list, however many there are.
+     */
+    internal fun withdraw(enqueued: Enqueued) {
+        val ours = enqueued.queuedHere
+        if (ours.isEmpty()) return
+        val gone = HashSet<String>(ours.size * 2)
+        val jobs = synchronized(lock) {
+            val jobs = ours.mapNotNull { id ->
+                val admission = admissions[id]
+                // The row is the pass's only while its stamp is current: see [rowStamps].
+                if (admission == null || admission.adopted || admission.token != enqueued.tokens[id] ||
+                    rowStamps[id] != admission.rowStamp
+                ) {
+                    return@mapNotNull null
+                }
+                gone += id
+                dropUnderLock(id)
+            }
+            // The rows go under the same lock: a fresh ask for one of these
+            // admits it only after this, and its Queued row and session entry
+            // are published after its admission, so this can't erase them.
+            unpublish(gone)
+            jobs
+        }
+        jobs.forEach { it.cancel() }
+    }
+
+    /**
+     * [cancel] for each of [videoIds], whoever asked for them, in one go: one
+     * copy of the progress map and of the session list.
+     */
+    internal fun cancelAll(videoIds: Collection<String>) {
+        if (videoIds.isEmpty()) return
+        val gone = videoIds.toHashSet()
+        fromCache.removeAll(gone)
+        val jobs = synchronized(lock) {
+            gone.mapNotNull { dropUnderLock(it) }.also { unpublish(gone) }
+        }
+        jobs.forEach { it.cancel() }
+    }
+
+    /** Takes [id] off the queue and out of every start's books; its job, if one is running. Under [lock]. */
+    private fun dropUnderLock(id: String): Job? {
+        pending.remove(id)
+        starting.remove(id)
+        confirmed.remove(id)
+        takenWhileStarting.remove(id)
+        admissions.remove(id)
+        claims.remove(id)
+        rowStamps.remove(id)
+        return if (id in running) running.remove(id) else null
+    }
+
+    /**
+     * Drops [gone]'s progress rows and session entries. Under [lock], with the
+     * drop that took them off the queue: see [withdraw]. Both are lock-free
+     * state updates, one copy each, and call nothing that takes [lock].
+     */
+    private fun unpublish(gone: Set<String>) {
+        if (gone.isEmpty()) return
+        _active.update { it - gone }
+        DownloadSession.forgetAll(gone)
     }
 
     // ---- The record ---------------------------------------------------------
@@ -816,11 +1158,30 @@ object Downloads {
      * tracks is actually on disk is answered where it is read — see
      * [collectionsAmong].
      */
-    fun rememberCollection(target: DownloadTarget, songs: List<Song>) {
+    fun rememberCollection(
+        target: DownloadTarget,
+        songs: List<Song>,
+        keepSwitch: Boolean = false,
+        switchOn: () -> Boolean = { true },
+        askedByListener: Boolean = true,
+    ) {
         if (songs.isEmpty()) return
         val ids = songs.map { it.videoId }.distinct()
+        // Liked Music downloaded with the page's own button: the listener
+        // asked for it kept, which the sync reads from the setting. Only a
+        // listener's ask writes it: the sync's own fill never does, or an
+        // Off made while it ran could be turned back On.
+        if (askedByListener && !keepSwitch && switchOn() && samePlaylist(target.id, YtMusicRepository.LIKED_MUSIC) &&
+            !AppSettings.downloadLikedSongs.value
+        ) {
+            AppSettings.setDownloadLikedSongs(true)
+        }
         recordCollections { current ->
             val existing = current[target.id]
+            // The sync only grows a record that is still there: one deleted
+            // while its pass was reading stays deleted. The sync's first fill
+            // passes keepSwitch = false, since it is the one creating it.
+            if (keepSwitch && existing == null) return@recordCollections current
             val record = SavedCollection(
                 id = target.id,
                 title = target.title,
@@ -836,6 +1197,11 @@ object Downloads {
                 // rather than the second replacing the first — but the new order
                 // leads, since it is the one just seen on screen.
                 videoIds = (ids + (existing?.videoIds ?: emptyList())).distinct(),
+                // The sync passes [keepSwitch]: a switch turned off while its
+                // pass was reading must not come back on with the record. A
+                // record it creates reads [switchOn] here, under the record's
+                // lock, so a setting turned off mid-pass is the one it gets.
+                autoDownload = if (keepSwitch) existing?.autoDownload ?: true else switchOn(),
             )
             current + (target.id to record)
         }
@@ -877,12 +1243,50 @@ object Downloads {
      * where a single track only ever offers [delete].
      */
     suspend fun deleteCollection(context: Context, id: String): Boolean {
-        val record = _collections.value[id] ?: return false
+        if (id !in _collections.value) return false
+        // Deleting the liked songs while they are kept downloaded would have
+        // the next pass fetch every one of them again. Taking them off the
+        // device says the listener no longer wants that, so it ends here.
+        if (samePlaylist(id, YtMusicRepository.LIKED_MUSIC)) AppSettings.setDownloadLikedSongs(false)
+        // The switch goes off before any file does, under the lock a sync
+        // pass admits and records under (see [withCollectionsHeld]): a pass
+        // either finished first, and what it queued is in this snapshot, or it
+        // runs after and finds the switch off.
+        val record = synchronized(collectionLock) {
+            val current = _collections.value[id] ?: return false
+            setAutoDownloadNewSongs(id, false)
+            current
+        }
+        // A track still downloading has no file to delete yet, and would
+        // arrive after the release is gone.
+        // Its job is waited out after the cancel: a worker already past its
+        // last suspension point still commits, and would record a file the
+        // deletes below had not found yet.
+        val (inFlight, jobs) = synchronized(lock) {
+            val ids = record.videoIds.filter { it in pending || it in running }
+            ids to ids.mapNotNull { running[it] }
+        }
+        inFlight.forEach(::cancel)
+        kotlinx.coroutines.withTimeoutOrNull(FINISHING_JOIN_MS) { jobs.forEach { it.join() } }
         var any = false
         record.videoIds.forEach { videoId -> if (delete(context, videoId)) any = true }
         forgetCollection(id)
         return any
     }
+
+    /**
+     * Whether [videoId]'s saved file exists right now, asked of the store
+     * afresh rather than through the existence memo: for a caller about to
+     * record the track as already here, a file deleted a moment ago must
+     * read as gone.
+     */
+    internal suspend fun stillOnDisk(context: Context, videoId: String): Boolean = withContext(Dispatchers.IO) {
+        val uriString = _saved.value[videoId] ?: _savedMetadata.value[videoId]?.uri ?: return@withContext false
+        DownloadStore.exists(context, uriString.toUri())
+    }
+
+    /** How long [deleteCollection] waits for a cancelled download to wind down. */
+    private const val FINISHING_JOIN_MS = 5_000L
 
     /**
      * How one downloaded playlist is addressed as a page of its own.
@@ -1059,8 +1463,12 @@ object Downloads {
 
     private fun recordCollections(update: (Map<String, SavedCollection>) -> Map<String, SavedCollection>) {
         synchronized(collectionLock) {
-            val map = update(_collections.value)
+            val before = _collections.value
+            val map = update(before)
+            // A declined update writes nothing, here or to disk.
+            if (map === before) return
             _collections.value = map
+            dropChangedCollectionListings(before, map)
             if (::prefs.isInitialized) {
                 synchronized(recordLock) {
                     persistLocked(
@@ -1072,6 +1480,35 @@ object Downloads {
     }
 
     private val collectionLock = Any()
+
+    /** Whether a collection's tracks or their order differ; by reference first, as most records are untouched. */
+    internal fun collectionListingChanged(old: List<String>?, new: List<String>?): Boolean = old !== new && old != new
+
+    /**
+     * Forget the cached song list of each collection whose tracks or order
+     * changed. That cache is keyed by [listingGeneration], which moves only
+     * with the files: a record that gained a track already on disk would go
+     * on reading back the old list. Compares lists by reference first, so an
+     * update that touched one record costs one comparison per other record.
+     */
+    private fun dropChangedCollectionListings(before: Map<String, SavedCollection>, after: Map<String, SavedCollection>) {
+        if (collectionSongsCache.isEmpty()) return
+        for (id in collectionSongsCache.keys) {
+            val old = before[id]?.videoIds
+            val new = after[id]?.videoIds
+            if (collectionListingChanged(old, new)) collectionSongsCache.remove(id)
+        }
+    }
+
+    /**
+     * Runs [block] with the collection records held still: no switch change,
+     * deletion or other record write lands while it runs.
+     *
+     * For the sync pass, whose last check that a release is still wanted, its
+     * enqueue and its record write must be one step — see [deleteCollection]
+     * and [DownloadedPlaylistSync.setKeepLiked]. [block] must not suspend.
+     */
+    internal fun <T> withCollectionsHeld(block: () -> T): T = synchronized(collectionLock, block)
 
     /**
      * Record one file under every id it could be asked about.
@@ -1268,7 +1705,7 @@ object Downloads {
      */
     private val listingGeneration = AtomicInteger(0)
     private val allSongsCache = AtomicReference<Pair<Int, List<Song>>?>(null)
-    private val collectionSongsCache = ConcurrentHashMap<String, Pair<Int, List<Song>>>()
+    private val collectionSongsCache = CollectionListingCache()
 
     /** Chunk size for progressive verification; see [verifiedDownloadedSongs]. */
     private const val VERIFY_CHUNK_SIZE = 200
@@ -1444,22 +1881,27 @@ object Downloads {
     suspend fun getCollectionSongs(context: Context, collectionId: String): List<Song> =
         withContext(Dispatchers.IO) {
             val gen = listingGeneration.get()
-            collectionSongsCache[collectionId]?.takeIf { it.first == gen }
-                ?.let { return@withContext it.second }
-            verifiedCollectionSongs(context, collectionId).also {
-                collectionSongsCache[collectionId] = gen to it
-            }
+            // The record this scan is for: a cached list is good only for the
+            // same files (generation) and the same tracks (the record's list).
+            val ids = _collections.value[collectionId]?.videoIds
+            // The scan walks exactly the list captured here, never a second
+            // read of the record, so what is cached is what was scanned.
+            collectionSongsCache.scanAndCache(
+                id = collectionId,
+                generation = gen,
+                ids = ids,
+                currentIds = { _collections.value[collectionId]?.videoIds },
+            ) { scanned -> verifiedCollectionSongs(context, scanned) }
         }
 
-    private suspend fun verifiedCollectionSongs(context: Context, collectionId: String): List<Song> =
+    private suspend fun verifiedCollectionSongs(context: Context, videoIds: List<String>): List<Song> =
         withContext(Dispatchers.IO) {
-            val record = _collections.value[collectionId] ?: return@withContext emptyList()
             val metadata = _savedMetadata.value
             val saved = _saved.value
             val metadataByUri = metadata.values.associateBy { it.uri }
             val seenUris = HashSet<String>()
 
-            record.videoIds.mapNotNull { videoId ->
+            videoIds.mapNotNull { videoId ->
                 val uriString = saved[videoId] ?: metadata[videoId]?.uri ?: return@mapNotNull null
                 if (!seenUris.add(uriString)) return@mapNotNull null
                 val uri = uriString.toUri()
@@ -1507,27 +1949,54 @@ object Downloads {
      * instant where a track is in neither the queue nor the running slot and a
      * [cancel] for it would quietly do nothing.
      */
-    internal fun takeNext(): Song? = synchronized(lock) {
+    internal fun takeNext(): Song? = takeNextClaim()?.song
+
+    /** [takeNext], with the claim number the worker passes to [onRunning] and [onIdle]. */
+    internal fun takeNextClaim(): Claim? = synchronized(lock) {
         val entry = pending.entries.firstOrNull() ?: return null
         pending.remove(entry.key)
         running[entry.key] = null
-        entry.value
+        val number = ++claimCounter
+        claims[entry.key] = number
+        starting[entry.key]?.let { takenWhileStarting[entry.key] = it.generation }
+        Claim(entry.value, number, rowStamps[entry.key])
     }
 
-    /** Attach the job fetching [videoId], unless it has been cancelled meanwhile. */
-    internal fun onRunning(videoId: String, job: Job) {
+    /** Whether [claim] is [videoId]'s current claim; null matches any. Under [lock]. */
+    private fun holds(videoId: String, claim: Long?): Boolean =
+        videoId in running && (claim == null || claims[videoId] == claim)
+
+    /**
+     * Attach the job fetching [videoId], unless it has been cancelled
+     * meanwhile, or claimed again by another worker since [claim] was made.
+     */
+    internal fun onRunning(videoId: String, job: Job, claim: Long? = null) {
         val cancelled = synchronized(lock) {
-            if (videoId !in running) return@synchronized true
+            if (!holds(videoId, claim)) return@synchronized true
             running[videoId] = job
             false
         }
         if (cancelled) job.cancel()
     }
 
-    /** [videoId] is finished, one way or another, and no longer holds a worker. */
-    internal fun onIdle(videoId: String) {
-        synchronized(lock) { running.remove(videoId) }
+    /**
+     * [videoId] is finished, one way or another, and no longer holds a worker.
+     *
+     * Clears the entry only while it is still [claim]: a cancelled track can
+     * be asked for again and claimed by another worker before this worker's
+     * join returns, and that replacement's claim is not this one to clear.
+     */
+    internal fun onIdle(videoId: String, claim: Long? = null) {
+        synchronized(lock) {
+            if (holds(videoId, claim)) {
+                running.remove(videoId)
+                claims.remove(videoId)
+            }
+        }
     }
+
+    /** Whether [videoId] is queued or downloading. */
+    internal fun isInFlight(videoId: String): Boolean = synchronized(lock) { videoId in pending || videoId in running }
 
     /** Whether anything is still queued or in flight — see [DownloadService]'s workers. */
     internal fun busy(): Boolean = synchronized(lock) { pending.isNotEmpty() || running.isNotEmpty() }
@@ -1541,7 +2010,10 @@ object Downloads {
      * forever as already in flight.
      */
     internal fun onStopped() {
-        synchronized(lock) { running.clear() }
+        synchronized(lock) {
+            running.clear()
+            claims.clear()
+        }
     }
 
     /**
@@ -1577,13 +2049,21 @@ object Downloads {
      * then redraws for. A bar that moves in steps of a quarter of a percent is
      * the same bar, and the app keeps answering the system.
      */
-    private fun publishProgress(id: String, fraction: Float) {
+    @androidx.annotation.VisibleForTesting
+    internal fun publishProgress(id: String, fraction: Float, claim: Claim?) {
         val now = SystemClock.elapsedRealtime()
         val last = lastProgressAt.getOrPut(id) { 0L }
         if (now - last < PROGRESS_INTERVAL_MS) return
         lastProgressAt[id] = now
-        _active.update { it + (id to DownloadState.Running(fraction)) }
-        DownloadSession.running(id, fraction)
+        // Only while the run's claim holds, as its first Running row is: a
+        // cancel clears the row under the lock, and a transfer still writing
+        // its last chunk must not paint Running back over it (or over a newer
+        // ask's row), where nothing would clear it again.
+        synchronized(lock) {
+            if (claim != null && !holds(id, claim.number)) return
+            _active.update { it + (id to DownloadState.Running(fraction)) }
+            DownloadSession.running(id, fraction)
+        }
     }
 
     /** When each track's progress was last published; see [publishProgress]. */
@@ -1592,29 +2072,44 @@ object Downloads {
     /** How often a download's progress reaches the screen. */
     private const val PROGRESS_INTERVAL_MS = 250L
 
-    internal suspend fun run(context: Context, song: Song) = withContext(Dispatchers.IO) {
+    internal suspend fun run(context: Context, song: Song, claim: Claim? = null) = withContext(Dispatchers.IO) {
         val id = song.videoId
         // Set before the lookup, not after it. Resolving where a lossless track
         // comes from is the long part of a download, and leaving the row on
         // "Queued" for all of it reads as a queue that has stopped rather than
         // one that is working.
-        _active.update { it + (id to DownloadState.Running(0f)) }
-        DownloadSession.running(id, 0f)
+        // Published only while the worker's claim still holds, checked under
+        // the lock with the publication: a claim withdrawn before [onRunning]
+        // attached this job would otherwise paint "Running" over a newer ask's
+        // row, which nothing then clears. [onRunning] stops such a job.
+        val ours = synchronized(lock) {
+            (claim == null || holds(id, claim.number)).also { ours ->
+                if (ours) {
+                    _active.update { it + (id to DownloadState.Running(0f)) }
+                    DownloadSession.running(id, 0f)
+                }
+            }
+        }
+        if (!ours) return@withContext
 
         try {
+            beforePrepareForTest?.invoke(id)
             val plan = prepare(context, song)
             // The manager is showing the row that was tapped, which for a music
             // video is the wrong title and the wrong cover for the file actually
             // being written. Corrected here rather than left to disagree with
             // the notification and with the Downloads page afterwards.
-            DownloadSession.retitle(id, plan.track)
-            transfer(context, song, plan)
+            retitleIfClaimed(id, plan.track, claim)
+            transfer(context, song, plan, claim)
         } catch (e: CancellationException) {
-            clear(id)
+            clearCancelled(id, claim?.rowStamp)
             throw e
         } catch (e: Exception) {
             Log.w(TAG, "download failed for $id: ${e.message}", e)
-            fail(id, e.friendly())
+            publishIfClaimed(id, claim) {
+                _active.update { it + (id to DownloadState.Failed(e.friendly())) }
+                DownloadSession.failed(id, e.friendly())
+            }
         }
     }
 
@@ -1719,7 +2214,7 @@ object Downloads {
      * commits or aborts, so a caller is free to call it a second time with a
      * freshly resolved plan without the first attempt leaving anything behind.
      */
-    private suspend fun transfer(context: Context, song: Song, plan: Prepared) {
+    private suspend fun transfer(context: Context, song: Song, plan: Prepared, claim: Claim? = null) {
         val id = song.videoId
         val track = plan.track
 
@@ -1727,8 +2222,10 @@ object Downloads {
         // rather than writing a second copy beside it.
         plan.alreadyAt?.let { uri ->
             remember(song, track, uri)
-            DownloadSession.done(id)
-            clear(id)
+            publishIfClaimed(id, claim) {
+                DownloadSession.done(id)
+                _active.update { it - id }
+            }
             return
         }
         val route = plan.route ?: error("Nothing to download")
@@ -1764,8 +2261,10 @@ object Downloads {
                 if (alreadyThere != null) {
                     Log.d(TAG, "$name is already in Music; adopting it")
                     remember(song, track, alreadyThere)
-                    DownloadSession.done(id)
-                    clear(id)
+                    publishIfClaimed(id, claim) {
+                        DownloadSession.done(id)
+                        _active.update { it - id }
+                    }
                     return@coroutineScope
                 }
 
@@ -1773,7 +2272,7 @@ object Downloads {
                 if (manifest != null) {
                     val onSegment: (Long, Long) -> Unit = { written, total ->
                         val fraction = written.toFloat() / total
-                        publishProgress(id, fraction)
+                        publishProgress(id, fraction, claim)
                     }
                     val savedUri = if (manifest.dash) {
                         OfflineDash.save(
@@ -1797,8 +2296,10 @@ object Downloads {
                         )
                     }
                     remember(song, track, savedUri, route.downloadFormat)
-                    DownloadSession.done(id)
-                    clear(id)
+                    publishIfClaimed(id, claim) {
+                        DownloadSession.done(id)
+                        _active.update { it - id }
+                    }
                     Log.d(TAG, "saved offline ${if (manifest.dash) "DASH" else "HLS"} package for $name")
                     return@coroutineScope
                 }
@@ -1808,7 +2309,7 @@ object Downloads {
                 destination.openStream().use { sink ->
                     route.write(sink) { written, total ->
                         val fraction = written.toFloat() / total
-                        publishProgress(id, fraction)
+                        publishProgress(id, fraction, claim)
                     }
                 }
                 val words = lyrics?.await()
@@ -1817,11 +2318,17 @@ object Downloads {
                 // concurrent album workers from exposing untagged tracks.
                 MediaTagger.embed(context, destination.tagUri, track, route.extension, words, cover)
                 val artworkUri = MediaTagger.persistArtwork(context, track.thumbnailUrl, cover)
-                val savedUri = destination.commit()
+                // Tagging and the commit do not suspend, so a cancel that came
+                // while they ran (a release being deleted, whose wait for this
+                // job may already have given up) is honoured here: the catch
+                // below aborts the file instead of it being published.
+                val savedUri = publishUnlessCancelled(currentCoroutineContext()) { destination.commit() }
                 pending = null
                 remember(song, track, savedUri, route.downloadFormat, artworkUri)
-                DownloadSession.done(id)
-                clear(id)
+                publishIfClaimed(id, claim) {
+                    DownloadSession.done(id)
+                    _active.update { it - id }
+                }
                 Log.d(TAG, "saved $name")
             }
         } catch (e: Throwable) {
@@ -2137,15 +2644,51 @@ object Downloads {
         return stream to storable
     }
 
-    /** Back to "not downloaded" — used for success, where [saved] takes over, and for cancellation. */
-    private fun clear(videoId: String) {
-        _active.update { it - videoId }
+
+    /**
+     * A cancelled [run]'s cleanup: its row goes, unless a newer ask has
+     * published one since. A [withdraw] or [cancel] releases the lock before
+     * the job sees its cancellation, and an ask in between publishes its own
+     * row (queued, or failed when its start or the Wi-Fi rule refuses it);
+     * this job's late clear would erase that. The ask stamps the row under
+     * [lock] before publishing ([rowStamps]), and this checks the stamp the
+     * job claimed under ([rowStamp]) and clears under the same lock, so a
+     * newer ask either is seen here or publishes after the clear.
+     *
+     * With no stamp to compare (a run nobody claimed) the row is cleared.
+     */
+    /**
+     * Runs [publish], a run's write to [videoId]'s row and manager entry,
+     * under the lock and only while [claim] still holds: the one ownership
+     * check every row write by a run goes through (its first Running row,
+     * progress, failure and success), so a run that was cancelled, withdrawn
+     * or replaced never writes over a newer ask's row. With no claim (a run
+     * nobody claimed) it always runs.
+     */
+    private inline fun publishIfClaimed(videoId: String, claim: Claim?, publish: () -> Unit) {
+        synchronized(lock) { if (claim == null || holds(videoId, claim.number)) publish() }
     }
 
-    private fun fail(videoId: String, reason: String) {
-        _active.update { it + (videoId to DownloadState.Failed(reason)) }
-        DownloadSession.failed(videoId, reason)
+    /**
+     * A run's correction of its manager entry's title and cover, written only
+     * while its claim holds, as every row write is: a cancelled run's late
+     * lookup must not retitle a newer ask's entry.
+     */
+    internal fun retitleIfClaimed(videoId: String, track: Song, claim: Claim?) {
+        publishIfClaimed(videoId, claim) { DownloadSession.retitle(videoId, track) }
     }
+
+    internal fun clearCancelled(videoId: String, rowStamp: Long?) {
+        synchronized(lock) {
+            if (rowStamp == null || rowStamps[videoId] == rowStamp) _active.update { it - videoId }
+        }
+    }
+
+    /** A pause between a run's start and its lookup, for tests that cancel a run mid-flight. */
+    @androidx.annotation.VisibleForTesting
+    @Volatile
+    internal var beforePrepareForTest: (suspend (String) -> Unit)? = null
+
 
     /**
      * A failure a user can read. The message on an [error] raised in this
@@ -2245,6 +2788,9 @@ object Downloads {
      * that show it as a toast so the two cannot drift apart.
      */
     internal const val WIFI_ONLY_REFUSAL = "Downloads are set to Wi-Fi only"
+
+    /** A failed start's row, when the service couldn't be started to drain the queue. */
+    private const val START_REFUSAL = "Downloads can't start right now"
 
     /**
      * Drops [shown], the failure a row displayed, once that row goes away; a
@@ -2410,9 +2956,10 @@ data class DownloadedCollection(
  *
  * **Coalesce.** A batch download finishes dozens of tracks in a row, and each
  * completion used to encode the entire library and write it. Now a payload that
- * arrives while a write is in flight replaces the pending one instead of
- * queueing behind it, so a burst costs one write of the final state — which is
- * the only state anyone will ever read.
+ * arrives while a write is in flight is merged into the pending one, key by
+ * key with the newer value winning, instead of queueing behind it, so a burst
+ * costs one write of the final state — which is the only state anyone will
+ * ever read.
  *
  * **Never lose the last one.** [drain] reads the pending payload until there is
  * none, and re-checks for a late arrival before clearing [draining]. A payload
@@ -2434,7 +2981,10 @@ internal class CoalescingWriter(
 
     fun submit(payload: Map<String, String>) {
         val start = synchronized(lock) {
-            pending = payload
+            // Merged by key, newest value winning: a payload carries only the
+            // keys it changed, so a collection write landing on a pending
+            // saved-track write must not replace it.
+            pending = pending?.let { it + payload } ?: payload
             if (draining) return
             draining = true
             true
@@ -2460,3 +3010,60 @@ internal class CoalescingWriter(
         }
     }
 }
+
+/**
+ * Runs [publish] unless [context]'s job was cancelled first. For work whose
+ * last steps do not suspend: a cancel that arrived during them is honoured
+ * before the result becomes visible, instead of after.
+ */
+internal inline fun <T> publishUnlessCancelled(context: kotlin.coroutines.CoroutineContext, publish: () -> T): T {
+    context.ensureActive()
+    return publish()
+}
+
+/**
+ * A downloaded collection's verified song list, cached per collection and
+ * good only for the files it was checked against ([Downloads]'s listing
+ * generation) and the record's track list it was scanned from.
+ */
+internal class CollectionListingCache {
+    private class Entry(val generation: Int, val ids: List<String>?, val songs: List<Song>)
+
+    private val entries = ConcurrentHashMap<String, Entry>()
+
+    fun get(id: String, generation: Int, ids: List<String>?): List<Song>? =
+        entries[id]?.takeIf { it.generation == generation && !Downloads.collectionListingChanged(it.ids, ids) }?.songs
+
+    /**
+     * The cached list for [ids], or a scan of exactly [ids] (published only
+     * while [currentIds] still lists them). An empty record scans nothing.
+     */
+    suspend fun scanAndCache(
+        id: String,
+        generation: Int,
+        ids: List<String>?,
+        currentIds: () -> List<String>?,
+        scan: suspend (List<String>) -> List<Song>,
+    ): List<Song> {
+        get(id, generation, ids)?.let { return it }
+        if (ids == null) return emptyList()
+        return scan(ids).also { put(id, generation, ids, it, currentIds) }
+    }
+
+    /** Stores [songs] only while [currentIds] still lists what was scanned. */
+    fun put(id: String, generation: Int, ids: List<String>?, songs: List<Song>, currentIds: () -> List<String>?) {
+        if (Downloads.collectionListingChanged(ids, currentIds())) return
+        entries[id] = Entry(generation, ids, songs)
+    }
+
+    fun remove(id: String) {
+        entries.remove(id)
+    }
+
+    fun clear() = entries.clear()
+
+    fun isEmpty(): Boolean = entries.isEmpty()
+
+    val keys: Set<String> get() = entries.keys
+}
+

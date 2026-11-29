@@ -2055,6 +2055,14 @@ internal fun BitChordApp(
                 // Cancel any armed crossfade/AutoPlay work and erase the old
                 // cold-start snapshot before the visible queue is replaced.
                 activeController.beginRadioQueue()
+                // beginRadioQueue waits on the service: a play requested
+                // meanwhile owns the queue, and the in-place splice below has
+                // no other generation check. The snapshot is already erased,
+                // so re-commit what still plays, as the superseded path does.
+                if (request != playRequestGeneration) {
+                    activeController.commitRadioQueue()
+                    return@launch
+                }
                 val currentIndex = activeController.currentMediaItemIndex
                 val currentItem = activeController.currentMediaItem
                 if (currentIndex >= 0 && currentItem?.mediaId == seed.videoId) {
@@ -5871,7 +5879,13 @@ private fun RootPage(
             autoDownloadSongs = downloadedCollection?.autoDownload,
             onToggleAutoDownloadSongs = downloadedCollection?.let { collection ->
                 {
-                    Downloads.setAutoDownloadNewSongs(collection.id, !collection.autoDownload)
+                    // Liked Music's switch is also the Downloads setting's, so
+                    // it goes through the one place that keeps the two in step.
+                    if (com.music.bitchord.download.samePlaylist(collection.id, YtMusicRepository.LIKED_MUSIC)) {
+                        com.music.bitchord.download.DownloadedPlaylistSync.setKeepLiked(context, !collection.autoDownload)
+                    } else {
+                        Downloads.setAutoDownloadNewSongs(collection.id, !collection.autoDownload)
+                    }
                 }
             },
             // A Super Mix has no last page: it grows a page at a
@@ -5883,12 +5897,7 @@ private fun RootPage(
             onSongLongPress = { pageActions.openSongMenu(withAlbum(it)) },
             onSongSwipe = pageActions.onSongSwipe,
             onPlay = { songs ->
-                if (songs.isNotEmpty()) {
-                    // Play is the release in order, so a shuffle left on
-                    // from the last queue goes off before this one is built.
-                    setShuffleForNextQueue(false)
-                    pageActions.playBrowsePage(page, songs, 0)
-                }
+                playReleaseInOrder(songs) { inOrder, from -> pageActions.playBrowsePage(page, inOrder, from) }
             },
             onShuffle = { songs ->
                 pageActions.playBrowsePageShuffled(page, songs)
@@ -6657,6 +6666,17 @@ private data class PageActions(
  */
 private fun setShuffleForNextQueue(on: Boolean) {
     QueueShuffle.requestForNextQueue(on)
+}
+
+/**
+ * A release header's Play button: the release in its own order from the top,
+ * so a shuffle left on from the last queue is asked off for the queue [play]
+ * builds (`playFrom` takes the request, `playSongs` applies it).
+ */
+internal fun playReleaseInOrder(songs: List<Song>, play: (List<Song>, Int) -> Unit) {
+    if (songs.isEmpty()) return
+    setShuffleForNextQueue(false)
+    play(songs, 0)
 }
 
 /**
