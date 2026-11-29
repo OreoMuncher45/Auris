@@ -3181,8 +3181,9 @@ internal fun BitChordApp(
             queueEditing.undo = QueueUndoNotice(System.nanoTime(), kind, removal) undo@{
                 // Refused while a party host has the queue locked: the offer stays up.
                 if (refusedByHost()) return@undo false
-                controller?.restoreQueueRows(removal)
-                true
+                // False when nothing went back (the queue was replaced since):
+                // the offer then stays until it times out, as a refusal does.
+                controller?.restoreQueueRows(removal) == true
             }
         }
     }
@@ -6931,12 +6932,12 @@ private fun RootOverlays(
         )
     }
     // A closed menu forgets where it was held, so whatever opens it next
-    // — the ⋮, the player — starts from the sheet.
+    // — the ⋮, the player — starts from the sheet. Its queue provenance and
+    // anchor stay: the menu is still on screen for its exit, hung off the held
+    // row and about that row's song, and every opener sets both again.
     LaunchedEffect(sheets.songMenu.song == null) {
         if (sheets.songMenu.song == null) {
             sheets.songMenu.origin = null
-            sheets.songMenu.fromQueue = false
-            sheets.songMenu.queueAnchor = null
         }
     }
     // A playlist or folder being renamed, handed over by its menu: the

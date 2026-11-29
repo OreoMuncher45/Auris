@@ -7,6 +7,7 @@ import com.music.bitchord.data.model.Song
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -48,8 +49,19 @@ class QueueScreenEditsTest {
         val removal = player.removeQueueRows(QueueEdits.targetsAt(snapshot, listOf(2)), snapshot)!!
         assertEquals(listOf("now", "x", "a", "c", "auto"), liveIds())
 
-        player.restoreQueueRows(removal)
+        assertTrue(player.restoreQueueRows(removal))
         assertEquals(listOf("now", "x", "a", "b", "c", "auto"), liveIds())
+    }
+
+    @Test
+    fun undoAfterTheQueueWasReplacedRestoresNothingAndSaysSo() {
+        val snapshot = listOf("now", "a", "b").map { song(it) }
+        player.setMediaItems(snapshot.map { it.toMediaItem() })
+        val removal = player.removeQueueRows(QueueEdits.targetsAt(snapshot, listOf(1)), snapshot)!!
+        // A new queue in its place: fresh entries throughout.
+        player.setMediaItems(listOf("x", "y").map { song(it, entry = "new-$it").toMediaItem() })
+        assertFalse(player.restoreQueueRows(removal))
+        assertEquals(listOf("x", "y"), liveIds())
     }
 
     @Test

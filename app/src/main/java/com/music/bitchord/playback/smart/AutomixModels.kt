@@ -139,11 +139,16 @@ object AutomixModels {
                 AppSettings.meteredConnection,
                 AppSettings.wifiOnlyDownloads,
                 AppSettings.effectiveOffline,
-            ) { on, _, _, _ -> on }.collect { on ->
+            ) { on, _, _, offline -> on to offline }.collect { (on, offline) ->
                 // Switching Automix on is the user asking for it now, so a
                 // recent failure does not hold this attempt back; a change of
-                // connection is not, so it keeps the retry spacing.
-                if (on) request(force = !wasOn, explicit = false)
+                // connection is not, so it keeps the retry spacing. A Download
+                // the listener tapped that offline mode cut short is still
+                // theirs: it carries on once the connection is back, AutoMix
+                // on or off.
+                resumeRequest(on, wasOn, offline, resumeExplicit)?.let { (force, explicit) ->
+                    request(force = force, explicit = explicit)
+                }
                 wasOn = on
             }
         }
@@ -162,6 +167,17 @@ object AutomixModels {
         // Both or neither: a beat grid from one model beside a heuristic vocal
         // mask is a result the analyser would only have to measure again.
         if (ALL.all(::isPresent)) return file.absolutePath
+        // A pair that was ready and no longer checks out (a file truncated or
+        // removed behind the app's back) stops being ready now, whether or not
+        // a download may run: a pass that saw Ready on both sides of this
+        // would otherwise save its model-less result as final. The generation
+        // moves too, so a repair before the pass ends cannot hide the loss.
+        synchronized(lock) {
+            if (_state.value == State.Ready) {
+                generation++
+                _state.value = State.Missing
+            }
+        }
         request(force = false, explicit = false)
         throw FileNotFoundException("${model.fileName} has not been downloaded yet")
     }
@@ -182,7 +198,29 @@ object AutomixModels {
     data class Readiness(val ready: Boolean, val generation: Int)
 
     /** [state] and [generation] read together; [delete] changes both under the same lock. */
-    fun readiness(): Readiness = synchronized(lock) { Readiness(_state.value == State.Ready, generation) }
+    fun readiness(): Readiness = synchronized(lock) {
+        Readiness(readyFor(_state.value, survivorsUsable), generation)
+    }
+
+    /**
+     * After a Delete that could not remove everything: whether what stayed is
+     * still the whole, verified pair, which the trackers can go on opening
+     * while the row reports the failed delete.
+     */
+    private var survivorsUsable = false
+
+    /** Whether the models count as ready in [state]: Ready, or a failed Delete that left both intact. */
+    internal fun readyFor(state: State, survivorsUsable: Boolean): Boolean =
+        state == State.Ready || (state == State.DeleteFailed && survivorsUsable)
+
+    /** What [delete] did. */
+    enum class DeleteOutcome {
+        /** A transfer was running; nothing was touched and [delete]'s callback did not run. */
+        REFUSED,
+        DELETED,
+        /** Some of the files could not be removed; the row offers Delete again. */
+        INCOMPLETE,
+    }
 
     /**
      * Settings' Delete: removes both models (and any half-finished download)
@@ -190,35 +228,39 @@ object AutomixModels {
      * Automix off first; with it off, only Download / Retry fetches them again
      * (see [fetchGate]).
      */
-    fun delete(): Boolean {
+    fun delete(onAccepted: () -> Unit = {}): DeleteOutcome {
         val left = synchronized(lock) {
-            if (job?.isActive == true) return false
+            // The check and the acceptance are one step: no transfer can start
+            // in between, and [onAccepted] (Settings turns AutoMix off there)
+            // runs only for a Delete that goes ahead. Requests it sets off wait
+            // on this lock and find AutoMix off.
+            if (job?.isActive == true) return DeleteOutcome.REFUSED
+            onAccepted()
             generation++
-            val left = deleteAll(
-                ALL.flatMap { model ->
-                    listOfNotNull(fileFor(model), fileFor(model)?.let { File(it.parentFile, "${model.fileName}.part") })
-                } + (filesDir?.let(::extractorLeftovers) ?: emptyList()),
-            )
+            resumeExplicit = false
+            val targets = ALL.flatMap { model ->
+                listOfNotNull(fileFor(model), fileFor(model)?.let { File(it.parentFile, "${model.fileName}.part") })
+            } + (filesDir?.let(::extractorLeftovers) ?: emptyList())
+            val left = deleteAll(targets)
             failedAt = 0L
             retryJob?.cancel()
-            // What is on disk now, not what was asked for: a model that could
-            // not be removed is still there for the trackers to open. Read
-            // from the hashes already known (a removed file fails on its size
-            // alone), then forgotten: Delete is a tap, so nothing is hashed here.
-            _state.value = when {
-                ALL.all(::knownPresent) -> State.Ready
-                left.isNotEmpty() -> State.DeleteFailed
-                else -> State.Missing
-            }
-            verified.clear()
+            // Only what went is forgotten: a file Delete could not remove is
+            // unchanged, and its known hash still vouches for it.
+            targets.filterNot(left::contains).forEach(verified::forget)
+            // A Delete that left anything behind says so, even when what stayed
+            // is still the whole pair: the trackers may go on using it
+            // ([readiness]), but the space was not freed. Read from known
+            // hashes only: Delete is a tap, so nothing is hashed here.
+            survivorsUsable = left.isNotEmpty() && ALL.all(::knownPresent)
+            _state.value = if (left.isNotEmpty()) State.DeleteFailed else State.Missing
             left
         }
         if (left.isNotEmpty()) {
             Log.w(TAG, "Automix models not fully deleted: ${left.joinToString { it.name }} remain")
-            return false
+            return DeleteOutcome.INCOMPLETE
         }
         Log.i(TAG, "Automix models deleted")
-        return true
+        return DeleteOutcome.DELETED
     }
 
     /** Deletes [files]; returns those still there afterwards. One already absent counts as removed. */
@@ -347,7 +389,7 @@ object AutomixModels {
             // before the assignment and see a job that is not itself.
             val transfer = scope.launch(start = CoroutineStart.LAZY) {
                 try {
-                    fetchMissing()
+                    fetchMissing(explicit)
                 } finally {
                     // Under the lock, in one step: the transfer stops counting
                     // as running, and the request kept meanwhile is taken and
@@ -399,7 +441,7 @@ object AutomixModels {
         else -> FetchGate.FETCH
     }
 
-    private fun fetchMissing() {
+    private fun fetchMissing(explicit: Boolean) {
         val missing = ALL.filterNot(::isPresent)
         // All there once hashed: nothing to fetch, and no Downloading to show.
         if (missing.isEmpty()) {
@@ -412,20 +454,32 @@ object AutomixModels {
         _state.value = State.Downloading(0f, bytes)
         try {
             for (model in missing) {
-                fetch(model) { read ->
+                fetch(model, explicit) { read ->
                     _state.value = State.Downloading(((done + read) / total).coerceIn(0f, 1f), bytes)
                 }
                 done += model.bytes
             }
-            synchronized(lock) { failedAt = 0L }
+            synchronized(lock) {
+                failedAt = 0L
+                resumeExplicit = false
+            }
             _state.value = State.Ready
             Log.i(TAG, "Automix models ready")
         } catch (e: OfflineStop) {
             // Not a failure: no cooldown and no retry timer. Turning offline
-            // mode off again asks for the models through [install]'s collector.
+            // mode off again asks for the models through [install]'s collector,
+            // which carries a tapped Download on even with AutoMix off.
             Log.i(TAG, "Automix model download stopped: offline mode on")
+            if (explicit) resumeExplicit = true
+            _state.value = if (ALL.all(::isPresent)) State.Ready else State.Missing
+        } catch (e: HeldStop) {
+            // An automatic fetch the connection no longer allows (Wi-Fi only,
+            // now on a metered network): stopped, not failed. What finished
+            // stays; the collector asks again when the connection allows it.
+            Log.i(TAG, "Automix model download held: the connection no longer allows it")
             _state.value = if (ALL.all(::isPresent)) State.Ready else State.Missing
         } catch (e: Exception) {
+            resumeExplicit = false
             Log.w(TAG, "Automix model download failed", e)
             synchronized(lock) {
                 failedAt = SystemClock.elapsedRealtime()
@@ -448,7 +502,39 @@ object AutomixModels {
     /** A transfer stopped because offline mode came on; the partial file goes like any other. */
     internal class OfflineStop : IOException("offline mode turned on")
 
-    private fun fetch(model: Model, progress: (Long) -> Unit) {
+    /** An automatic transfer stopped because the connection no longer allows it; not a failure. */
+    internal class HeldStop : IOException("automatic download no longer allowed on this connection")
+
+    /**
+     * A tapped Download that offline mode cut short: resumed by [install]'s
+     * collector once the connection is back. Cleared by a finished or failed
+     * transfer and by [delete].
+     */
+    @Volatile private var resumeExplicit = false
+
+    /**
+     * What [install]'s collector asks for on a change of AutoMix or the
+     * connection, as (force, explicit), or nothing. AutoMix switched on forces
+     * past a recent failure; a tapped Download that was interrupted is asked
+     * for again as explicit, with AutoMix on or off, once not offline.
+     */
+    internal fun resumeRequest(on: Boolean, wasOn: Boolean, offline: Boolean, resumeExplicit: Boolean): Pair<Boolean, Boolean>? =
+        when {
+            on -> (!wasOn || (resumeExplicit && !offline)) to (resumeExplicit && !offline)
+            resumeExplicit && !offline -> true to true
+            else -> null
+        }
+
+    /** Whether an automatic fetch may still go out now; an explicit one keeps the metered-connection override. */
+    private fun automaticStillAllowed(): Boolean =
+        fetchGate(
+            explicit = false,
+            automixOn = AppSettings.smartFadeEnabled.value,
+            offline = offlineNow(),
+            downloadsAllowedNow = { AppSettings.downloadsAllowedNow },
+        ) == FetchGate.FETCH
+
+    private fun fetch(model: Model, explicit: Boolean, progress: (Long) -> Unit) {
         val target = fileFor(model) ?: return
         val part = File(target.parentFile, "${model.fileName}.part")
         val url = RELEASE_URL + model.fileName
@@ -456,6 +542,9 @@ object AutomixModels {
         // Before the request as well as between reads: a model that starts
         // after offline mode came on is not fetched at all.
         if (offlineNow()) throw OfflineStop()
+        // And the connection policy, for each model of an automatic fetch: one
+        // admitted on Wi-Fi may find the phone on mobile data by the next.
+        if (!explicit && !automaticStillAllowed()) throw HeldStop()
         Log.i(TAG, "Fetching $url")
         try {
             Http.client.newCall(request).execute().use { response ->
@@ -565,6 +654,11 @@ internal class VerifiedFiles(private val hash: (File) -> String = ::sha256Of) {
         if (length != bytes) return false
         val cached = entries[file.absolutePath] ?: return null
         return if (cached.length == length && cached.lastModified == file.lastModified() && cached.sha256 == sha256) cached.ok else null
+    }
+
+    /** Forgets [file]: it was removed or replaced, so what was known of it no longer holds. */
+    fun forget(file: File) {
+        entries.remove(file.absolutePath)
     }
 
     /** [file] was just written and verified as [sha256] by its writer. */
