@@ -221,9 +221,14 @@ internal class AutoMixCoverState(
             AutoMixVisualPhase.ARMED -> {
                 active = null
                 frozen = null
-                armedGeneration = visual.generation
-                armedArt = currentArt.takeIf { visual.outgoing.identity == current }
-                armedCover = promoted?.takeIf { it.first == visual.outgoing.identity }?.second?.base
+                // A hold kept across the metadata's move ([bind]) already took
+                // the outgoing artwork; with the metadata on the incoming
+                // track now, reading it again here would lose it.
+                if (pendingHold != visual.generation) {
+                    armedGeneration = visual.generation
+                    armedArt = currentArt.takeIf { visual.outgoing.identity == current }
+                    armedCover = promoted?.takeIf { it.first == visual.outgoing.identity }?.second?.base
+                }
             }
             AutoMixVisualPhase.MIXING -> {
                 if (seenMix != visual.generation) {
@@ -278,11 +283,13 @@ internal class AutoMixCoverState(
         promoted = pair.incoming to AutoMixCoverFrames(incoming)
         active = null
         frozen = null
-        // The reveal's cover is on screen now. The artwork in its place —
-        // the incoming track's, or the outgoing one's when the metadata has
-        // not moved yet — must hand it on, not the cover it covered: a skip
-        // before the next composition would stand the next track on that.
-        if (current == pair.incoming || current == pair.outgoing) currentArt?.noteDisplayedCover(incoming)
+        // The reveal's cover is on screen now in the incoming track's place:
+        // its artwork must hand it on, not the cover it covered, or a skip
+        // before the next composition stands the next track on that. Still
+        // bound to the outgoing track, the overlay is gone and that track's
+        // own cover shows, so nothing changes hands; the incoming artwork
+        // takes the cover up when it binds ([rememberAutoMixCover]).
+        if (current == pair.incoming) currentArt?.noteDisplayedCover(incoming)
     }
 
     private fun PairFrames.selectedFrames(occurrence: QueueEntryIdentity?): AutoMixCoverFrames? =

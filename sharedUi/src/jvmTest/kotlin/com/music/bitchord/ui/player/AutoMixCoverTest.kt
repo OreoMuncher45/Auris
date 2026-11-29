@@ -214,7 +214,7 @@ class AutoMixCoverTest {
     }
 
     @Test
-    fun aCoverPromotedBeforeTheMetadataMovesIsHandedOnByTheOutgoingArtwork() {
+    fun aCoverPromotedBeforeTheMetadataMovesLeavesTheOutgoingArtworkStandingOnItsOwnCover() {
         val aKey = MemoryCache.Key("a-cover")
         val bKey = MemoryCache.Key("b-cover")
         val art = PlayerArtwork("a", PlatformContext.INSTANCE, 600)
@@ -223,7 +223,29 @@ class AutoMixCoverTest {
         state.bind(outgoing, art, visual)
         state.update(visual)
         state.update(visual.copy(phase = AutoMixVisualPhase.COMPLETED))
-        assertEquals(bKey, art.lastCover)
+        // The overlay is gone and A's own cover shows: A is what a skip stands on.
+        assertEquals(aKey, art.lastCover)
+    }
+
+    @Test
+    fun aHoldKeptAcrossTheMetadataMoveKeepsTheOutgoingArtworkForTheReveal() {
+        val aCover = cover()
+        val bCover = cover()
+        val artA = PlayerArtwork("a", PlatformContext.INSTANCE, 600)
+        artA.noteDecodedCover(aCover, duringMix = null)
+        val artB = PlayerArtwork("b", PlatformContext.INSTANCE, 600)
+        // No mini-player source: the outgoing cover can only come from A's artwork.
+        val state = AutoMixCoverState(null, { bCover })
+        val armed = visual.copy(phase = AutoMixVisualPhase.ARMED)
+        state.bind(outgoing, artA, armed)
+        // The metadata moves to B before the collector takes the mix up.
+        state.bind(incoming, artB, visual)
+        // ARMED re-sent for the same mix, then MIXING.
+        state.update(armed)
+        state.update(visual)
+        val frames = assertNotNull(state.framesFor(incoming))
+        assertSame(aCover, frames.base)
+        assertSame(bCover, frames.incoming)
     }
 
     private fun cover(key: MemoryCache.Key?) = DecodedAutoMixCover(cover().image, key)

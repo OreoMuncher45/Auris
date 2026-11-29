@@ -3584,6 +3584,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _query.value = newValue
         if (newValue.isBlank()) {
             searchSubmitted = false
+            // The message goes with the words; typing again puts it back.
+            typingSignInShown = false
             _suggestions.value = emptyList()
             _typeaheadResults.value = emptyList()
             _results.value = null
@@ -3596,6 +3598,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
         // Reset the submission gate so typeahead pipelines fire again.
         searchSubmitted = false
+        // Set again below while the Library filter still needs a sign-in;
+        // under another source or filter it is not up.
+        typingSignInShown = false
         // The Library source answers from the device on every keystroke (see
         // [libraryResults]); YouTube's completions have nothing to add to it.
         if (_searchSource.value == SearchSource.LIBRARY) return
@@ -3613,7 +3618,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             typingSignInShown = true
             return
         }
-        typingSignInShown = false
         // While typing, surface text completions — the pipeline already feeds
         // them through [suggestRequests] and publishes results via typeahead.
         suggestRequests.tryEmit(newValue)
@@ -3801,7 +3805,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         searchCache.snapshot().keys
             .filter(::isAccountPrivateSearchKey)
             .forEach { searchCache.remove(it) }
-        if (typingSignInEnds(typingSignInShown, libraryNeedsSignIn(), _query.value, searchSubmitted)) {
+        if (typingSignInEnds(
+                typingSignInShown, libraryNeedsSignIn(), _query.value, searchSubmitted,
+                youTubeSource = _searchSource.value == SearchSource.YOUTUBE,
+            )
+        ) {
             typingSignInShown = false
             _results.value = null
             suggestRequests.tryEmit(_query.value)
