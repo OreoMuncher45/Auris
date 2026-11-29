@@ -9944,7 +9944,9 @@ class PlaybackService : MediaLibraryService() {
                     order = AppSettings.lyricsSourceOrder.value,
                     prioritizeSyllableSync = AppSettings.prioritizeSyllableSync.value,
                 )
-                lines = found?.lines?.takeIf(EmbeddedLyrics::isSynced) ?: embedded ?: found?.lines
+                // Only timed lines: plain words can't follow the position,
+                // and [TrackLyrics.publish] would drop them anyway.
+                lines = found?.lines?.takeIf(EmbeddedLyrics::isSynced)
             }
             withContext(Dispatchers.Main) {
                 if (serviceLyrics.publish(trackId, lines) && player?.isPlaying == true) {
