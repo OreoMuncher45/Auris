@@ -150,8 +150,9 @@ internal fun BestPartPill(
     // Read through derivedStateOf: the pill recomposes when the lock flips
     // (about twice a party), not when the party's state is replaced.
     val isLocked by remember { derivedStateOf { currentLocked() } }
+    val shown = bestPartOffered(found = at != null, ahead = ahead, heard = heard, mixing = mixing, locked = isLocked)
     AnimatedVisibility(
-        visible = bestPartOffered(found = at != null, ahead = ahead, heard = heard, mixing = mixing, locked = isLocked),
+        visible = shown,
         enter = fadeIn(tween(BEST_PART_FADE_MS)),
         exit = fadeOut(tween(BEST_PART_FADE_MS)),
         modifier = modifier,
@@ -166,8 +167,10 @@ internal fun BestPartPill(
                 .clickable(
                     // The lock as well as the chrome: the row stays composed
                     // through its fade-out, and a tap there would mark the part
-                    // heard for a seek the player then refuses.
-                    enabled = bestPartTappable(interactive = tappable, locked = isLocked),
+                    // heard for a seek the player then refuses. Nor while it
+                    // fades out for any other reason: the exit fade still draws
+                    // it, and a tap then would seek back to a part already passed.
+                    enabled = bestPartTappable(interactive = tappable && shown, locked = isLocked),
                     role = Role.Button,
                 ) {
                     val target = at ?: return@clickable
@@ -293,6 +296,18 @@ internal suspend fun watchBestPartHeard(videoId: String, targetMs: Long, positio
  * seek, as portrait's does with its faded chrome.
  */
 internal fun dockedPillTakesTaps(dockFade: Float): Boolean = dockFade > 0f
+
+/** Whether the pill is up: a target, still ahead, not yet heard, and no mix under way. */
+internal fun bestPartPillShown(hasTarget: Boolean, ahead: Boolean, heard: Boolean, mixing: Boolean): Boolean =
+    hasTarget && ahead && !heard && !mixing
+
+/**
+ * Whether the portrait pill takes taps: only while Spotify's controls show it
+ * ([chromeAlpha] above 0), and not while a queue or lyrics panel is open or
+ * being dragged, or the player is collapsing, when it sits under or fades with them.
+ */
+internal fun portraitPillTakesTaps(chromeAlpha: Float, panelUp: Boolean, collapsing: Boolean): Boolean =
+    chromeAlpha > 0f && !panelUp && !collapsing
 
 internal fun isBestPartHeard(videoId: String): Boolean = heardBestPartOf == videoId
 

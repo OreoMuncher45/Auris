@@ -151,4 +151,22 @@ class BestPartHeardTest {
         assertTrue(dockedPillTakesTaps(0.4f), "still visible while fading")
         assertTrue(dockedPillTakesTaps(1f))
     }
+
+    @Test
+    fun thePillTakesNoTapsOnceItStartsFadingOut() {
+        assertTrue(bestPartPillShown(hasTarget = true, ahead = true, heard = false, mixing = false))
+        // Each of these starts the exit fade, so the still-drawn pill must not seek.
+        assertFalse(bestPartPillShown(hasTarget = true, ahead = false, heard = false, mixing = false), "passed")
+        assertFalse(bestPartPillShown(hasTarget = true, ahead = true, heard = true, mixing = false), "heard")
+        assertFalse(bestPartPillShown(hasTarget = true, ahead = true, heard = false, mixing = true), "mixing")
+        assertFalse(bestPartPillShown(hasTarget = false, ahead = true, heard = false, mixing = false), "no target")
+    }
+
+    @Test
+    fun thePortraitPillTakesNoTapsUnderAPanelOrWhileCollapsing() {
+        assertTrue(portraitPillTakesTaps(chromeAlpha = 1f, panelUp = false, collapsing = false))
+        assertFalse(portraitPillTakesTaps(chromeAlpha = 0f, panelUp = false, collapsing = false), "chrome hidden")
+        assertFalse(portraitPillTakesTaps(chromeAlpha = 1f, panelUp = true, collapsing = false), "panel up")
+        assertFalse(portraitPillTakesTaps(chromeAlpha = 1f, panelUp = false, collapsing = true), "collapsing")
+    }
 }
