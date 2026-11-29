@@ -7,8 +7,6 @@ import androidx.compose.runtime.withFrameNanos
 import com.music.bitchord.playback.AutoMixVisualPhase
 import com.music.bitchord.playback.AutoMixVisualState
 import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
 
 /**
  * A display-frame clock for the AutoMix reveal. The controller publishes the audio
@@ -41,9 +39,25 @@ internal object AutoMixRevealClock {
         state != null && state.phase == AutoMixVisualPhase.MIXING && state.artworkWindow != null &&
             state.artworkProgress < 1f
 
-    suspend fun tick() {
-        while (true) withFrameNanos { frame.longValue = it }
+    /**
+     * Frames for one sample, until it is [IDLE_NANOS] old. While playing, the
+     * next sample arrives long before that and starts the clock again; paused
+     * mid-reveal, none does, and the frames stop rather than redraw a frozen
+     * mask for the whole pause.
+     */
+    suspend fun tick(sampledAtNanos: Long) {
+        while (true) {
+            val now = withFrameNanos { it.also { frame.longValue = it } }
+            if (stale(sampledAtNanos, now)) return
+        }
     }
+
+    /** Whether a sample taken at [sampledAtNanos] is too old to keep the clock running at [nowNanos]. */
+    fun stale(sampledAtNanos: Long, nowNanos: Long): Boolean =
+        sampledAtNanos != 0L && nowNanos - sampledAtNanos > IDLE_NANOS
+
+    /** Twice the extrapolation cap: past this, the mask cannot move until a new sample. */
+    private const val IDLE_NANOS = 250_000_000L
 }
 
 /** Run the reveal's frame clock while a window is open. No recomposition per sample. */
@@ -51,8 +65,10 @@ internal object AutoMixRevealClock {
 internal fun AutoMixRevealClockEffect() {
     val feed = PlayerPlatform.host.autoMixVisualState ?: return
     LaunchedEffect(feed) {
-        feed.map { AutoMixRevealClock.revealing(it) }.distinctUntilChanged().collectLatest { running ->
-            if (running) AutoMixRevealClock.tick()
+        // Every sample, not every change of "revealing": a sample restarts the
+        // clock, and its absence (a pause) lets it stop.
+        feed.collectLatest { state ->
+            if (state != null && AutoMixRevealClock.revealing(state)) AutoMixRevealClock.tick(state.sampledAtNanos)
         }
     }
 }
