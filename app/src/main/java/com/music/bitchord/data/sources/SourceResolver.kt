@@ -431,6 +431,9 @@ object SourceResolver {
             target,
             requestForNow(),
             strictLength = target.durationSec != null,
+            // As at playback (see prepareForPlayback): a warm copy by another
+            // artist would be the one the queued track then opens on.
+            requireSharedArtist = true,
         ) ?: return null
         TrackLog.d(
             TAG,
