@@ -2,6 +2,7 @@ package com.music.bitchord.download
 
 import android.content.Context
 import android.util.Log
+import androidx.annotation.VisibleForTesting
 import com.music.bitchord.R
 import com.music.bitchord.data.YtMusicRepository
 import com.music.bitchord.data.innertube.Innertube
@@ -178,9 +179,12 @@ object DownloadedPlaylistSync {
      * the next like simply stops arriving, as with any playlist's switch.
      */
     fun setKeepLiked(context: Context, on: Boolean) {
-        // Under [likedSwitchLock], so it cannot land between the reconcile's
-        // read and its write; that lock is held only for those, never across
-        // a sync's enqueue, so this caller does not wait on one.
+        // Under [likedSwitchLock], so it lands wholly before or after the
+        // reconcile's read-and-write and a Liked Music pass's check-and-enqueue
+        // (see [admit]): an Off that lands first is what that pass sees, and
+        // one that lands after finds what it queued already queued. A pass
+        // holds the lock only for that one non-suspending step, so this caller
+        // waits on at most one enqueue, and only when it toggles mid-step.
         synchronized(likedSwitchLock) { AppSettings.setDownloadLikedSongs(on) }
         // The saved Liked Music record only exists once the download index has
         // loaded; set before that, the load would bring back its old switch.
@@ -231,10 +235,16 @@ object DownloadedPlaylistSync {
     }
 
     /**
-     * Guards the keep-liked setting's read-and-apply in [reconcileLikedSwitch]
-     * against an explicit toggle in [setKeepLiked]. Taken inside the
-     * collections lock there and alone in [setKeepLiked], so never in the
-     * other order.
+     * Guards the keep-liked setting's read-and-apply in [reconcileLikedSwitch],
+     * and a Liked Music pass's still-wanted check, enqueue and record write in
+     * [admit], against an explicit toggle in [setKeepLiked].
+     *
+     * Lock order: the listener's session lock ([Innertube.whileListener]), then
+     * the collections lock ([Downloads.withCollectionsHeld]), then this one,
+     * then the queue's and the record's own locks inside [Downloads]. It is
+     * taken inside the collections lock in [reconcileLikedSwitch] and [admit],
+     * and alone in [setKeepLiked], whose only work under it is the setting
+     * write; nothing holding it ever waits on the main thread.
      */
     private val likedSwitchLock = Any()
 
@@ -344,12 +354,46 @@ object DownloadedPlaylistSync {
     }
 
     /**
+     * Test hook: runs in [admit] for Liked Music after the still-wanted check
+     * and before the enqueue — the point an opt-out used to slip into.
+     */
+    @VisibleForTesting
+    @Volatile
+    internal var beforeLikedEnqueue: (() -> Unit)? = null
+
+    /**
      * Queue [missing] for one release and grow its record — with what it
      * queued and with [unrecorded], the playlist's tracks already on the
      * device — if the release is still wanted. Called under
      * [Downloads.withCollectionsHeld].
+     *
+     * For Liked Music the whole step runs under [likedSwitchLock]: the setting
+     * is the check, and [setKeepLiked] writes it without the collections lock,
+     * so an Off landing between the check and the enqueue used to let this
+     * pass queue liked songs after the opt-out.
      */
-    private fun admit(
+    @VisibleForTesting
+    internal fun admit(
+        context: Context,
+        id: String,
+        title: String,
+        liked: Boolean,
+        target: DownloadTarget,
+        remote: List<Song>,
+        missing: List<Song>,
+        unrecorded: List<Song>,
+        vanished: Set<String>,
+    ) {
+        if (liked) {
+            synchronized(likedSwitchLock) {
+                admitLocked(context, id, title, true, target, remote, missing, unrecorded, vanished)
+            }
+        } else {
+            admitLocked(context, id, title, false, target, remote, missing, unrecorded, vanished)
+        }
+    }
+
+    private fun admitLocked(
         context: Context,
         id: String,
         title: String,
@@ -370,6 +414,7 @@ object DownloadedPlaylistSync {
         if (!stillWanted) return
         if (missing.isEmpty() && unrecorded.isEmpty() && !firstFill) return
         var refused = emptySet<String>()
+        if (liked) beforeLikedEnqueue?.invoke()
         if (missing.isNotEmpty()) {
             Log.i(TAG, "$title: ${missing.size} new track(s) to download")
             val asked = missing.map { it.videoId }
