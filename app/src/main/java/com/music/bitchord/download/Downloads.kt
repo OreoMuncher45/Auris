@@ -2004,7 +2004,7 @@ object Downloads {
     /** How often a download's progress reaches the screen. */
     private const val PROGRESS_INTERVAL_MS = 250L
 
-    internal suspend fun run(context: Context, song: Song) = withContext(Dispatchers.IO) {
+    internal suspend fun run(context: Context, song: Song, claim: Long? = null) = withContext(Dispatchers.IO) {
         val id = song.videoId
         // Set before the lookup, not after it. Resolving where a lossless track
         // comes from is the long part of a download, and leaving the row on
@@ -2022,7 +2022,7 @@ object Downloads {
             DownloadSession.retitle(id, plan.track)
             transfer(context, song, plan)
         } catch (e: CancellationException) {
-            clear(id)
+            clearCancelled(id, claim)
             throw e
         } catch (e: Exception) {
             Log.w(TAG, "download failed for $id: ${e.message}", e)
@@ -2556,6 +2556,26 @@ object Downloads {
     /** Back to "not downloaded" — used for success, where [saved] takes over, and for cancellation. */
     private fun clear(videoId: String) {
         _active.update { it - videoId }
+    }
+
+    /**
+     * A cancelled [run]'s cleanup: its row goes, unless someone has asked for
+     * the track again since. A [withdraw] or [cancel] releases the lock before
+     * the job sees its cancellation, and a fresh ask in between admits the
+     * track and publishes its own Queued row; this job's late clear would
+     * erase that. Checked and cleared under [lock], where every admission
+     * happens, so an ask either lands first and is seen, or lands after and
+     * publishes after.
+     *
+     * [claim] is the worker's claim on the track: still the current one (the
+     * whole drain going away, say) means the row is this job's to clear.
+     */
+    internal fun clearCancelled(videoId: String, claim: Long?) {
+        synchronized(lock) {
+            val askedAgain = videoId in pending || videoId in starting ||
+                (videoId in running && (claim == null || claims[videoId] != claim))
+            if (!askedAgain) _active.update { it - videoId }
+        }
     }
 
     private fun fail(videoId: String, reason: String) {

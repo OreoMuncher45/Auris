@@ -28,7 +28,7 @@ class DownloadClaimsTest {
 
     private fun song(id: String) = Song(videoId = id, title = id, artist = "Artist", thumbnailUrl = null)
 
-    private val ids = listOf("dc1", "dc2")
+    private val ids = listOf("dc1", "dc2", "dc3")
     private var wifiOnly = false
     private var metered: Boolean? = null
 
@@ -90,5 +90,44 @@ class DownloadClaimsTest {
 
         Downloads.onIdle("dc2", second!!.number)
         assertFalse(Downloads.isInFlight("dc2"))
+    }
+
+    /**
+     * A sync pass's running job is withdrawn and the listener asks for the
+     * track again before the job sees its cancellation: the job's cleanup
+     * leaves the new ask's row, whether it is still queued or already claimed
+     * by another worker.
+     */
+    @Test
+    fun `a cancelled job's cleanup keeps the row of a track asked for again`() {
+        Downloads.preferCachedCopy(listOf("dc3"))
+        val enqueued = Downloads.enqueueBatch(app, listOf(song("dc3")), from = "Liked Music", automatic = true)
+        val running = Downloads.takeNextClaim()
+        assertEquals("dc3", running?.song?.videoId)
+        Downloads.withdraw(enqueued)
+        Downloads.enqueue(app, song("dc3"))
+        assertEquals(DownloadState.Queued, Downloads.active.value["dc3"])
+
+        // The withdrawn job's catch, run late.
+        Downloads.clearCancelled("dc3", running!!.number)
+        assertEquals("the queued ask keeps its row", DownloadState.Queued, Downloads.active.value["dc3"])
+
+        val second = Downloads.takeNextClaim()
+        assertEquals("dc3", second?.song?.videoId)
+        Downloads.clearCancelled("dc3", running.number)
+        assertEquals("the claimed ask keeps its row", DownloadState.Queued, Downloads.active.value["dc3"])
+    }
+
+    /** Cancelled with nobody asking again (the drain going away): the job's row goes. */
+    @Test
+    fun `a cancelled job still holding its claim clears its own row`() {
+        Downloads.preferCachedCopy(listOf("dc3"))
+        Downloads.enqueue(app, song("dc3"))
+        val claim = Downloads.takeNextClaim()
+        assertEquals("dc3", claim?.song?.videoId)
+
+        Downloads.clearCancelled("dc3", claim!!.number)
+
+        assertEquals(null, Downloads.active.value["dc3"])
     }
 }
