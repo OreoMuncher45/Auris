@@ -68,25 +68,34 @@ class AutoSearchBrowserSwitchTest {
     private val query = "autoswitch-${System.nanoTime()}"
     private val answers = SearchAnswers(query)
     private var cookieBefore: String? = null
-    private lateinit var browser: MediaBrowserCompat
+
+    /** Whether [setUp] got far enough to change anything [tearDown] puts back. */
+    private var arranged = false
+
+    /** Set before the connection is waited on, so [tearDown] disconnects a timed-out bind too. */
+    private var browser: MediaBrowserCompat? = null
 
     @Before
     fun setUp() {
-        assumeFalse("offline mode refuses every request before the test's answer sees it", NetworkPolicy.offline)
+        // Captured before the skip: tearDown runs after a skipped setUp too,
+        // and must not clear credentials it never replaced.
         cookieBefore = Innertube.cookie
+        assumeFalse("offline mode refuses every request before the test's answer sees it", NetworkPolicy.offline)
+        arranged = true
         answerInnertubeRequests(answers)
         Innertube.cookie = "SID=A"
         // A scope read the app started at launch for a restored session holds
         // the scope lock every request waits on; wait it out here, answered
         // locally, so a search's 3.5 s budget is never spent on it.
         runBlocking { withTimeout(TIMEOUT_MS) { Innertube.ensureSessionScope() } }
-        browser = connect()
+        connect()
     }
 
     @After
     fun tearDown() {
+        if (!arranged) return
         answers.releaseAll()
-        if (::browser.isInitialized) instrumentation.runOnMainSync { browser.disconnect() }
+        browser?.let { instrumentation.runOnMainSync { it.disconnect() } }
         answerInnertubeRequests(null)
         Innertube.cookie = cookieBefore
     }
@@ -170,6 +179,9 @@ class AutoSearchBrowserSwitchTest {
                 },
                 null,
             )
+            // Owned by tearDown from here: a wait that times out below still
+            // leaves this bind to undo.
+            browser = created
             created.connect()
         }
         assertTrue("the browser connected in time", done.await(CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS))
@@ -186,7 +198,7 @@ class AutoSearchBrowserSwitchTest {
     private fun search(): LinkedBlockingQueue<Outcome> {
         val outcome = LinkedBlockingQueue<Outcome>()
         instrumentation.runOnMainSync {
-            browser.search(
+            checkNotNull(browser).search(
                 query,
                 null,
                 object : MediaBrowserCompat.SearchCallback() {
