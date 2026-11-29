@@ -648,8 +648,26 @@ object Downloads {
      *   A song refused by Wi-Fi only, or dropped because the service could not
      *   start, is left out, so a caller keeping a record can try it again.
      */
-    fun enqueueAll(context: Context, songs: List<Song>, from: String? = null, automatic: Boolean = false): Set<String> {
-        if (songs.isEmpty()) return emptySet()
+    fun enqueueAll(context: Context, songs: List<Song>, from: String? = null, automatic: Boolean = false): Set<String> =
+        enqueueBatch(context, songs, from, automatic).admitted
+
+    /**
+     * What one [enqueueBatch] call did: [admitted] is [enqueueAll]'s answer,
+     * and [queuedHere] the part of it this call put on the queue itself — not
+     * a track already queued or running, nor one another call was starting.
+     */
+    internal class Enqueued(
+        val admitted: Set<String>,
+        private val accepted: List<Song>,
+        private val kept: Set<String>,
+    ) {
+        /** Worked out only when asked for: almost every caller never does. */
+        val queuedHere: List<String> get() = accepted.mapNotNull { song -> song.videoId.takeIf { it in kept } }
+    }
+
+    /** [enqueueAll], also saying which tracks this call queued; see [withdraw]. */
+    internal fun enqueueBatch(context: Context, songs: List<Song>, from: String? = null, automatic: Boolean = false): Enqueued {
+        if (songs.isEmpty()) return Enqueued(emptySet(), emptyList(), emptySet())
         val app = context.applicationContext
         val accepted = mutableListOf<Song>()
         val refused = mutableListOf<Song>()
@@ -699,7 +717,7 @@ object Downloads {
             DownloadSession.queued(song, from)
             fail(song.videoId, WIFI_ONLY_REFUSAL)
         }
-        if (accepted.isEmpty() && joined.isEmpty()) return already
+        if (accepted.isEmpty() && joined.isEmpty()) return Enqueued(already, emptyList(), emptySet())
         val started = runCatching {
             ContextCompat.startForegroundService(app, Intent(app, DownloadService::class.java))
         }.onFailure {
@@ -710,7 +728,7 @@ object Downloads {
         // try again, whichever call first queued it.
         val (kept, dropped) = settleStart(attempts, started)
         dropped.forEach { fail(it, "Downloads can't start right now") }
-        return already + kept
+        return Enqueued(already + kept, accepted, kept)
     }
 
     /**
@@ -767,6 +785,30 @@ object Downloads {
         // check on, so it leaves the manager rather than sitting in it as a
         // permanent "cancelled" row.
         DownloadSession.forget(videoId)
+    }
+
+    /**
+     * Take back tracks an [enqueueBatch] call itself queued ([Enqueued.queuedHere])
+     * — for a sync pass that finds, after enqueuing, that an opt-out landed
+     * while it did. [cancel] for each, in one go: one copy of the progress map
+     * and of the session list, however many there are. Unlike [cancel] it
+     * leaves [fromCache] alone, since it undoes this ask and nothing else.
+     */
+    internal fun withdraw(videoIds: Collection<String>) {
+        if (videoIds.isEmpty()) return
+        val jobs = synchronized(lock) {
+            videoIds.mapNotNull { id ->
+                pending.remove(id)
+                starting.remove(id)
+                confirmed.remove(id)
+                takenWhileStarting.remove(id)
+                if (id in running) running.remove(id) else null
+            }
+        }
+        jobs.forEach { it.cancel() }
+        val gone = videoIds.toHashSet()
+        _active.update { it - gone }
+        DownloadSession.forgetAll(gone)
     }
 
     // ---- The record ---------------------------------------------------------

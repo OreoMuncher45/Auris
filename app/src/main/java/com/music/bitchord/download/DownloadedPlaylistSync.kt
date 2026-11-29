@@ -15,6 +15,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock as withHeld
 
 /**
  * Keeps a downloaded playlist whole.
@@ -179,23 +182,26 @@ object DownloadedPlaylistSync {
      * the next like simply stops arriving, as with any playlist's switch.
      */
     fun setKeepLiked(context: Context, on: Boolean) {
-        // Under [likedSwitchLock], so it lands wholly before or after the
-        // reconcile's read-and-write and a Liked Music pass's check-and-enqueue
-        // (see [admit]): an Off that lands first is what that pass sees, and
-        // one that lands after finds what it queued already queued. A pass
-        // holds the lock only for that one non-suspending step, so this caller
-        // waits on at most one enqueue, and only when it toggles mid-step.
-        synchronized(likedSwitchLock) { AppSettings.setDownloadLikedSongs(on) }
+        // Called on the main thread, so it never waits on a lock: the choice is
+        // published at once (see [keepLikedNow]), and a pass admitting right
+        // now re-reads it at its commit point and takes back what it queued
+        // (see [admit]). The setting itself is written here unless the
+        // reconcile holds [likedSwitchLock] for its few reads and writes, in
+        // which case that holder writes it the moment it lets go.
+        pendingKeepLiked.set(on)
+        applyPendingKeepLiked()
         // The saved Liked Music record only exists once the download index has
         // loaded; set before that, the load would bring back its old switch.
         // Applied from the preference as it stands then, so quick toggles end
-        // where the last one left it.
+        // where the last one left it. Under the collections lock, so this runs
+        // after any pass admitting when the toggle landed: a record switch that
+        // pass left On is turned back Off here.
         scope.launch {
             Downloads.awaitIndexReady()
             // Read and written under the collections lock, so two quick toggles
             // can't each act on the other's stale reading.
             Downloads.withCollectionsHeld {
-                val wanted = AppSettings.downloadLikedSongs.value
+                val wanted = keepLikedNow()
                 Downloads.collectionFor(YtMusicRepository.LIKED_MUSIC)
                     ?.takeIf { it.autoDownload != wanted }
                     ?.let { Downloads.setAutoDownloadNewSongs(it.id, wanted) }
@@ -216,13 +222,14 @@ object DownloadedPlaylistSync {
         Downloads.withCollectionsHeld {
             val record = Downloads.collectionFor(YtMusicRepository.LIKED_MUSIC) ?: return@withCollectionsHeld
             // The setting is read and written under [likedSwitchLock], so an
-            // explicit toggle from [setKeepLiked] lands wholly before or after.
-            synchronized(likedSwitchLock) {
+            // explicit toggle from [setKeepLiked] is either seen here (as
+            // chosen, with its value) or written after this lets go.
+            likedSwitchLock.withHeld {
                 when (
                     likedSwitchReconciliation(
                         recordOn = record.autoDownload,
-                        settingOn = AppSettings.downloadLikedSongs.value,
-                        settingChosen = AppSettings.downloadLikedSongsChosen,
+                        settingOn = keepLikedNow(),
+                        settingChosen = AppSettings.downloadLikedSongsChosen || pendingKeepLiked.get() != null,
                     )
                 ) {
                     LikedSwitchFix.SETTING_ON -> AppSettings.setDownloadLikedSongs(true)
@@ -231,22 +238,61 @@ object DownloadedPlaylistSync {
                     LikedSwitchFix.NONE -> Unit
                 }
             }
+            // A toggle that found the lock held left its write to the holder.
+            applyPendingKeepLiked()
         }
     }
 
     /**
-     * Guards the keep-liked setting's read-and-apply in [reconcileLikedSwitch],
-     * and a Liked Music pass's still-wanted check, enqueue and record write in
-     * [admit], against an explicit toggle in [setKeepLiked].
+     * Orders the reconcile's read-and-write of the keep-liked setting against
+     * an explicit toggle's write in [setKeepLiked], which never waits for it:
+     * the toggle only ever *tries* the lock, and when it is held leaves its
+     * choice in [pendingKeepLiked] for the holder to write after it lets go
+     * (see [applyPendingKeepLiked]). So the reconcile's write of the setting
+     * can never land after, and undo, the listener's.
      *
-     * Lock order: the listener's session lock ([Innertube.whileListener]), then
-     * the collections lock ([Downloads.withCollectionsHeld]), then this one,
-     * then the queue's and the record's own locks inside [Downloads]. It is
-     * taken inside the collections lock in [reconcileLikedSwitch] and [admit],
-     * and alone in [setKeepLiked], whose only work under it is the setting
-     * write; nothing holding it ever waits on the main thread.
+     * Held only by the reconcile, for a few in-memory reads and writes, and by
+     * [applyPendingKeepLiked] for one setting write; never by a Liked Music
+     * pass's enqueue. Lock order: the listener's session lock
+     * ([Innertube.whileListener]), then the collections lock
+     * ([Downloads.withCollectionsHeld]), then this one, then the record's own
+     * locks inside [Downloads].
      */
-    private val likedSwitchLock = Any()
+    private val likedSwitchLock = ReentrantLock()
+
+    /**
+     * The listener's last keep-liked toggle while it is not yet written to
+     * [AppSettings.downloadLikedSongs], else null. Set before the write, so
+     * [keepLikedNow] answers with the toggle from the moment it is made.
+     */
+    private val pendingKeepLiked = AtomicReference<Boolean?>(null)
+
+    /**
+     * Whether Liked Music is to be kept downloaded right now, counting a toggle
+     * not yet written to the setting. Lock-free; this is what every pass check
+     * reads.
+     */
+    private fun keepLikedNow(): Boolean = pendingKeepLiked.get() ?: AppSettings.downloadLikedSongs.value
+
+    /**
+     * Writes [pendingKeepLiked] to the setting if [likedSwitchLock] is free;
+     * if not, the holder calls this again once it lets go. Never blocks.
+     *
+     * The pending choice is cleared only after it is written, and only if no
+     * newer toggle replaced it meanwhile, so [keepLikedNow] never reads the
+     * old setting in between.
+     */
+    private fun applyPendingKeepLiked() {
+        while (pendingKeepLiked.get() != null && likedSwitchLock.tryLock()) {
+            try {
+                val choice = pendingKeepLiked.get() ?: continue
+                AppSettings.setDownloadLikedSongs(choice)
+                pendingKeepLiked.compareAndSet(choice, null)
+            } finally {
+                likedSwitchLock.unlock()
+            }
+        }
+    }
 
     /** When each playlist was last looked at, so one is not walked twice. */
     private val refreshedAt = ConcurrentHashMap<String, Long>()
@@ -278,7 +324,7 @@ object DownloadedPlaylistSync {
         val collections = collectionsToSync(
             syncable = Downloads.syncableCollections(),
             all = Downloads.collections.value,
-            keepLiked = AppSettings.downloadLikedSongs.value,
+            keepLiked = keepLikedNow(),
             likedTitle = context.getString(R.string.auto_liked),
         ).filter { only == null || samePlaylist(it.id, only) }
         if (collections.isEmpty()) return
@@ -367,10 +413,12 @@ object DownloadedPlaylistSync {
      * device — if the release is still wanted. Called under
      * [Downloads.withCollectionsHeld].
      *
-     * For Liked Music the whole step runs under [likedSwitchLock]: the setting
-     * is the check, and [setKeepLiked] writes it without the collections lock,
-     * so an Off landing between the check and the enqueue used to let this
-     * pass queue liked songs after the opt-out.
+     * For Liked Music the setting is the check, and [setKeepLiked] changes it
+     * without any lock this holds, so the main thread never waits on an
+     * enqueue. An Off landing between the check and the enqueue used to let
+     * this pass queue liked songs after the opt-out; it is now caught by the
+     * second check, after the enqueue, which takes back what this call
+     * queued.
      */
     @VisibleForTesting
     internal fun admit(
@@ -384,28 +432,8 @@ object DownloadedPlaylistSync {
         unrecorded: List<Song>,
         vanished: Set<String>,
     ) {
-        if (liked) {
-            synchronized(likedSwitchLock) {
-                admitLocked(context, id, title, true, target, remote, missing, unrecorded, vanished)
-            }
-        } else {
-            admitLocked(context, id, title, false, target, remote, missing, unrecorded, vanished)
-        }
-    }
-
-    private fun admitLocked(
-        context: Context,
-        id: String,
-        title: String,
-        liked: Boolean,
-        target: DownloadTarget,
-        remote: List<Song>,
-        missing: List<Song>,
-        unrecorded: List<Song>,
-        vanished: Set<String>,
-    ) {
         val firstFill = liked && id !in Downloads.collections.value
-        val keepLiked = { liked && AppSettings.downloadLikedSongs.value }
+        val keepLiked = { liked && keepLikedNow() }
         // Switched off, or the download deleted, while this pass was reading.
         // For Liked Music the setting is the listener's word: [setKeepLiked]
         // turns it off first and reconciles the record's switch later, so a
@@ -413,12 +441,30 @@ object DownloadedPlaylistSync {
         val stillWanted = if (liked) keepLiked() else Downloads.collections.value[id]?.autoDownload == true
         if (!stillWanted) return
         if (missing.isEmpty() && unrecorded.isEmpty() && !firstFill) return
-        var refused = emptySet<String>()
         if (liked) beforeLikedEnqueue?.invoke()
-        if (missing.isNotEmpty()) {
+        val asked = missing.map { it.videoId }
+        val enqueued = if (missing.isNotEmpty()) {
             Log.i(TAG, "$title: ${missing.size} new track(s) to download")
-            val asked = missing.map { it.videoId }
-            val admitted = Downloads.enqueueAll(context, missing, title, automatic = true)
+            Downloads.enqueueBatch(context, missing, title, automatic = true)
+        } else {
+            null
+        }
+        // The commit point for Liked Music. An Off is published before
+        // anything else it does (see [setKeepLiked]), so one that landed after
+        // the first check is read here, and what this call queued is taken
+        // back before anything is marked or recorded: nothing it queued
+        // outlives an Off made while it ran. One landing after this read finds
+        // the tracks queued before it, as with a delete; the record switch this
+        // step leaves reads the setting under the record's lock, and if it was
+        // still On then, the toggle's own follow-up turns it Off once this step
+        // lets go of the collections lock.
+        if (liked && !keepLikedNow()) {
+            enqueued?.let { Downloads.withdraw(it.queuedHere) }
+            return
+        }
+        var refused = emptySet<String>()
+        if (enqueued != null) {
+            val admitted = enqueued.admitted
             Downloads.markRequested(id, asked.filter { it in admitted })
             refused = asked.toSet() - admitted
         }

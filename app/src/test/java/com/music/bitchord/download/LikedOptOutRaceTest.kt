@@ -21,8 +21,9 @@ import java.util.concurrent.TimeUnit
 
 /**
  * "Keep liked songs downloaded" turned off while a Liked Music pass is
- * admitting: the Off lands wholly before or after the pass's check and
- * enqueue, never between them — see [DownloadedPlaylistSync.admit].
+ * admitting: the Off never waits for the pass (it is made on the main
+ * thread), and nothing the pass queued outlives it — see
+ * [DownloadedPlaylistSync.admit] and [DownloadedPlaylistSync.setKeepLiked].
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Application::class)
@@ -39,6 +40,8 @@ class LikedOptOutRaceTest {
     @Before
     fun setUp() {
         AppSettings.init(app, AuthStore(app))
+        // The Off's follow-up waits for the download index, as in the app.
+        Downloads.init(app)
         AppSettings.setDownloadLikedSongs(true)
         // Exempt from the Wi-Fi and offline rule, whatever another test left.
         Downloads.preferCachedCopy(ids)
@@ -54,54 +57,93 @@ class LikedOptOutRaceTest {
     }
 
     /** The pass as [DownloadedPlaylistSync.sync] runs it: under the collections lock. */
-    private fun pass() = Downloads.withCollectionsHeld {
+    private fun pass(remote: List<Song> = songs) = Downloads.withCollectionsHeld {
         DownloadedPlaylistSync.admit(
             context = app,
             id = YtMusicRepository.LIKED_MUSIC,
             title = "Liked Music",
             liked = true,
             target = target,
-            remote = songs,
+            remote = remote,
             missing = songs,
             unrecorded = emptyList(),
             vanished = emptySet(),
         )
     }
 
-    @Test
-    fun `an opt-out at the race point waits for the admission and then holds`() {
-        var toggle: Thread? = null
-        var stateAtRacePoint: Thread.State? = null
-        var settingAtRacePoint: Boolean? = null
+    /** What the toggle looked like from the race point, inside the pass's step. */
+    private class AtRacePoint(val returned: Boolean, val setting: Boolean)
+
+    /**
+     * Arms the race: just after the pass's first check, and before its
+     * enqueue, the listener turns it off from another thread. Waits for that
+     * call to return, but only so long: one parked on a lock the pass holds
+     * never would.
+     */
+    private fun offAtRacePoint(): () -> AtRacePoint? {
+        var seen: AtRacePoint? = null
         DownloadedPlaylistSync.beforeLikedEnqueue = {
-            // The listener turns it off from the UI just after the pass's check.
-            val t = Thread { DownloadedPlaylistSync.setKeepLiked(app, false) }
-            toggle = t
-            t.start()
-            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
-            while (t.state != Thread.State.BLOCKED && t.state != Thread.State.TERMINATED &&
-                System.nanoTime() < deadline
-            ) {
-                Thread.sleep(1)
-            }
-            stateAtRacePoint = t.state
-            settingAtRacePoint = AppSettings.downloadLikedSongs.value
+            DownloadedPlaylistSync.beforeLikedEnqueue = null
+            val toggle = Thread { DownloadedPlaylistSync.setKeepLiked(app, false) }
+            toggle.start()
+            toggle.join(2_000)
+            seen = AtRacePoint(returned = !toggle.isAlive, setting = AppSettings.downloadLikedSongs.value)
         }
+        return { seen }
+    }
+
+    private fun assertNothingLeftQueued() {
+        ids.forEach { assertFalse("$it is still queued after the Off", Downloads.isInFlight(it)) }
+        ids.forEach { assertNull("$it still shows in progress", Downloads.active.value[it]) }
+        assertTrue(
+            "the manager still lists a track the Off took back",
+            DownloadSession.state.value.items.none { it.videoId in ids },
+        )
+    }
+
+    @Test
+    fun `an opt-out mid-admission returns at once and nothing the first fill queued remains`() {
+        val atRacePoint = offAtRacePoint()
 
         pass()
-        DownloadedPlaylistSync.beforeLikedEnqueue = null
-        toggle!!.join(5_000)
 
-        assertEquals("the Off waits for the check-and-enqueue it raced", Thread.State.BLOCKED, stateAtRacePoint)
-        assertEquals("nothing is queued under an Off already taken", true, settingAtRacePoint)
-        // It then lands, and what the step queued is the step's, as with a delete.
+        val seen = atRacePoint()!!
+        assertTrue("the Off returned while the pass was mid-step", seen.returned)
+        assertFalse("the Off is published at once", seen.setting)
         assertFalse(AppSettings.downloadLikedSongs.value)
-        ids.forEach { assertTrue(Downloads.isInFlight(it)) }
-        ids.forEach(Downloads::cancel)
+        assertNothingLeftQueued()
+        assertNull("the first fill files no record under an Off", Downloads.collections.value[target.id])
 
         // The next pass, after the Off, queues nothing more.
         pass()
-        ids.forEach { assertFalse("no liked song is queued after the opt-out", Downloads.isInFlight(it)) }
+        assertNothingLeftQueued()
+    }
+
+    @Test
+    fun `an opt-out mid-admission settles with nothing queued and the record's switch off`() {
+        Downloads.rememberCollection(target, listOf(song("lk0")), switchOn = { true }, askedByListener = false)
+        assertTrue(Downloads.collections.value.getValue(target.id).autoDownload)
+        val atRacePoint = offAtRacePoint()
+
+        pass(remote = listOf(song("lk0")) + songs)
+
+        val seen = atRacePoint()!!
+        assertTrue("the Off returned while the pass was mid-step", seen.returned)
+        assertFalse("the Off is published at once", seen.setting)
+        assertNothingLeftQueued()
+        assertEquals(
+            "the pass records nothing it took back",
+            listOf("lk0"),
+            Downloads.collections.value.getValue(target.id).videoIds,
+        )
+        // The Off's follow-up runs once the pass lets go of the collections
+        // lock, and leaves the record's switch off.
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+        while (Downloads.collections.value.getValue(target.id).autoDownload && System.nanoTime() < deadline) {
+            Thread.sleep(5)
+        }
+        assertFalse(Downloads.collections.value.getValue(target.id).autoDownload)
+        assertNothingLeftQueued()
     }
 
     @Test

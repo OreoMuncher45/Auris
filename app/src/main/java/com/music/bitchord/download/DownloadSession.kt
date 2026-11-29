@@ -234,6 +234,19 @@ object DownloadSession {
         }
     }
 
+    /** [forget] for several rows, in one copy of the list. */
+    fun forgetAll(videoIds: Set<String>) {
+        if (videoIds.isEmpty()) return
+        update { state ->
+            val items = state.items.filterNot { it.videoId in videoIds }
+            if (items.size == state.items.size) return@update state
+            state.copy(
+                items = items,
+                settledAt = if (items.none { !it.progress.settled }) tick() else state.settledAt,
+            )
+        }
+    }
+
     /** The user has the manager open — see [State.visible]. */
     fun markSeen() {
         _state.update { it.copy(seenAt = tick()) }
