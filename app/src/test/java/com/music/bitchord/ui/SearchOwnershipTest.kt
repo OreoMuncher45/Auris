@@ -202,16 +202,15 @@ class SearchOwnershipTest {
     }
 
     @Test
-    fun `the typing-only sign-in message comes down once signed in, and only then`() {
-        assertTrue(typingSignInEnds(shown = true, needsSignIn = false, query = "song", submitted = false))
-        // Still signed out: it stays.
-        assertFalse(typingSignInEnds(shown = true, needsSignIn = true, query = "song", submitted = false))
-        // Field cleared, or a submitted search that is asked again instead.
-        assertFalse(typingSignInEnds(shown = true, needsSignIn = false, query = " ", submitted = false))
-        assertFalse(typingSignInEnds(shown = true, needsSignIn = false, query = "song", submitted = true))
-        assertFalse(typingSignInEnds(shown = false, needsSignIn = false, query = "song", submitted = false))
-        // Under Spotify (or the device Library) YouTube's typeahead never restarts.
-        assertFalse(typingSignInEnds(shown = true, needsSignIn = false, query = "song", submitted = false, youTubeSource = false))
+    fun `a listener change mid-edit ends the old search rather than asking it again`() {
+        // Signed in or out: typed "new" after submitting "old", nothing submitted since.
+        assertTrue(editEndsOnListenerChange(accountFilter = true, submitted = false, query = "new"))
+        // A submitted search, untouched since, is asked again.
+        assertFalse(editEndsOnListenerChange(accountFilter = true, submitted = true, query = "old"))
+        // An empty field has nothing to carry on with.
+        assertFalse(editEndsOnListenerChange(accountFilter = true, submitted = false, query = " "))
+        // Catalogue filters, Spotify and the device Library are not the listener's to lose.
+        assertFalse(editEndsOnListenerChange(accountFilter = false, submitted = false, query = "new"))
     }
 
     @Test

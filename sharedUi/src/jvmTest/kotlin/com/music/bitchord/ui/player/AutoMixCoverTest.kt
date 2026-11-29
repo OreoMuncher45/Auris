@@ -248,6 +248,19 @@ class AutoMixCoverTest {
         assertSame(bCover, frames.incoming)
     }
 
+    @Test
+    fun aRepeatDecodeOfTheSameCoverDuringAMixKeepsItTheOutgoingCover() {
+        val aKey = MemoryCache.Key("a-cover")
+        val art = PlayerArtwork("a", PlatformContext.INSTANCE, 600)
+        art.noteDecodedCover(cover(aKey), duringMix = null)
+        // The painter remounts once mix 1 is published: same pixels, same key.
+        art.noteDecodedCover(cover(aKey), duringMix = 1L)
+        assertNotNull(art.decodedCoverBefore(1L))
+        // A different cover landing during the mix is not its outgoing cover.
+        art.noteDecodedCover(cover(MemoryCache.Key("b-cover")), duringMix = 1L)
+        assertNull(art.decodedCoverBefore(1L))
+    }
+
     private fun cover(key: MemoryCache.Key?) = DecodedAutoMixCover(cover().image, key)
 
     private fun cover() = DecodedAutoMixCover(object : Image {

@@ -3900,9 +3900,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /**
      * The sign-in message is up because the listener typed into the Library
-     * filter signed out, with nothing submitted: no [lastSearchRequest] to ask
-     * again once they sign in, so [reissueSearch] takes the message down and
-     * lets typing go on itself.
+     * filter signed out, with nothing submitted; [reissueSearch] takes it
+     * down once they can search.
      */
     private var typingSignInShown = false
 
@@ -3925,20 +3924,23 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         searchCache.snapshot().keys
             .filter(::isAccountPrivateSearchKey)
             .forEach { searchCache.remove(it) }
-        if (typingSignInEnds(
-                typingSignInShown, libraryNeedsSignIn(), _query.value, searchSubmitted,
-                youTubeSource = _searchSource.value == SearchSource.YOUTUBE,
-            )
-        ) {
-            typingSignInShown = false
-            _results.value = null
+        val youTube = _searchSource.value == SearchSource.YOUTUBE
+        if (editEndsOnListenerChange(accountFilter = youTube && _filter.value.requiresAuth, searchSubmitted, _query.value)) {
             // The words now are not the ones last submitted: that search is
-            // over, not asked again under them.
+            // over, not asked again under them, signed in or not.
             searchOwnership.supersede()
             lastSearchRequest = null
             searchSession = null
             _searchLoadingMore.value = false
-            suggestRequests.tryEmit(_query.value)
+            if (libraryNeedsSignIn()) {
+                _results.value = librarySignInState()
+                typingSignInShown = true
+            } else {
+                // Typing carries on as the listener now signed in.
+                typingSignInShown = false
+                _results.value = null
+                suggestRequests.tryEmit(_query.value)
+            }
             return
         }
         val last = lastSearchRequest ?: return
