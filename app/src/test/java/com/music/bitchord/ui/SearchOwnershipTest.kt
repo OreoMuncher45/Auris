@@ -159,7 +159,7 @@ class SearchOwnershipTest {
     @Test
     fun `a library answer is stamped with the listener it was asked as, not the one at publication`() {
         var listener = Innertube.ListenerStamp("a", 0L)
-        val stamped = SearchOwnership({ generation }, { listener })
+        val stamped = SearchOwnership({ listener }) { generation }
         val ticket = stamped.issue(SearchFilter.LIBRARY)
         // A session-scope install moves the listener after the request went out.
         listener = Innertube.ListenerStamp("a2", 1L)
