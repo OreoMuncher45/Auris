@@ -349,6 +349,13 @@ internal fun Modifier.playerSkipPressCircle(
     )
 }
 
+/**
+ * The trigger the press circle has answered. A click seen while the press is
+ * still reported stays unanswered until the release, so its minimum hold runs.
+ */
+internal fun pressCircleConsumedTrigger(consumed: Int, trigger: Int, pressed: Boolean): Int =
+    if (pressed) consumed else trigger
+
 /** Draw-only feedback shared by expanded transport controls, never mini buttons. */
 @Composable
 internal fun Modifier.playerPressCircle(
@@ -373,7 +380,9 @@ internal fun Modifier.playerPressCircle(
     val currentSettled by rememberUpdatedState(settled)
     LaunchedEffect(pressed, trigger, foreground, enabled, reduceMotion) {
         val clicked = trigger != consumedTrigger
-        consumedTrigger = trigger
+        // The click can land a frame before the press-state flow reports the
+        // release. Keep it pending until then so the release still holds.
+        consumedTrigger = pressCircleConsumedTrigger(consumedTrigger, trigger, pressed)
         if (!foreground || !enabled || reduceMotion) {
             opacity.snapTo(0f)
         } else if (pressed || clicked || hasMotion()) {
