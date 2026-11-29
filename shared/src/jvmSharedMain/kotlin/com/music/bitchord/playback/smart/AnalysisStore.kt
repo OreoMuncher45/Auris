@@ -171,7 +171,8 @@ class AnalysisStore(
                 known[trackId] = true
             }
         }.onFailure { AnalysisLog.warn("Could not store analysis for $trackId", it) }
-        prune()
+        // Housekeeping, not part of the write: a failure here must not escape save.
+        runCatching { prune() }.onFailure { AnalysisLog.warn("Could not prune the analysis store", it) }
     }
 
     /**
