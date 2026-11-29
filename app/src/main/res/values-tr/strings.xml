@@ -1610,8 +1610,8 @@
     <string name="youtube_premium_audio_subtitle">Premium\'um var: standart 160 kbps yerine daha yüksek kaliteli ~256 kbps Opus akışı</string>
     <string name="download_liked_songs">Beğenilen şarkıları indir</string>
     <string name="download_liked_songs_subtitle">Beğendiğin müzikleri ve bundan sonra beğendiğin her şarkıyı indirir</string>
-    <string name="show_best_part">Best Part button</string>
-    <string name="show_best_part_subtitle">Jump to the most-replayed part of a song</string>
+    <string name="show_best_part">Best Part düğmesi</string>
+    <string name="show_best_part_subtitle">Şarkının en çok tekrar dinlenen kısmına atla</string>
     <string name="addon_backup_header">Backup</string>
     <string name="addon_backup_footer">Addons, extensions, their settings and sign-ins, in one file locked with a password you choose. Keep it to restore everything after a reinstall.</string>
     <string name="export_addons">Export add-ons</string>
