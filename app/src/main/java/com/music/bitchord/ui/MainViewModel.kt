@@ -3603,6 +3603,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         // Music's, and YouTube Music's completions under a Spotify search
         // are answers from the wrong catalogue.
         if (_searchSource.value == SearchSource.SPOTIFY) return
+        // Signed out, the Library filter shows why there is nothing to
+        // search; suggestions and cards would cover that message.
+        if (libraryNeedsSignIn()) {
+            _suggestions.value = emptyList()
+            _typeaheadResults.value = emptyList()
+            return
+        }
         // While typing, surface text completions — the pipeline already feeds
         // them through [suggestRequests] and publishes results via typeahead.
         suggestRequests.tryEmit(newValue)
@@ -3762,6 +3769,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (isAccountPrivateSearchKey(key)) ticket.stamp else null
 
     private fun onSearchListenerChanged() = reissueSearch(reissues = 0)
+
+    /** The YouTube Music Library filter while signed out: only its sign-in message is shown. */
+    private fun libraryNeedsSignIn(): Boolean = _filter.value.requiresAuth && !_signedIn.value
 
     /**
      * Asks the last Library search again as the listener now signing
@@ -4091,7 +4101,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         // moved on: typed further, or searched — which empties [_suggestions],
         // and a late answer writing to it would reopen the suggestions over
         // the results the user is by then reading.
-        fun stillWanted(input: String) = _query.value == input && !searchSubmitted
+        fun stillWanted(input: String) = _query.value == input && !searchSubmitted && !libraryNeedsSignIn()
 
         suggestRequests
             .debounce(SUGGEST_DEBOUNCE_MS)
@@ -4125,7 +4135,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 // own isn't enough: a late suggestion callback can repopulate
                 // _suggestions after submission, and we must not re-open the
                 // typeahead dropdown under an already-committed search.
-                if (searchSubmitted) {
+                if (searchSubmitted || libraryNeedsSignIn()) {
                     _typeaheadResults.value = emptyList()
                     return@collectLatest
                 }
@@ -4133,7 +4143,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 val result = YtMusicRepository.searchTypeahead(input).getOrNull()
                 // If the field moved on, or the listener did, drop the result
                 // silently: these cards are answered for the account asking.
-                if (_query.value != input || credentials != Innertube.listenerGeneration) {
+                if (_query.value != input || credentials != Innertube.listenerGeneration || libraryNeedsSignIn()) {
                     _typeaheadResults.value = emptyList()
                     return@collectLatest
                 }
