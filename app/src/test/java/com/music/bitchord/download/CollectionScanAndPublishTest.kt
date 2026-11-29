@@ -114,4 +114,40 @@ class CollectionScanAndPublishTest {
         )
         assertEquals(listOf("a", "b"), filed.map { it.videoId })
     }
+
+    /**
+     * The whole first-fill path through to the saved record: what the pass
+     * files goes through [recordOrder] and [Downloads.rememberCollection], and
+     * the stored collection must leave out the track deleted during the
+     * request, so the next pass, reading that record, fetches it.
+     */
+    @Test
+    fun `the saved first-fill collection leaves the vanished track out, and the next pass fetches it`() = runTest {
+        val id = "VLPLfirstfill"
+        try {
+            val remote = listOf(song("new"), song("kept"), song("gone"))
+            val onDiskThen = setOf("kept", "gone")
+            val missing = missingFromPlaylist(remote, onDiskThen, deletedByHand = emptySet())
+            val candidates = onDiskNotRecorded(remote, onDiskThen, emptySet(), emptySet())
+            val unrecorded = stillOnDisk(candidates) { it == "kept" }
+            val vanished = candidates.map { it.videoId }.toSet() - unrecorded.map { it.videoId }.toSet()
+
+            Downloads.rememberCollection(
+                DownloadTarget(id = id, title = "Liked", playlist = true),
+                recordOrder(
+                    remote = remote,
+                    recorded = emptyList(),
+                    added = filedThisPass(firstFill = true, remote, missing, unrecorded, vanished),
+                    refused = emptySet(),
+                ),
+            )
+            val stored = Downloads.collections.value.getValue(id).videoIds
+            assertEquals(listOf("new", "kept"), stored)
+
+            val nextPass = missingFromPlaylist(remote, onDisk = setOf("new", "kept"), deletedByHand = emptySet(), alreadyRequested = stored.toSet())
+            assertEquals(listOf("gone"), nextPass.map { it.videoId })
+        } finally {
+            Downloads.forgetCollection(id)
+        }
+    }
 }
