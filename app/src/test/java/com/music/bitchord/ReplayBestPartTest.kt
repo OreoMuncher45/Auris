@@ -166,6 +166,95 @@ class ReplayBestPartTest {
         assertNull(BestPart.chorusMs(verses, durationMs = 180_000))
     }
 
+    /**
+     * A line sung four times in the opening five seconds and the closing
+     * half minute outnumbers a chorus heard twice in between. Only lines a
+     * clip may start on set the count, so the chorus is still found.
+     */
+    @Test
+    fun `a line repeated only at the head and tail does not hide the chorus`() {
+        val song = listOf(
+            LyricLine(500, "Oh oh oh oh"),
+            LyricLine(2_000, "Oh oh oh oh"),
+            LyricLine(10_000, "Walking down the empty street"),
+            LyricLine(40_000, "Here comes the chorus"),
+            LyricLine(70_000, "Lights are fading out of view"),
+            LyricLine(90_000, "Here comes the chorus"),
+            LyricLine(160_000, "Oh oh oh oh"),
+            LyricLine(170_000, "Oh oh oh oh"),
+        )
+        assertEquals(40_000L, BestPart.chorusMs(song, durationMs = 180_000))
+    }
+
+    /**
+     * The same line once more at 10 s makes it eligible, five times in all,
+     * but its head and tail occurrences don't count: once where a clip may
+     * start is fewer than the chorus's twice.
+     */
+    /**
+     * Two Hindi lines that differ only in their vowel signs, which are
+     * combining marks: dropped, they read as one repeated line and outranked
+     * the real chorus.
+     */
+    @Test
+    fun `lines differing only in vowel signs are different lines`() {
+        val song = listOf(
+            LyricLine(10_000, "तेरा नाम"),
+            LyricLine(20_000, "तेरे नाम"),
+            LyricLine(30_000, "Walking down the empty street"),
+            LyricLine(40_000, "Come back to me"),
+            LyricLine(70_000, "Lights are fading out of view"),
+            LyricLine(90_000, "Come back to me"),
+        )
+        assertEquals(40_000L, BestPart.chorusMs(song, durationMs = 180_000))
+    }
+
+    /** The same, for combining marks outside the basic plane (two UTF-16 chars each). */
+    @Test
+    fun `lines differing only in a supplementary-plane mark are different lines`() {
+        val song = listOf(
+            LyricLine(10_000, "glagol\uD838\uDC00"),
+            LyricLine(20_000, "glagol\uD838\uDC01"),
+            LyricLine(30_000, "Walking down the empty street"),
+            LyricLine(40_000, "Come back to me"),
+            LyricLine(70_000, "Lights are fading out of view"),
+            LyricLine(90_000, "Come back to me"),
+        )
+        assertEquals(40_000L, BestPart.chorusMs(song, durationMs = 180_000))
+    }
+
+    /**
+     * A heat peak just past the opening, with a lyric line inside the
+     * opening that the snap would land on: the start stays at the opening's
+     * end, not on that line.
+     */
+    @Test
+    fun `a snapped start stays out of the excluded opening`() {
+        assertEquals(BestPart.SKIP_HEAD_MS, BestPart.place(5_000, listOf(1_000L), durationMs = 250_000))
+        // A start inside the window keeps its lyric alignment.
+        assertEquals(39_750L, BestPart.place(40_000, listOf(40_000L), durationMs = 250_000))
+
+        val heat = Heatmap(2_500, List(100) { i -> when (i) { 0 -> 1f; in 2..4 -> 0.7f; else -> 0.2f } })
+        val picked = BestPart.pick(heat, listOf(LyricLine(1_000, "Opening line")), durationMs = 250_000)
+        assertTrue("${picked.startMs} is inside the opening", picked.startMs >= BestPart.SKIP_HEAD_MS)
+    }
+
+    @Test
+    fun `a line's head and tail occurrences do not count towards it`() {
+        val song = listOf(
+            LyricLine(500, "Oh oh oh oh"),
+            LyricLine(2_000, "Oh oh oh oh"),
+            LyricLine(10_000, "Oh oh oh oh"),
+            LyricLine(20_000, "Walking down the empty street"),
+            LyricLine(40_000, "Here comes the chorus"),
+            LyricLine(70_000, "Lights are fading out of view"),
+            LyricLine(90_000, "Here comes the chorus"),
+            LyricLine(160_000, "Oh oh oh oh"),
+            LyricLine(170_000, "Oh oh oh oh"),
+        )
+        assertEquals(40_000L, BestPart.chorusMs(song, durationMs = 180_000))
+    }
+
     @Test
     fun theStartIsPulledBackToALineBeginning() {
         // The earlier line is preferred over a slightly nearer later one.

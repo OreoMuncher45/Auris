@@ -21,6 +21,7 @@ import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Automix's two ONNX models, fetched once from a release instead of riding in
@@ -119,12 +120,19 @@ object AutomixModels {
             if (filesDir != null) return
             filesDir = context.applicationContext.filesDir
         }
-        if (ALL.all(::isPresent)) _state.value = State.Ready
         scope.launch {
             // An older build that unpacked the models from the APK left a digest
             // beside each, and could stop mid-copy and leave its staging file
             // behind; nothing writes or reads either now.
             filesDir?.let { deleteAll(extractorLeftovers(it)) }
+            // Off the main thread (install runs from Application.onCreate): the
+            // first check of each model hashes it. Published under the lock
+            // delete() holds, after checking again: a delete during the hash
+            // has emptied the disk and set Missing, which a stale Ready must not
+            // overwrite. The recheck is two stats per model, the hashes cached.
+            if (ALL.all(::isPresent)) {
+                synchronized(lock) { if (ALL.all(::isPresent)) _state.value = State.Ready }
+            }
             var wasOn = false
             combine(
                 AppSettings.smartFadeEnabled,
@@ -194,12 +202,15 @@ object AutomixModels {
             failedAt = 0L
             retryJob?.cancel()
             // What is on disk now, not what was asked for: a model that could
-            // not be removed is still there for the trackers to open.
+            // not be removed is still there for the trackers to open. Read
+            // from the hashes already known (a removed file fails on its size
+            // alone), then forgotten: Delete is a tap, so nothing is hashed here.
             _state.value = when {
-                ALL.all(::isPresent) -> State.Ready
+                ALL.all(::knownPresent) -> State.Ready
                 left.isNotEmpty() -> State.DeleteFailed
                 else -> State.Missing
             }
+            verified.clear()
             left
         }
         if (left.isNotEmpty()) {
@@ -251,14 +262,29 @@ object AutomixModels {
         return recorded.isFile && runCatching { recorded.readText().trim() }.getOrNull() == model.sha256
     }
 
+    private val verified = VerifiedFiles()
+
     /**
-     * A file of exactly the published size is taken as the model. Every copy
-     * this class writes is checked against its SHA-256 before it is renamed
-     * into place, and the copies older versions unpacked from the APK are the
-     * same bytes; a copy cut short by a crash mid-unpack is the wrong size and
-     * gets fetched again.
+     * Whether [model] is on disk and intact: the right size and SHA-256. A
+     * file damaged after it was put in place (storage corruption, a partial
+     * restore) can keep its size. The digest is worked out once per change of
+     * the file and remembered, so repeat calls cost two stats; the first one
+     * reads the whole file, so it is only ever made off the main thread.
      */
-    private fun isPresent(model: Model): Boolean = fileFor(model)?.length() == model.bytes
+    private fun isPresent(model: Model): Boolean {
+        val file = fileFor(model) ?: return false
+        return verified.matches(file, model.bytes, model.sha256)
+    }
+
+    /**
+     * [isPresent] from what is already known, never hashing: for [request],
+     * which a tap reaches on the main thread. Unknown counts as not yet: the
+     * fetch job then checks properly, off it.
+     */
+    private fun knownPresent(model: Model): Boolean {
+        val file = fileFor(model) ?: return false
+        return verified.known(file, model.bytes, model.sha256) == true
+    }
 
     /**
      * Starts a fetch of whatever is missing. [explicit] is a tap in settings,
@@ -277,7 +303,7 @@ object AutomixModels {
                 )
                 return
             }
-            if (ALL.all(::isPresent)) {
+            if (ALL.all(::knownPresent)) {
                 _state.value = State.Ready
                 return
             }
@@ -375,6 +401,11 @@ object AutomixModels {
 
     private fun fetchMissing() {
         val missing = ALL.filterNot(::isPresent)
+        // All there once hashed: nothing to fetch, and no Downloading to show.
+        if (missing.isEmpty()) {
+            _state.value = State.Ready
+            return
+        }
         val total = missing.sumOf { it.bytes }.toFloat()
         var done = 0L
         val bytes = missing.sumOf { it.bytes }
@@ -469,6 +500,77 @@ object AutomixModels {
             part.delete()
             throw IOException("Could not move ${model.fileName} into place")
         }
+        // Just verified while streaming: no second read of the whole file.
+        verified.record(target, model.sha256)
         progress(model.bytes)
     }
+}
+
+private fun ByteArray.toHex(): String {
+    val digits = "0123456789abcdef"
+    val out = CharArray(size * 2)
+    for (i in indices) {
+        val b = this[i].toInt() and 0xff
+        out[i * 2] = digits[b ushr 4]
+        out[i * 2 + 1] = digits[b and 0x0f]
+    }
+    return String(out)
+}
+
+/** The SHA-256 of [file], hex, read in 64 KB blocks. */
+internal fun sha256Of(file: File): String {
+    val digest = MessageDigest.getInstance("SHA-256")
+    file.inputStream().use { input ->
+        val buffer = ByteArray(64 * 1024)
+        while (true) {
+            val n = input.read(buffer)
+            if (n < 0) break
+            digest.update(buffer, 0, n)
+        }
+    }
+    return digest.digest().toHex()
+}
+
+/**
+ * Which files have been checked against which SHA-256, keyed by path, length
+ * and modification time, so a file is hashed once per change rather than on
+ * every check. A failed check is remembered too: a damaged copy is not read
+ * again on every analysis pass, only once it changes (a fresh download).
+ */
+internal class VerifiedFiles(private val hash: (File) -> String = ::sha256Of) {
+    private class Entry(val length: Long, val lastModified: Long, val sha256: String, val ok: Boolean)
+
+    private val entries = ConcurrentHashMap<String, Entry>()
+
+    /** Blocking: on first sight of [file] (or after it changed) this reads it whole. */
+    fun matches(file: File, bytes: Long, sha256: String): Boolean {
+        val length = file.length()
+        // Missing or the wrong size: no read needed, nothing worth remembering.
+        if (length != bytes) return false
+        val lastModified = file.lastModified()
+        val path = file.absolutePath
+        entries[path]?.let { cached ->
+            if (cached.length == length && cached.lastModified == lastModified && cached.sha256 == sha256) return cached.ok
+        }
+        val ok = runCatching { hash(file) }.getOrNull() == sha256
+        // Keyed by the stat taken before the read: a change during it shows up
+        // as a new key on the next check, never as a stale pass.
+        entries[path] = Entry(length, lastModified, sha256, ok)
+        return ok
+    }
+
+    /** What is known of [file] without reading it: the remembered result for it as it is now, or null. */
+    fun known(file: File, bytes: Long, sha256: String): Boolean? {
+        val length = file.length()
+        if (length != bytes) return false
+        val cached = entries[file.absolutePath] ?: return null
+        return if (cached.length == length && cached.lastModified == file.lastModified() && cached.sha256 == sha256) cached.ok else null
+    }
+
+    /** [file] was just written and verified as [sha256] by its writer. */
+    fun record(file: File, sha256: String) {
+        entries[file.absolutePath] = Entry(file.length(), file.lastModified(), sha256, ok = true)
+    }
+
+    fun clear() = entries.clear()
 }

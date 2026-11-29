@@ -1694,7 +1694,7 @@
     <string name="download_liked_songs">Pobieraj polubione utwory</string>
     <string name="download_liked_songs_subtitle">Pobiera Twoje polubione utwory i każdy utwór, który polubisz od teraz</string>
     <string name="show_best_part">Przycisk Best Part</string>
-    <string name="show_best_part_subtitle">Przejdź do najczęściej odtwarzanego fragmentu utworu</string>
+    <string name="show_best_part_subtitle">Przejdź do najlepszego fragmentu utworu: najczęściej odtwarzanego lub refrenu</string>
     <string name="automix_art_transition">Art transition</string>
     <string name="automix_art_transition_subtitle">Smoothly blends cover art between tracks during AutoMix.</string>
     <string name="automix_mini_art_transition">Mini-player art transition</string>

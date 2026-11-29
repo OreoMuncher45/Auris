@@ -1593,7 +1593,7 @@
     <string name="download_liked_songs">Scarica i brani che ti piacciono</string>
     <string name="download_liked_songs_subtitle">Scarica i brani che ti piacciono e ogni brano a cui metti mi piace da ora in poi</string>
     <string name="show_best_part">Pulsante Best Part</string>
-    <string name="show_best_part_subtitle">Vai alla parte più riascoltata di un brano</string>
+    <string name="show_best_part_subtitle">Vai alla parte migliore di un brano: la più riascoltata, o il ritornello</string>
     <string name="automix_art_transition">Art transition</string>
     <string name="automix_art_transition_subtitle">Smoothly blends cover art between tracks during AutoMix.</string>
     <string name="automix_mini_art_transition">Mini-player art transition</string>

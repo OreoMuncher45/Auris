@@ -133,6 +133,15 @@ object TrackMatcher {
         ranked(candidates, target).firstOrNull()
 
     /**
+     * [best] among the rows that share an artist with [target]. [ranked] falls
+     * back to every scored row when none carries the credit, so [best] alone
+     * can take another artist's upload with the same title and runtime; where
+     * a wrong recording is worse than none, this answers null instead.
+     */
+    fun bestSharingArtist(candidates: List<Song>, target: Target): Song? =
+        ranked(candidates, target).firstOrNull { sharesArtist(target.artist, it.artist) }
+
+    /**
      * [best], or failing that the first of [candidates] by the same artist
      * with the same title.
      *
