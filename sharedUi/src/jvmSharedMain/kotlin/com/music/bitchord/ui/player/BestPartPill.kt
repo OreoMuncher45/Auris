@@ -237,9 +237,19 @@ internal fun bestPartTapped(videoId: String, targetMs: Long, locked: Boolean, on
 internal fun BestPartHeardWatcher(videoId: String, position: PlaybackPosition) {
     val target = bestPartTargetFor(videoId) ?: return
     LaunchedEffect(videoId, target, position) {
-        snapshotFlow { inBestPartWindow(position.positionMs, target) }.first { it }
-        markBestPartHeard(videoId)
+        watchBestPartHeard(videoId, target) { position.positionMs }
     }
+}
+
+/**
+ * Marks [videoId]'s best part heard every time the playhead is inside it while
+ * it is not already heard, for as long as it runs. Not once: Repeat One clears
+ * the mark ([bestPartPlayedAgain]) without changing anything this is keyed on,
+ * and the next play's crossing must count too.
+ */
+internal suspend fun watchBestPartHeard(videoId: String, targetMs: Long, positionMs: () -> Long) {
+    snapshotFlow { inBestPartWindow(positionMs(), targetMs) && !isBestPartHeard(videoId) }
+        .collect { crossing -> if (crossing) markBestPartHeard(videoId) }
 }
 
 internal fun isBestPartHeard(videoId: String): Boolean = heardBestPartOf == videoId
