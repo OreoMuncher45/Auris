@@ -50,6 +50,12 @@ private fun Player.refreshPayload(live: MutableList<Song>, indices: Collection<I
 private fun Player.liveIdentities(): List<String> =
     List(mediaItemCount) { i -> getMediaItemAt(i).let { QueueEdits.identity(it.mediaId, it.queueEntryId) } }
 
+/** The upcoming Context rows' identities, for [QueueEdits.Removal.belongsTo]. */
+private fun Player.upcomingContextIdentities(current: Int): List<String> =
+    (current + 1 until mediaItemCount).mapNotNull { i ->
+        getMediaItemAt(i).takeIf { it.queueTier == QueueTier.CONTEXT }?.let { QueueEdits.identity(it.mediaId, it.queueEntryId) }
+    }
+
 /** One call per contiguous run, last run first, so earlier indices stay put. */
 private fun Player.removeRuns(indices: Collection<Int>) {
     for (run in QueueEdits.removalRuns(indices)) {
@@ -91,9 +97,9 @@ fun Player.clearUserQueueRows(known: List<Song>? = null): QueueEdits.Removal? {
  */
 fun Player.restoreQueueRows(removal: QueueEdits.Removal) {
     val live = liveIdentities()
-    // A queue replaced since: its rows are not the ones these came out of.
-    if (!removal.belongsTo(live)) return
     val current = currentMediaItemIndex
+    // A queue replaced since: its rows are not the ones these came out of.
+    if (!removal.belongsTo(live) { upcomingContextIdentities(current) }) return
     // Walked over the Next in queue block only, not the whole queue.
     var userEnd = current + 1
     while (userEnd < mediaItemCount && getMediaItemAt(userEnd).queueTier == QueueTier.USER_QUEUE) userEnd++

@@ -80,7 +80,7 @@ internal class QueueSwipeEnv(
  * [offset], [collapse] and [alpha] are read in the draw and layout phases
  * only, so a drag moves a layer — it never recomposes the row.
  */
-private class SwipeMotion(val track: QueueTrack) {
+internal class SwipeMotion(val track: QueueTrack) {
     var offset by mutableFloatStateOf(0f)
     var collapse by mutableFloatStateOf(1f)
     var alpha by mutableFloatStateOf(1f)
@@ -89,6 +89,17 @@ private class SwipeMotion(val track: QueueTrack) {
     var dispatched = false
     var dragging = false
     var armed = false
+}
+
+/**
+ * A new gesture's motion: always for the row as it is now ([current]), since
+ * one caught on its way back may have moved since that swipe began. Only
+ * where it is on screen carries over from [previous].
+ */
+internal fun startSwipe(previous: SwipeMotion?, current: QueueTrack): SwipeMotion {
+    val started = SwipeMotion(current)
+    previous?.takeIf { !it.committing && it.track.key == current.key }?.let { started.offset = it.offset }
+    return started
 }
 
 /** Per row: the plain fields a gesture reads, refreshed as the row composes. */
@@ -270,8 +281,7 @@ internal fun QueueSwipeRow(
                             }
                             holder.generation++
                             holder.job?.cancel()
-                            val started = holder.motion?.takeIf { !it.committing && it.track.key == current.key }
-                                ?: SwipeMotion(current)
+                            val started = startSwipe(holder.motion, current)
                             started.dragging = true
                             started.armed = false
                             holder.motion = started

@@ -1,6 +1,8 @@
 package com.music.bitchord.ui.player
 
 import coil3.Image
+import coil3.PlatformContext
+import coil3.memory.MemoryCache
 import com.music.bitchord.data.model.QueueEntryIdentity
 import com.music.bitchord.playback.AutoMixArtworkWindow
 import com.music.bitchord.playback.AutoMixVisualPhase
@@ -173,6 +175,20 @@ class AutoMixCoverTest {
     }
 
     @Test
+    fun aPendingHoldEndsWhenItsMixIsAbandoned() {
+        val state = AutoMixCoverState({ cover() }, { cover() })
+        state.bind(outgoing, null, visual.copy(phase = AutoMixVisualPhase.ARMED))
+        state.bind(incoming, null, visual)
+        assertTrue(state.holdsCover())
+        // Its own ARMED, sent again, keeps it...
+        state.update(visual.copy(phase = AutoMixVisualPhase.ARMED))
+        assertTrue(state.holdsCover())
+        // ...but no mix at all ends it.
+        state.update(null)
+        assertFalse(state.holdsCover())
+    }
+
+    @Test
     fun aGateThatSkipsTheGenerationLeavesTheArtworkAlone() {
         val state = AutoMixCoverState({ cover() }, { cover() })
         val skipped = AutoMixArtworkGate(enabled = true, skipThrough = visual.generation)
@@ -181,6 +197,36 @@ class AutoMixCoverTest {
         assertNull(state.framesFor(outgoing, skipped))
         assertFalse(state.holdsCover())
     }
+
+    @Test
+    fun aPromotedCoverIsWhatTheNextTrackStandsOn() {
+        val previous = MemoryCache.Key("a-cover")
+        val bKey = MemoryCache.Key("b-cover")
+        val next = cover(bKey)
+        // The incoming track's artwork, its own cover not drawn yet: it stands on A's.
+        val art = PlayerArtwork("b", PlatformContext.INSTANCE, 600, previous)
+        val state = AutoMixCoverState({ cover() }, { next })
+        state.bind(incoming, art, visual)
+        state.update(visual)
+        assertEquals(previous, art.lastCover, "while the reveal runs, A is what is on screen")
+        state.update(visual.copy(phase = AutoMixVisualPhase.COMPLETED))
+        assertEquals(bKey, art.lastCover)
+    }
+
+    @Test
+    fun aCoverPromotedBeforeTheMetadataMovesIsHandedOnByTheOutgoingArtwork() {
+        val aKey = MemoryCache.Key("a-cover")
+        val bKey = MemoryCache.Key("b-cover")
+        val art = PlayerArtwork("a", PlatformContext.INSTANCE, 600)
+        art.noteDecoded(aKey, displayed = true)
+        val state = AutoMixCoverState({ cover() }, { cover(bKey) })
+        state.bind(outgoing, art, visual)
+        state.update(visual)
+        state.update(visual.copy(phase = AutoMixVisualPhase.COMPLETED))
+        assertEquals(bKey, art.lastCover)
+    }
+
+    private fun cover(key: MemoryCache.Key?) = DecodedAutoMixCover(cover().image, key)
 
     private fun cover() = DecodedAutoMixCover(object : Image {
         override val width = 1

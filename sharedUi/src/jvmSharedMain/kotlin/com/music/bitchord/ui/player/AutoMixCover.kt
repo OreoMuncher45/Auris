@@ -190,6 +190,14 @@ internal class AutoMixCoverState(
 
     fun update(visual: AutoMixVisualState?, gate: AutoMixArtworkGate = AutoMixArtworkGate()) {
         latest = visual
+        // A pending hold lasts from the metadata's move to its mix being taken
+        // up; anything else — no mix, another one, or this one cancelled or
+        // done — ends it. Its own ARMED, re-sent, keeps it.
+        if (pendingHold != null &&
+            (visual == null || visual.generation != pendingHold || visual.phase != AutoMixVisualPhase.ARMED)
+        ) {
+            pendingHold = null
+        }
         if (visual?.phase == AutoMixVisualPhase.CANCELLED || visual?.phase == AutoMixVisualPhase.COMPLETED) {
             AutoMixPreparedCover.dropThrough(visual.generation)
         }
@@ -270,6 +278,11 @@ internal class AutoMixCoverState(
         promoted = pair.incoming to AutoMixCoverFrames(incoming)
         active = null
         frozen = null
+        // The reveal's cover is on screen now. The artwork in its place —
+        // the incoming track's, or the outgoing one's when the metadata has
+        // not moved yet — must hand it on, not the cover it covered: a skip
+        // before the next composition would stand the next track on that.
+        if (current == pair.incoming || current == pair.outgoing) currentArt?.noteDisplayedCover(incoming)
     }
 
     private fun PairFrames.selectedFrames(occurrence: QueueEntryIdentity?): AutoMixCoverFrames? =

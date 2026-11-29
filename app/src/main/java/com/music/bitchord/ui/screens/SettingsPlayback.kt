@@ -202,7 +202,7 @@ internal fun PlaybackSettings(
                 AutomixModels.State.Failed -> {
                     // A download that failed part-way keeps the model it did
                     // finish: Delete stays on offer beside Retry to free it.
-                    val partial = remember(model) { AutomixModels.anyOnDisk() }
+                    val partial = rememberModelOnDisk(model, confirmDeleteAutomixModel)
                     SettingsRow(
                         icon = Icons.Rounded.Download,
                         title = automixModelTitle,
@@ -249,7 +249,7 @@ internal fun PlaybackSettings(
                 AutomixModels.State.Missing -> {
                     // One model kept from an interrupted download still takes
                     // space: Delete beside Download, as on the failed row.
-                    val partial = remember(model) { AutomixModels.anyOnDisk() }
+                    val partial = rememberModelOnDisk(model, confirmDeleteAutomixModel)
                     SettingsRow(
                         icon = Icons.Rounded.Download,
                         title = automixModelTitle,
@@ -593,3 +593,15 @@ internal fun ColumnScope.AutomixPerformanceMenu(close: () -> Unit) {
     )
 }
 
+/**
+ * Whether part of the Automix model is still on disk, for the row's Delete.
+ * Read again when the Delete dialog closes as well as when the state moves: a
+ * delete from Missing publishes Missing again, which the state alone never
+ * reports as a change.
+ */
+@Composable
+internal fun rememberModelOnDisk(
+    state: AutomixModels.State,
+    deleteDialogOpen: Boolean,
+    onDisk: () -> Boolean = AutomixModels::anyOnDisk,
+): Boolean = remember(state, deleteDialogOpen) { onDisk() }
