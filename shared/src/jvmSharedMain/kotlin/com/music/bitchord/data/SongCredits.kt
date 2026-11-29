@@ -40,12 +40,15 @@ object SongCreditsRepository {
         if (song.localUri != null || !videoIdPattern.matches(song.videoId)) return emptyList()
         // The role labels come back in the request's language, which follows
         // the app's: a language change must not be answered from the old one.
-        val key = "${Innertube.currentLanguage}:${song.videoId}"
+        val language = Innertube.currentLanguage
+        val key = "$language:${song.videoId}"
         synchronized(cache) { cache[key] }?.let { return it }
         return withContext(Dispatchers.IO) {
             try {
                 fetchCredits(song.videoId).also { credits ->
-                    synchronized(cache) { cache[key] = credits }
+                    // Kept only if the language did not change while it was
+                    // asked: the labels may have come back in the new one.
+                    if (Innertube.currentLanguage == language) synchronized(cache) { cache[key] = credits }
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -75,7 +78,8 @@ object SongCreditsRepository {
         val endpoint = findCreditsEndpoint(next, videoId) ?: return noCredits()
         val browseId = (endpoint["browseId"] as? JsonPrimitive)?.contentOrNull ?: return noCredits()
         val params = (endpoint["params"] as? JsonPrimitive)?.contentOrNull
-        return parseCreditsPage(Innertube.browse(browseId, params))
+        // Empty here is no answer either: a failed direct request still makes it a failure.
+        return parseCreditsPage(Innertube.browse(browseId, params)).ifEmpty { noCredits() }
     }
 
     /**
@@ -145,9 +149,14 @@ object SongCreditsRepository {
         if (credits.isNotEmpty()) return credits.distinctCredits()
         // Shelf layouts: the shelf's header is the role.
         for (shelf in objectsNamed(root, "musicShelfRenderer") + objectsNamed(root, "musicCarouselShelfRenderer")) {
-            val role = (shelf["header"] as? JsonObject)?.runsText()?.trim().orEmpty()
+            // Headers and rows come wrapped in their renderers
+            // (musicCarouselShelfBasicHeaderRenderer, musicResponsiveListItemRenderer).
+            val header = shelf["header"] as? JsonObject
+            val role = (header?.runsText()?.takeIf(String::isNotBlank)
+                ?: header?.let { h -> objectsNamed(h, "title").firstNotNullOfOrNull { it.runsText().takeIf(String::isNotBlank) } })
+                ?.trim().orEmpty()
             val names = (shelf["contents"] as? JsonArray).orEmpty()
-                .flatMap { splitNames((it as? JsonObject)?.runsText().orEmpty()) }
+                .flatMap { row -> splitNames((row as? JsonObject)?.let { it.runsText().ifBlank { it.rendererText() } }.orEmpty()) }
             if (role.isNotBlank() && names.isNotEmpty()) credits += SongCredit(role, names)
         }
         return credits.distinctCredits()

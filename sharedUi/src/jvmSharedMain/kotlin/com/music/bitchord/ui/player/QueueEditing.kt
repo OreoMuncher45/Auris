@@ -45,9 +45,10 @@ class QueueUndoNotice(
 class QueueEditing {
     /**
      * Removes a swiped row, given its timeline index and its own song so the
-     * host can follow it by entry if the queue has moved since.
+     * host can follow it by entry if the queue has moved since. True once a
+     * row came out; false (refused, or the row already gone) springs it back.
      */
-    var onSwipeRemove: (Int, Song) -> Unit = { _, _ -> }
+    var onSwipeRemove: (Int, Song) -> Boolean = { _, _ -> false }
 
     /** Moves the row at a timeline index into Next in queue; true once done. */
     var onSwipeToQueue: (Int, Song) -> Boolean = { _, _ -> false }
