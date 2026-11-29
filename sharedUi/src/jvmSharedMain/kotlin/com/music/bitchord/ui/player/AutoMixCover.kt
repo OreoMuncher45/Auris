@@ -190,6 +190,14 @@ internal class AutoMixCoverState(
 
     fun update(visual: AutoMixVisualState?, gate: AutoMixArtworkGate = AutoMixArtworkGate()) {
         latest = visual
+        // A pending hold lasts from the metadata's move to its mix being taken
+        // up; anything else — no mix, another one, or this one cancelled or
+        // done — ends it. Its own ARMED, re-sent, keeps it.
+        if (pendingHold != null &&
+            (visual == null || visual.generation != pendingHold || visual.phase != AutoMixVisualPhase.ARMED)
+        ) {
+            pendingHold = null
+        }
         if (visual?.phase == AutoMixVisualPhase.CANCELLED || visual?.phase == AutoMixVisualPhase.COMPLETED) {
             AutoMixPreparedCover.dropThrough(visual.generation)
         }
