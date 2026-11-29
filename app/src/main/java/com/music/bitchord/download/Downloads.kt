@@ -500,19 +500,22 @@ object Downloads {
                 } else {
                     starting.remove(id)
                     when {
-                        pending.remove(id) != null -> {
-                            dropped += id
-                            // Published here, under the lock, while the row is
-                            // still this ask's: a re-ask after the drop
-                            // publishes after, and this can't overwrite it.
-                            _active.update { it + (id to DownloadState.Failed(START_REFUSAL)) }
-                            DownloadSession.failed(id, START_REFUSAL)
-                        }
+                        pending.remove(id) != null -> dropped += id
                         // Claimed by a worker already running before this start
                         // failed: it is downloading, so it was admitted.
                         admittedUnder(id, generation) -> kept += id
                     }
                 }
+            }
+            // The failures are published here, under the lock, while their
+            // rows are still these asks': a re-ask after the drop publishes
+            // after, and this can't overwrite it. One copy of the map and one
+            // manager update for the whole batch: per track, a failed start
+            // for a large batch copied the map once per track, all under the lock.
+            if (dropped.isNotEmpty()) {
+                val failure = DownloadState.Failed(START_REFUSAL)
+                _active.update { current -> current + dropped.associateWith { failure } }
+                DownloadSession.failedAll(dropped, START_REFUSAL)
             }
             kept to dropped
         }
