@@ -386,6 +386,9 @@ internal fun InlineQueue(
     // Leaving the queue ends a selection, and the Undo offer with it.
     DisposableEffect(editing) {
         onDispose {
+            // Leaving ends the opening as closing does: a swipe released
+            // before it whose edit lands afterwards offers no Undo.
+            openings[0]++
             selection.clear()
             editing?.undo = null
         }
