@@ -24,7 +24,8 @@ object JamInvite {
         // ("ß" becomes "SS"), so only the normalised form is what gets validated and returned.
         // Kotlin's uppercase() is locale-invariant (Locale.ROOT on the JVM).
         val code = text.substring(prefix.length).substringBefore('?').substringBefore('#').uppercase()
-        if (code.length != CODE_LENGTH || !code.all(Char::isLetterOrDigit)) return null
+        // Only A–Z and 0–9: the codes the service hands out, nothing that merely looks like one.
+        if (code.length != CODE_LENGTH || !code.all { it in 'A'..'Z' || it in '0'..'9' }) return null
         return code
     }
 

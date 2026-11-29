@@ -69,4 +69,13 @@ class JamInviteTest {
         // Five as typed, six upper-cased: the normalised code is what is judged.
         assertEquals("SSABCD", JamInvite.parse("${JamInvite.ORIGIN}/invite/\u00DFabcd"))
     }
+
+    @Test
+    fun `only ascii letters and digits make a code`() {
+        // Upper-case letters outside A–Z, and digits from other scripts, are refused once normalised.
+        assertNull(JamInvite.parse("${JamInvite.ORIGIN}/invite/\u00C9ABCDE"))
+        assertNull(JamInvite.parse("${JamInvite.ORIGIN}/invite/\u0661\u0662ABCD"))
+        assertNull(JamInvite.parse("${JamInvite.ORIGIN}/invite/\u00E9abcde"))
+        assertEquals("AB12CD", JamInvite.parse("${JamInvite.ORIGIN}/invite/ab12cd"))
+    }
 }
