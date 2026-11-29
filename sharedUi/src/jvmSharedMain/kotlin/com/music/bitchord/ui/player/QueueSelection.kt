@@ -143,6 +143,10 @@ internal fun QueueSelectionBar(
     visible: Boolean,
     enabled: Boolean,
     reduceAnimation: Boolean,
+    /** Remove and Play next change the queue: off while a party host has it locked. */
+    editsEnabled: Boolean = true,
+    /** Download has something to fetch: off when every ticked row is a local file. */
+    downloadEnabled: Boolean = true,
     onAction: (QueueBulkAction) -> Unit,
 ) {
     AnimatedVisibility(
@@ -165,16 +169,16 @@ internal fun QueueSelectionBar(
                 Modifier.widthIn(max = 520.dp).fillMaxWidth().padding(horizontal = 4.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                BulkActionButton(Icons.Rounded.Delete, stringResource(Res.string.queue_selection_remove), enabled) {
+                BulkActionButton(Icons.Rounded.Delete, stringResource(Res.string.queue_selection_remove), enabled && editsEnabled) {
                     onAction(QueueBulkAction.REMOVE)
                 }
-                BulkActionButton(Icons.Rounded.PlaylistPlay, stringResource(Res.string.play_next), enabled) {
+                BulkActionButton(Icons.Rounded.PlaylistPlay, stringResource(Res.string.play_next), enabled && editsEnabled) {
                     onAction(QueueBulkAction.PLAY_NEXT)
                 }
                 BulkActionButton(Icons.Rounded.PlaylistAdd, stringResource(Res.string.queue_selection_add_to_playlist), enabled) {
                     onAction(QueueBulkAction.PLAYLIST)
                 }
-                BulkActionButton(Icons.Rounded.Download, stringResource(Res.string.queue_download), enabled) {
+                BulkActionButton(Icons.Rounded.Download, stringResource(Res.string.queue_download), enabled && downloadEnabled) {
                     onAction(QueueBulkAction.DOWNLOAD)
                 }
             }
@@ -259,9 +263,9 @@ internal fun QueueUndoBar(editing: QueueEditing, reduceAnimation: Boolean) {
                         .clip(RoundedCornerShape(percent = 50))
                         .clickable {
                             // Once: a second tap during the exit does nothing.
-                            if (editing.undo === current) {
+                            // Kept up when the host refuses it, so the rows are not lost.
+                            if (editing.undo === current && current.onUndo()) {
                                 editing.undo = null
-                                current.onUndo()
                             }
                         }
                         .padding(horizontal = 12.dp, vertical = 10.dp),

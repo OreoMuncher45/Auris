@@ -27,7 +27,8 @@ class QueueUndoNotice(
     val id: Long,
     val kind: QueueUndoKind,
     val removal: QueueEdits.Removal? = null,
-    val onUndo: () -> Unit,
+    /** Puts the rows back; false when the host refused (a locked party), so the offer stays up. */
+    val onUndo: () -> Boolean,
 )
 
 /**

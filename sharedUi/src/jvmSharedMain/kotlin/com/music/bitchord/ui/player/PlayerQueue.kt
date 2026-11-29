@@ -578,7 +578,7 @@ internal fun InlineQueue(
                         .onSizeChanged { footerPx = it.height },
                 ) {
                     QueueUndoBar(editing, reduceAnimation)
-                    QueueSelectionFooter(selection, allRows, reduceAnimation) { targets, action ->
+                    QueueSelectionFooter(selection, allRows, reduceAnimation, controlsLocked) { targets, action ->
                         editing.onBulkAction(targets, action)
                     }
                 }
@@ -608,12 +608,19 @@ private fun QueueSelectionFooter(
     selection: QueueSelectionState,
     rows: List<QueueTrack>,
     reduceAnimation: Boolean,
+    locked: Boolean,
     onAction: (List<QueueEdits.Target>, QueueBulkAction) -> Unit,
 ) {
+    // Worked out only while the bar is up, and once per change of the ticks.
+    val anythingToDownload by remember(selection, rows) {
+        derivedStateOf { selection.active && selection.selected(rows).any { it.song.localUri == null } }
+    }
     QueueSelectionBar(
         visible = selection.active,
         enabled = selection.keys.isNotEmpty(),
         reduceAnimation = reduceAnimation,
+        editsEnabled = !locked,
+        downloadEnabled = anythingToDownload,
     ) { action ->
         // The rows' own songs travel with their indices: an index alone would
         // name whatever sits there by the time the host reads its queue.

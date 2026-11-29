@@ -3164,8 +3164,11 @@ internal fun BitChordApp(
                 removal.rows.size == 1 -> QueueUndoKind.RemovedOne(removal.rows.first().song.title)
                 else -> QueueUndoKind.RemovedMany(removal.rows.size)
             }
-            queueEditing.undo = QueueUndoNotice(System.nanoTime(), kind, removal) {
-                if (!refusedByHost()) controller?.restoreQueueRows(removal)
+            queueEditing.undo = QueueUndoNotice(System.nanoTime(), kind, removal) undo@{
+                // Refused while a party host has the queue locked: the offer stays up.
+                if (refusedByHost()) return@undo false
+                controller?.restoreQueueRows(removal)
+                true
             }
         }
     }

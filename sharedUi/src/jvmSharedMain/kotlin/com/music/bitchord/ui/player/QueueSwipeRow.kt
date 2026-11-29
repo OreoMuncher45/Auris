@@ -284,15 +284,16 @@ internal fun QueueSwipeRow(
                             change.consume()
                             val width = holder.width
                             m.offset = (m.offset + amount).coerceIn(-width, width)
-                            val eligible = holder.canCommit(m.track, actionAt(m.offset))
                             val travelled = abs(m.offset)
-                            if (eligible && width > 0f && travelled >= width * COMMIT_FRACTION) {
-                                if (!m.armed) {
+                            // The queue is looked up only when the line is crossed,
+                            // not on every move: the release checks it again anyway.
+                            when {
+                                width <= 0f || travelled < width * DISARM_FRACTION -> m.armed = false
+                                m.armed || travelled < width * COMMIT_FRACTION -> Unit
+                                holder.canCommit(m.track, actionAt(m.offset)) -> {
                                     (holder.env ?: env).haptics.play(Haptic.Tick)
                                     m.armed = true
                                 }
-                            } else if (!eligible || travelled < width * DISARM_FRACTION) {
-                                m.armed = false
                             }
                         },
                     )

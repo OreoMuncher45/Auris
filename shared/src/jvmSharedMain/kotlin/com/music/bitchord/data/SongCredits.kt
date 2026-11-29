@@ -37,7 +37,9 @@ object SongCreditsRepository {
 
     /** Null when the lookup failed; empty when the track has no credits to show. */
     suspend fun load(song: Song): List<SongCredit>? {
-        if (song.localUri != null || !videoIdPattern.matches(song.videoId)) return emptyList()
+        // A download keeps its YouTube id and has credits like any catalogue
+        // track; a device-only file's id is its content URI, which never matches.
+        if (!videoIdPattern.matches(song.videoId)) return emptyList()
         // The role labels come back in the request's language, which follows
         // the app's: a language change must not be answered from the old one.
         val language = Innertube.currentLanguage
