@@ -246,13 +246,18 @@ object BestPart {
 
     /**
      * [targetMs] snapped to a natural start ([snap]), then kept out of the
-     * last [SKIP_TAIL_MS]: a snap can move it up to 1.5 s later, onto a lyric
-     * line inside the reserved tail. Starts outside the tail are unchanged,
-     * as is everything when the length is unknown or shorter than the tail.
+     * first [SKIP_HEAD_MS] and the last [SKIP_TAIL_MS]: a snap can move it
+     * back onto a lyric line inside the opening, or up to 1.5 s later onto
+     * one inside the reserved tail. Starts inside the window are unchanged;
+     * the tail bound is skipped when the length is unknown or shorter than it.
      */
     fun place(targetMs: Long, lineStarts: List<Long>, durationMs: Long): Long {
         val snapped = snap(targetMs, lineStarts)
-        return if (durationMs > SKIP_TAIL_MS) snapped.coerceAtMost(durationMs - SKIP_TAIL_MS) else snapped
+        // A snap can also move it earlier, onto a lyric line inside the
+        // excluded opening: held at [SKIP_HEAD_MS] as well, but never past
+        // the target it was snapped from.
+        val opened = snapped.coerceAtLeast(minOf(SKIP_HEAD_MS, targetMs))
+        return if (durationMs > SKIP_TAIL_MS) opened.coerceAtMost(durationMs - SKIP_TAIL_MS) else opened
     }
 
     /** Somewhere past the intro for a song nothing else could place. */

@@ -223,6 +223,22 @@ class ReplayBestPartTest {
         assertEquals(40_000L, BestPart.chorusMs(song, durationMs = 180_000))
     }
 
+    /**
+     * A heat peak just past the opening, with a lyric line inside the
+     * opening that the snap would land on: the start stays at the opening's
+     * end, not on that line.
+     */
+    @Test
+    fun `a snapped start stays out of the excluded opening`() {
+        assertEquals(BestPart.SKIP_HEAD_MS, BestPart.place(5_000, listOf(1_000L), durationMs = 250_000))
+        // A start inside the window keeps its lyric alignment.
+        assertEquals(39_750L, BestPart.place(40_000, listOf(40_000L), durationMs = 250_000))
+
+        val heat = Heatmap(2_500, List(100) { i -> when (i) { 0 -> 1f; in 2..4 -> 0.7f; else -> 0.2f } })
+        val picked = BestPart.pick(heat, listOf(LyricLine(1_000, "Opening line")), durationMs = 250_000)
+        assertTrue("${picked.startMs} is inside the opening", picked.startMs >= BestPart.SKIP_HEAD_MS)
+    }
+
     @Test
     fun `a line's head and tail occurrences do not count towards it`() {
         val song = listOf(
