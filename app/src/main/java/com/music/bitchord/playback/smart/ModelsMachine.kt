@@ -56,7 +56,11 @@ internal object ModelsMachine {
          */
         val endAwaiting: Outcome? = null,
         val endAwaitingExplicit: Boolean = false,
+        /** The generation [endAwaiting] belongs to: one a Delete or a loss overtook is not finished. */
+        val endAwaitingGeneration: Int = 0,
     ) {
+        /** A transfer runs, or one's end still waits for its answer: nothing else starts meanwhile. */
+        val busy: Boolean get() = transfer || endAwaiting != null
         val phase: Phase
             get() = when {
                 transfer && downloading -> Phase.DOWNLOADING
@@ -210,6 +214,10 @@ internal object ModelsMachine {
                     failed = false,
                     failedAt = 0L,
                     retryToken = 0,
+                    // A transfer's end still waiting for its answer is
+                    // dropped: its resume and retry were for the models removed.
+                    endAwaiting = null,
+                    endAwaitingExplicit = false,
                 ) to listOf(Effect.CancelRetry, Effect.DeleteFiles)
             }
 
@@ -233,7 +241,9 @@ internal object ModelsMachine {
         // would have been: a success that does not verify fails and retries;
         // an owed resume goes ahead.
         s.endAwaiting?.let { outcome ->
-            return finishEnd(s.copy(endAwaiting = null, endAwaitingExplicit = false), env, outcome, s.endAwaitingExplicit)
+            val cleared = s.copy(endAwaiting = null, endAwaitingExplicit = false)
+            if (s.endAwaitingGeneration != s.generation) return launched(cleared, env)
+            return finishEnd(cleared, env, outcome, s.endAwaitingExplicit)
         }
         val settled = s.copy(
             ready = env.verified,
@@ -274,8 +284,9 @@ internal object ModelsMachine {
             }
         }
         // Any other request, a tap, AutoMix's or a tracker's, waits for a
-        // running transfer and is answered when it ends.
-        if (s.transfer) return keep(s, force, explicit) to emptyList()
+        // running transfer (or one whose end awaits its answer) and is
+        // answered when that end is finished: one completion at a time.
+        if (s.busy) return keep(s, force, explicit) to emptyList()
         // Already here: nothing to fetch, and nothing still owed.
         if (env.verified) return s.copy(ready = true, failed = false, resumeExplicit = false) to emptyList()
         // Not known either way (a file changed since its hash): checked again
@@ -316,7 +327,12 @@ internal object ModelsMachine {
         // Not known either way: neither ready nor a failure yet. The outcome
         // waits for the answer ([launched] finishes it), and so does what was kept.
         if (env.verification == Verification.UNKNOWN) {
-            return next.copy(ready = false, endAwaiting = outcome, endAwaitingExplicit = explicit) to listOf(Effect.Reverify)
+            return next.copy(
+                ready = false,
+                endAwaiting = outcome,
+                endAwaitingExplicit = explicit,
+                endAwaitingGeneration = next.generation,
+            ) to listOf(Effect.Reverify)
         }
         return finishEnd(next, env, outcome, explicit)
     }

@@ -101,6 +101,12 @@ class VocalTracker(
     private val modelPath: () -> String,
     /** How many threads inference may use; the vocal-activity pass is the expensive one. */
     private val inferenceThreads: () -> Int,
+    /**
+     * Told when a session could not be opened: the model was unreadable at the
+     * moment it mattered, even if it is back by the time anyone looks. Lets the
+     * caller keep a pass from being taken for a model-backed one.
+     */
+    private val onUnavailable: (Throwable) -> Unit = {},
 ) {
 
     @Volatile private var session: OrtSession? = null
@@ -141,7 +147,10 @@ class VocalTracker(
                         session = it
                         sessionThreads = threads
                     }
-            }.onFailure { AnalysisLog.warn("Vocal model unavailable; no mask will be produced", it) }
+            }.onFailure {
+                AnalysisLog.warn("Vocal model unavailable; no mask will be produced", it)
+                onUnavailable(it)
+            }
                 .getOrNull()
         }
     }

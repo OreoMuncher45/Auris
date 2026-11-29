@@ -68,6 +68,14 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
 
     // Downloaded on first use by [AutomixModels]. Until both arrive these
     // throw, and the trackers answer with no evidence.
+    /**
+     * Sessions that could not be opened, ever. A model can go and come back
+     * between [AutomixModels.path] and the tracker opening it; both readiness
+     * readings then agree, but the pass ran without it. A pass that saw this
+     * move is classified as model-less ([withModels]).
+     */
+    private val modelOpenFailures = java.util.concurrent.atomic.AtomicInteger()
+
     private val tracker = BeatTracker(
         modelPath = {
             java.io.File(context.filesDir, BeatTracker.RETIRED_MODEL_ASSET).delete()
@@ -77,6 +85,7 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
             AutomixModels.path(AutomixModels.BEAT)
         },
         inferenceThreads = { AppSettings.automixPerformanceMode.value.inferenceThreads },
+        onUnavailable = { modelOpenFailures.incrementAndGet() },
     )
     private val vocals = VocalTracker(
         modelPath = {
@@ -84,6 +93,7 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
             AutomixModels.path(AutomixModels.VOCALS)
         },
         inferenceThreads = { AppSettings.automixPerformanceMode.value.inferenceThreads },
+        onUnavailable = { modelOpenFailures.incrementAndGet() },
     )
 
     init {
@@ -794,6 +804,7 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
                     // without the beat model is a DSP estimate that must give
                     // way to a model pass on the same bytes once they arrive.
                     val modelsBefore = modelReadiness()
+                    val opensBefore = modelOpenFailures.get()
                     val head = analyzeHead(trackId, analysisUri, durationSeconds, headRendition!!, playingUri = uri)
                     if (head != null) {
                         synchronized(publishing) {
@@ -802,7 +813,7 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
                             measuredCopies[trackId] = headRendition.key
                             // The very object published, so the model-less record's
                             // identity check matches what the cache holds.
-                            val withModels = modelsBefore.ready && confirmedModelReadiness() == modelsBefore
+                            val withModels = withModels(modelsBefore, opensBefore)
                             val published = head.copy(measuredOn = headRendition.key)
                                 .let { if (withModels) it else it.withoutBeatMatch() }
                             // Its claim, so an eviction can hand it back: see [forget].
@@ -1620,6 +1631,7 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
         // Read before and after the windows: models that arrive or go mid-pass
         // leave some windows without them.
         val modelsBefore = modelReadiness()
+        val opensBefore = modelOpenFailures.get()
         val regions = ArrayList<Region>()
         // Latched, like Pass 1's: [stopped] clears again once the player has the
         // codec back, so read afterwards it can say "not stopped" about a window
@@ -1647,7 +1659,7 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
         if (abort.poll()) return interrupted()
         // A delete and a fresh download inside the pass read as ready on both
         // sides; the generation says the windows between ran without them.
-        val withoutModels = !(modelsBefore.ready && confirmedModelReadiness() == modelsBefore)
+        val withoutModels = !withModels(modelsBefore, opensBefore)
 
         val beats = seamBeats(regions)
         val headSide = beatSide(beats, 0.0, headEnd)
@@ -1762,6 +1774,14 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
             incomplete = windowOutOfMemory,
         )
     }
+
+    /**
+     * Whether a pass that read [before] and [opensBefore] when it started ran
+     * with the models throughout: ready at both ends in the same generation,
+     * and no model session failed to open while it ran.
+     */
+    private fun withModels(before: AutomixModels.Readiness, opensBefore: Int): Boolean =
+        passRanWithModels(before, confirmedModelReadiness(), opensBefore, modelOpenFailures.get())
 
     /**
      * The reading a finished pass is classified by: the pair checked on disk
@@ -2564,6 +2584,18 @@ internal class ModellessResults {
         }
     }
 }
+
+/**
+ * Whether a pass ran with the models: ready when it started and still, in the
+ * same generation, and no model session failed to open in between (a model
+ * that went and came back between `path()` and the open).
+ */
+internal fun passRanWithModels(
+    before: AutomixModels.Readiness,
+    after: AutomixModels.Readiness,
+    opensBefore: Int,
+    opensAfter: Int,
+): Boolean = before.ready && after == before && opensAfter == opensBefore
 
 /**
  * [whole] with the opening grid a provisional head left on the same copy, when
