@@ -176,6 +176,12 @@ internal class PlayerArtwork(
     private var decodedCover: DecodedAutoMixCover? = null
     private var decodedDuringMix: Long? = null
 
+    /** The decoded [cover], and the mix it landed during, if one was under way. */
+    internal fun noteDecodedCover(cover: DecodedAutoMixCover?, duringMix: Long?) {
+        decodedCover = cover
+        decodedDuringMix = duringMix
+    }
+
     fun decodedCoverBefore(generation: Long): DecodedAutoMixCover? =
         decodedCover?.takeIf { decodedDuringMix != generation }
 
@@ -266,8 +272,10 @@ internal class PlayerArtwork(
         if (state is AsyncImagePainter.State.Success) {
             failed = false
             noteDecoded(state.result.memoryCacheKey, displayed)
-            decodedCover = state.result.decodedAutoMixCover()
-            decodedDuringMix = PlayerPlatform.host.autoMixVisualState?.value?.takeIf { it.mixActive }?.generation
+            noteDecodedCover(
+                state.result.decodedAutoMixCover(),
+                duringMix = PlayerPlatform.host.autoMixVisualState?.value?.takeIf { it.mixActive }?.generation,
+            )
         }
         if (state is AsyncImagePainter.State.Error) failed = true
     }
