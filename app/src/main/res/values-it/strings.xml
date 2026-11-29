@@ -1604,6 +1604,7 @@
     <string name="automix_model_download">Scarica (%1$d MB)</string>
     <string name="automix_model_ready">Scaricato, occupa %1$d MB su questo dispositivo.</string>
     <string name="automix_models_failed">Impossibile scaricare il modello. Controlla la connessione e riprova.</string>
+    <string name="automix_model_delete_failed">Impossibile eliminare tutto il modello. Una parte occupa ancora spazio; riprova.</string>
     <string name="automix_model_delete_title">Eliminare il modello Automix?</string>
     <string name="automix_model_delete_warning">Libera %1$d MB e disattiva Automix. Riattivando Automix il modello verrà scaricato di nuovo.</string>
     <string name="song_info">Informazioni sul brano</string>

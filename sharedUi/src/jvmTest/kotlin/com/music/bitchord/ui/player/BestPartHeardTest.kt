@@ -1,6 +1,14 @@
 package com.music.bitchord.ui.player
 
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.snapshots.Snapshot
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -49,5 +57,91 @@ class BestPartHeardTest {
         assertFalse(bestPartTappable(interactive = true, locked = true))
         assertTrue(bestPartTappable(interactive = true, locked = false))
         assertFalse(bestPartTappable(interactive = false, locked = false))
+    }
+
+    /**
+     * The crossing is marked from the playhead alone, not by the pill, which
+     * leaves composition under a panel: a natural crossing heard with lyrics
+     * open still puts the pill away.
+     */
+    @Test
+    fun aCrossingMadeWhileThePillIsAwayStillCountsAsHeard() {
+        bestPartTrackChanged("best-p")
+        rememberBestPartTarget("best-p", 60_000L)
+        bestPartPositionAt("best-p", 30_000L)
+        assertFalse(isBestPartHeard("best-p"), "still ahead")
+        bestPartPositionAt("best-p", 61_000L)
+        assertTrue(isBestPartHeard("best-p"), "crossed")
+    }
+
+    @Test
+    fun aSkipPastTheBestPartIsNotAHearing() {
+        bestPartTrackChanged("best-q")
+        rememberBestPartTarget("best-q", 60_000L)
+        bestPartPositionAt("best-q", 200_000L)
+        assertFalse(isBestPartHeard("best-q"))
+    }
+
+    @Test
+    fun repeatOneOffersTheBestPartAgainButASeekBackDoesNot() {
+        bestPartTrackChanged("best-r")
+        markBestPartHeard("best-r")
+        // A seek back is the same play: same track reported, still heard.
+        bestPartTrackChanged("best-r")
+        assertTrue(isBestPartHeard("best-r"))
+        // Repeat One starts a new play of the same track.
+        bestPartPlayedAgain("best-r")
+        assertFalse(isBestPartHeard("best-r"))
+    }
+
+    @Test
+    fun aTapWhileTheTransportIsLockedNeitherSeeksNorHidesThePill() {
+        bestPartTrackChanged("best-s")
+        val seeks = mutableListOf<Long>()
+        assertFalse(bestPartTapped("best-s", 60_000L, locked = true, onSeek = { seeks += it }))
+        assertTrue(seeks.isEmpty())
+        assertFalse(isBestPartHeard("best-s"))
+        assertTrue(bestPartTapped("best-s", 60_000L, locked = false, onSeek = { seeks += it }))
+        assertEquals(listOf(60_000L), seeks)
+        assertTrue(isBestPartHeard("best-s"))
+    }
+
+    /**
+     * The watcher as the screen runs it, across Repeat One with the player left
+     * open: the second play's crossing is marked too, and a seek back after it
+     * does not bring the pill back.
+     */
+    @Test
+    fun theWatcherRearmsForEachRepeatedPlay() = runBlocking {
+        bestPartTrackChanged("best-h")
+        val position = mutableStateOf(0L)
+        fun at(ms: Long) {
+            position.value = ms
+            Snapshot.sendApplyNotifications()
+        }
+        val watcher = launch(Dispatchers.Default) { watchBestPartHeard("best-h", 60_000L) { position.value } }
+        try {
+            at(61_000L)
+            awaitHeard("best-h", true)
+            // Repeat One: the track starts over, a new play of the same item.
+            at(0L)
+            bestPartPlayedAgain("best-h")
+            Snapshot.sendApplyNotifications()
+            at(10_000L)
+            delay(50)
+            assertFalse(isBestPartHeard("best-h"), "offered again on the new play")
+            at(62_000L)
+            awaitHeard("best-h", true)
+            // A seek back within that play keeps it heard.
+            at(5_000L)
+            delay(50)
+            assertTrue(isBestPartHeard("best-h"))
+        } finally {
+            watcher.cancel()
+        }
+    }
+
+    private suspend fun awaitHeard(id: String, heard: Boolean) {
+        withTimeout(2_000) { while (isBestPartHeard(id) != heard) delay(10) }
     }
 }

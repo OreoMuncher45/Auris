@@ -352,7 +352,9 @@ fun rememberMiniAutoMixArtwork(
     AutoMixRevealClockEffect()
 
     return { model, modifier ->
-        AutoMixCover(cover.framesFor(occurrence, gate), modifier, blur = false) { artworkModifier ->
+        // Fit, as the mini player's own cover is drawn: a non-square thumbnail
+        // must not jump to a crop when a mix starts.
+        AutoMixCover(cover.framesFor(occurrence, gate), modifier, blur = false, contentScale = ContentScale.Fit) { artworkModifier ->
             // Scaled as the mini player always has its cover.
             AsyncImage(
                 model = model,
@@ -381,6 +383,7 @@ internal fun AutoMixCover(
     frames: AutoMixCoverFrames?,
     modifier: Modifier,
     blur: Boolean,
+    contentScale: ContentScale = ContentScale.Crop,
     fallback: @Composable (Modifier) -> Unit,
 ) {
     if (frames == null) {
@@ -391,11 +394,11 @@ internal fun AutoMixCover(
     val incoming = frames.incoming
     Box(modifier) {
         if (incoming == null) {
-            DecodedCover(base, Modifier.fillMaxSize())
+            DecodedCover(base, Modifier.fillMaxSize(), contentScale)
         } else {
             val eased = { AutoMixArtworkTuning.revealProgress(frames.progress()) }
-            DecodedCover(base, Modifier.fillMaxSize())
-            AutoMixIncomingStill(incoming, eased, frames.generation, blur = blur)
+            DecodedCover(base, Modifier.fillMaxSize(), contentScale)
+            AutoMixIncomingStill(incoming, eased, frames.generation, blur = blur, contentScale = contentScale)
         }
     }
 }
@@ -407,8 +410,9 @@ internal fun AutoMixIncomingStill(
     eased: () -> Float,
     generation: Long,
     blur: Boolean = true,
+    contentScale: ContentScale = ContentScale.Crop,
 ) {
-    DecodedCover(result, Modifier.fillMaxSize().then(autoMixIncomingMask(eased, generation, blur)))
+    DecodedCover(result, Modifier.fillMaxSize().then(autoMixIncomingMask(eased, generation, blur)), contentScale)
 }
 
 @Composable
@@ -420,8 +424,8 @@ private fun autoMixIncomingMask(eased: () -> Float, generation: Long, blur: Bool
 }
 
 @Composable
-internal fun DecodedCover(result: DecodedAutoMixCover, modifier: Modifier) {
+internal fun DecodedCover(result: DecodedAutoMixCover, modifier: Modifier, contentScale: ContentScale = ContentScale.Crop) {
     val context = LocalPlatformContext.current
     val painter = result.painter ?: remember(result.image, context) { result.image.asPainter(context) }
-    Image(painter, contentDescription = null, modifier = modifier, contentScale = ContentScale.Crop)
+    Image(painter, contentDescription = null, modifier = modifier, contentScale = contentScale)
 }

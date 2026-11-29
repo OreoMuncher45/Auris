@@ -1642,6 +1642,7 @@
     <string name="automix_model_download">Unduh (%1$d MB)</string>
     <string name="automix_model_ready">Sudah diunduh, memakai %1$d MB di perangkat ini.</string>
     <string name="automix_models_failed">Tidak dapat mengunduh model. Periksa koneksi Anda dan coba lagi.</string>
+    <string name="automix_model_delete_failed">Tidak dapat menghapus seluruh model. Sebagian masih memakai ruang; coba lagi.</string>
     <string name="automix_model_delete_title">Hapus model Automix?</string>
     <string name="automix_model_delete_warning">Ini mengosongkan %1$d MB dan menonaktifkan Automix. Mengaktifkan Automix lagi akan mengunduh model kembali.</string>
     <string name="song_info">Info lagu</string>

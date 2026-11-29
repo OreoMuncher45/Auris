@@ -37,4 +37,23 @@ class AutomixModelsHousekeepingTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test
+    fun `an old extractor's staging copies are found for cleanup, never the models themselves`() {
+        val dir = Files.createTempDirectory("automix-models").toFile()
+        try {
+            val beat = AutomixModels.BEAT.fileName
+            val vocals = AutomixModels.VOCALS.fileName
+            File(dir, beat).writeText("model")
+            File(dir, "$vocals.part").writeText("part")
+            val stagedBeat = File(dir, "$beat.unpack-123").apply { writeText("x") }
+            val stagedVocals = File(dir, "$vocals.unpack-456").apply { writeText("x") }
+
+            val found = AutomixModels.stagingLeftovers(dir).toSet()
+
+            assertEquals(setOf(stagedBeat, stagedVocals), found)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }
