@@ -110,7 +110,16 @@ object AutomixModels {
         scope.launch {
             // Off the main thread (install runs from Application.onCreate): the
             // first check of each model hashes it.
-            if (ALL.all(::isPresent)) _state.value = State.Ready
+            if (ALL.all(::isPresent)) {
+                // Published under the lock delete() holds while it removes the
+                // files and sets Missing, after checking again: a delete that
+                // ran during the hash above has emptied the disk, so it is not
+                // overwritten by a stale Ready. The recheck is two stats per
+                // model, since the hashes were just cached.
+                synchronized(lock) {
+                    if (ALL.all(::isPresent)) _state.value = State.Ready
+                }
+            }
             AppSettings.smartFadeEnabled.collect { on ->
                 // Switching Automix on is the user asking for it now, so a
                 // recent failure does not hold this attempt back.
