@@ -420,7 +420,13 @@ object Downloads {
      */
     private val admissions = HashMap<String, Admission>()
 
-    private class Admission(val token: Long) {
+    /**
+     * [rowStamp] is the row stamp ([rowStamps]) this admission published
+     * under: once another ask has published a row for the track (a refusal
+     * after this one's download finished, say), the row is no longer this
+     * admission's to take back.
+     */
+    private class Admission(val token: Long, val rowStamp: Long) {
         var adopted = false
     }
 
@@ -444,8 +450,8 @@ object Downloads {
         val created = StartAttempt(++startGeneration, 1)
         starting[id] = created
         takenWhileStarting.remove(id)
-        admissions[id] = Admission(created.generation)
         stampRow(id)
+        admissions[id] = Admission(created.generation, rowStampCounter)
         return created.generation
     }
 
@@ -880,7 +886,9 @@ object Downloads {
         val jobs = synchronized(lock) {
             val jobs = ours.mapNotNull { id ->
                 val admission = admissions[id]
-                if (admission == null || admission.adopted || admission.token != enqueued.tokens[id]) {
+                if (admission == null || admission.adopted || admission.token != enqueued.tokens[id] ||
+                    rowStamps[id] != admission.rowStamp
+                ) {
                     return@mapNotNull null
                 }
                 gone += id

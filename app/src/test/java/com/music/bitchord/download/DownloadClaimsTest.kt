@@ -214,4 +214,38 @@ class DownloadClaimsTest {
         assertEquals("the newer ask's failure is kept", failed, Downloads.active.value["dc3"])
         assertFalse("the stale run went on to look the track up", looked)
     }
+
+    /**
+     * The pass's download finished, then a listener's ask was refused under
+     * the Wi-Fi rule: the pass's late rollback must leave that refusal's row.
+     */
+    @Test
+    fun `a rollback leaves a newer refusal after the pass's download finished`() {
+        Downloads.preferCachedCopy(listOf("dc1"))
+        val enqueued = Downloads.enqueueBatch(app, listOf(song("dc1")), from = "Liked Music", automatic = true)
+        assertEquals(listOf("dc1"), enqueued.queuedHere)
+        val claim = Downloads.takeNextClaim()!!
+        Downloads.onIdle("dc1", claim.number)
+        Downloads.forgetCachedCopyPreference(listOf("dc1"))
+
+        Downloads.enqueue(app, song("dc1"))
+        val refused = Downloads.active.value["dc1"]
+        assertTrue("the listener's ask was refused: $refused", refused is DownloadState.Failed)
+
+        Downloads.withdraw(enqueued)
+
+        assertEquals("the newer refusal's row is kept", refused, Downloads.active.value["dc1"])
+    }
+
+    /** An untouched queued admission is still taken back. */
+    @Test
+    fun `a rollback still takes back an untouched queued admission`() {
+        Downloads.preferCachedCopy(listOf("dc1"))
+        val enqueued = Downloads.enqueueBatch(app, listOf(song("dc1")), from = "Liked Music", automatic = true)
+
+        Downloads.withdraw(enqueued)
+
+        assertFalse(Downloads.isInFlight("dc1"))
+        assertEquals(null, Downloads.active.value["dc1"])
+    }
 }
