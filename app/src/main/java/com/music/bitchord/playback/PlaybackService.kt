@@ -2408,7 +2408,9 @@ class PlaybackService : MediaLibraryService() {
             } else {
                 emptyList()
             }
-            if (activePlayer.currentMediaItem?.mediaId != currentItem.mediaId || !sameContinuation ||
+            // The same queue row, not the same song: a duplicate of it
+            // elsewhere in the queue has its own entry id.
+            if (activePlayer.currentMediaItem?.queueKey() != currentItem.queueKey() || !sameContinuation ||
                 !queueOnlyGrewByContinuation(originalManualQueue, activeManualQueue, addedSince)
             ) {
                 return@launch
