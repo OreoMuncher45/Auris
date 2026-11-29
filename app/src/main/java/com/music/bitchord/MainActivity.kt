@@ -2641,7 +2641,12 @@ internal fun BitChordApp(
      * otherwise a track queued from an album card reaches the player and the
      * download folder with nothing to file it under.
      */
-    val withBrowseSongs: (BrowseTarget, (List<Song>) -> Unit) -> Unit = { target, action ->
+    /**
+     * [withBrowseSongs], for a caller that may stop wanting the answer while it
+     * is fetched: a failure is shown only while [stillWanted] holds, so a
+     * lookup something else has since replaced fails quietly.
+     */
+    val browseSongs: (BrowseTarget, () -> Boolean, (List<Song>) -> Unit) -> Unit = { target, stillWanted, action ->
         val stamp: (List<Song>) -> Unit = { songs ->
             action(
                 songs.map { song ->
@@ -2666,12 +2671,17 @@ internal fun BitChordApp(
                 result.fold(
                     onSuccess = stamp,
                     onFailure = {
-                        val message = it.message ?: context.getString(R.string.couldnt_load_tracks)
-                        Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                        if (stillWanted()) {
+                            val message = it.message ?: context.getString(R.string.couldnt_load_tracks)
+                            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                        }
                     },
                 )
             }
         }
+    }
+    val withBrowseSongs: (BrowseTarget, (List<Song>) -> Unit) -> Unit = { target, action ->
+        browseSongs(target, { true }, action)
     }
 
     /**
@@ -2679,13 +2689,23 @@ internal fun BitChordApp(
      * rather than opens. The tracks are fetched first, as the card's Play in
      * the playlist menu fetches them.
      */
-    val playMix: (ShelfItem) -> Unit = { item ->
+    val playMix: (ShelfItem) -> Unit = playMix@{ item ->
+        // A party's host has the queue: refused before anything is fetched, so
+        // an unlock during the fetch cannot let the tap through. play() asks
+        // again, for a lock that comes on meanwhile.
+        if (refusedByHost()) return@playMix
         // Anything played while the mix is still being fetched supersedes it:
         // a slow fetch must not replace a song tapped after it.
         // Claimed now, as every other play path does: of two mixes tapped in
         // turn, the later one plays whichever fetch finishes first.
         val asked = ++playRequestGeneration
-        withBrowseSongs(
+        // A mix is the listener's own: one fetched for an account switched
+        // away from is not theirs to play, or to report a failure about.
+        val listener = com.music.bitchord.data.innertube.Innertube.listenerStamp().listener
+        val stillWanted = {
+            mixStillWanted(asked, playRequestGeneration, listener, com.music.bitchord.data.innertube.Innertube.listenerStamp().listener)
+        }
+        browseSongs(
             BrowseTarget(
                 browseId = item.browseId,
                 title = item.title,
@@ -2693,8 +2713,9 @@ internal fun BitChordApp(
                 thumbnailUrl = item.thumbnailUrl,
                 type = BrowseType.PLAYLIST,
             ),
+            stillWanted,
         ) { songs ->
-            if (asked != playRequestGeneration) return@withBrowseSongs
+            if (!stillWanted()) return@browseSongs
             setShuffleForNextQueue(false)
             play(songs, 0)
         }
@@ -9033,3 +9054,12 @@ private suspend fun LazyListState.scrollToTopSmoothly() {
     if (firstVisibleItemIndex > SCROLL_TO_TOP_ANIMATED_ROWS) scrollToItem(SCROLL_TO_TOP_ANIMATED_ROWS)
     animateScrollToItem(0)
 }
+
+/**
+ * Whether a Your Mixes lookup claimed as play request [asked] by [listener]
+ * may still play or report: no newer play request since, and the same
+ * listener signed in. Compared by listener, not session generation: a scope
+ * refresh of the same account is still that account's mix.
+ */
+internal fun mixStillWanted(asked: Int, current: Int, listener: String?, listenerNow: String?): Boolean =
+    asked == current && listener == listenerNow
