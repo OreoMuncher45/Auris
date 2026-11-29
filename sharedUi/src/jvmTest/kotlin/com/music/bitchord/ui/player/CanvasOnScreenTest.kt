@@ -24,6 +24,8 @@ class CanvasOnScreenTest {
         assertTrue(shown())
         // Lyrics or queue open: the banner clip is gone, the still cover may reveal.
         assertFalse(shown(heroClipMounted = false))
+        // Still mounted while the panel opens, but faded out past half: not shown.
+        assertFalse(shown(heroClipMounted = true, collapsePastHalf = true))
     }
 
     @Test
