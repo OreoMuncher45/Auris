@@ -3222,8 +3222,15 @@ fun NowPlayingScreen(
                             lyrics = { lyrics },
                             lyricsUnavailable = { lyricsUnavailable },
                             onSeek = onSeek,
-                            // Faded out with Spotify's controls, it must not take taps.
-                            interactive = { spotifyChromeAlpha > 0f },
+                            // Faded out with Spotify's controls, under a panel, or
+                            // fading with the collapse, it must not take taps.
+                            interactive = {
+                                portraitPillTakesTaps(
+                                    chromeAlpha = spotifyChromeAlpha,
+                                    panelUp = panels.lyricsOpen || panels.queueOpen || panels.queueDragging,
+                                    collapsing = !collapse.atRest,
+                                )
+                            },
                             controlsLocked = { controlsLocked },
                             modifier = pillModifier,
                         )
