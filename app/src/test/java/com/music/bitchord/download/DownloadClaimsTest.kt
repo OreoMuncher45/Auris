@@ -5,7 +5,18 @@ import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.settings.AppSettings
+import android.content.ComponentName
+import android.content.ContextWrapper
+import android.content.Intent
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -47,6 +58,7 @@ class DownloadClaimsTest {
     fun tearDown() {
         AppSettings.wifiOnlyDownloads.value = wifiOnly
         AppSettings.meteredConnection.value = metered
+        Downloads.beforePrepareForTest = null
         Downloads.cancelAll(ids)
         DownloadSession.clear()
     }
@@ -109,12 +121,12 @@ class DownloadClaimsTest {
         assertEquals(DownloadState.Queued, Downloads.active.value["dc3"])
 
         // The withdrawn job's catch, run late.
-        Downloads.clearCancelled("dc3", running!!.number)
+        Downloads.clearCancelled("dc3", running!!.rowStamp)
         assertEquals("the queued ask keeps its row", DownloadState.Queued, Downloads.active.value["dc3"])
 
         val second = Downloads.takeNextClaim()
         assertEquals("dc3", second?.song?.videoId)
-        Downloads.clearCancelled("dc3", running.number)
+        Downloads.clearCancelled("dc3", running.rowStamp)
         assertEquals("the claimed ask keeps its row", DownloadState.Queued, Downloads.active.value["dc3"])
     }
 
@@ -126,8 +138,48 @@ class DownloadClaimsTest {
         val claim = Downloads.takeNextClaim()
         assertEquals("dc3", claim?.song?.videoId)
 
-        Downloads.clearCancelled("dc3", claim!!.number)
+        Downloads.clearCancelled("dc3", claim!!.rowStamp)
 
         assertEquals(null, Downloads.active.value["dc3"])
+    }
+
+    /** A context whose service start is refused, as for an app with no window. */
+    private class StartRefused(base: Context) : ContextWrapper(base) {
+        override fun getApplicationContext(): Context = this
+        override fun startForegroundService(service: Intent?): ComponentName? =
+            throw IllegalStateException("not allowed to start a service")
+    }
+
+    /**
+     * Through [Downloads.run]: a pass's running job is withdrawn, the listener
+     * asks again and that ask's service start fails. The old job then handles
+     * its cancellation, and the newer ask's failure must still show.
+     */
+    @Test
+    fun `a cancelled run leaves the failure of a newer ask`() = runBlocking {
+        Downloads.preferCachedCopy(listOf("dc3"))
+        val enqueued = Downloads.enqueueBatch(app, listOf(song("dc3")), from = "Liked Music", automatic = true)
+        val claim = Downloads.takeNextClaim()!!
+        assertEquals("dc3", claim.song.videoId)
+
+        val atLookup = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        // Held until released whatever the cancel does, so the job reaches its
+        // cleanup only after the newer ask has failed.
+        Downloads.beforePrepareForTest = { withContext(NonCancellable) { atLookup.complete(Unit); release.await() } }
+        val job = launch(Dispatchers.IO) { Downloads.run(app, claim.song, claim) }
+        Downloads.onRunning("dc3", job, claim.number)
+        withTimeout(5_000) { atLookup.await() }
+
+        Downloads.withdraw(enqueued)
+        Downloads.preferCachedCopy(listOf("dc3"))
+        Downloads.enqueue(StartRefused(app), song("dc3"))
+        val failed = Downloads.active.value["dc3"]
+        assertTrue("the newer ask failed to start: $failed", failed is DownloadState.Failed)
+
+        release.complete(Unit)
+        withTimeout(5_000) { job.cancelAndJoin() }
+
+        assertEquals("the newer ask's failure is kept", failed, Downloads.active.value["dc3"])
     }
 }

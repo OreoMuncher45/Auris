@@ -352,8 +352,29 @@ object Downloads {
     private val claims = HashMap<String, Long>()
     private var claimCounter = 0L
 
-    /** A track a worker took off the queue, and which claim on it is the worker's. */
-    internal class Claim(val song: Song, val number: Long)
+    /**
+     * Which ask each track's progress row belongs to: stamped, under [lock],
+     * by every ask that publishes one (a fresh admission, or a refusal), and
+     * read by a worker when it claims the track. A cancelled job clears the
+     * row only while the stamp is still the one it claimed under, so a newer
+     * ask's row (queued, running or failed) is never erased by an older job's
+     * late cleanup; see [clearCancelled]. Dropped with the track's other
+     * books in [dropUnderLock] and by a worker that finished its own claim.
+     * Under [lock].
+     */
+    private val rowStamps = HashMap<String, Long>()
+    private var rowStampCounter = 0L
+
+    /** A new ask is about to publish [id]'s row. Under [lock]. */
+    private fun stampRow(id: String) {
+        rowStamps[id] = ++rowStampCounter
+    }
+
+    /**
+     * A track a worker took off the queue: which claim on it is the worker's,
+     * and the row stamp it was claimed under.
+     */
+    internal class Claim(val song: Song, val number: Long, val rowStamp: Long?)
 
     /**
      * Queued tracks whose service start is still unanswered, to how many
@@ -424,6 +445,7 @@ object Downloads {
         starting[id] = created
         takenWhileStarting.remove(id)
         admissions[id] = Admission(created.generation)
+        stampRow(id)
         return created.generation
     }
 
@@ -627,7 +649,7 @@ object Downloads {
             // check's business, but this ask still joins it, as [enqueueBatch]
             // has it, so a sync pass's rollback can't take it back.
             val inFlight = synchronized(lock) {
-                (id in pending || id in running || id in starting).also { if (it) adopt(id) }
+                (id in pending || id in running || id in starting).also { if (it) adopt(id) else stampRow(id) }
             }
             if (!inFlight) {
                 DownloadSession.queued(song, from)
@@ -744,6 +766,7 @@ object Downloads {
                 // while a sync pass was browsing must not come back.
                 if (automatic && id in _deletedByHand.value) continue
                 if (!AppSettings.downloadsAllowedNow && id !in fromCache) {
+                    stampRow(id)
                     refused += song
                     continue
                 }
@@ -894,6 +917,7 @@ object Downloads {
         takenWhileStarting.remove(id)
         admissions.remove(id)
         claims.remove(id)
+        rowStamps.remove(id)
         return if (id in running) running.remove(id) else null
     }
 
@@ -1899,7 +1923,7 @@ object Downloads {
         val number = ++claimCounter
         claims[entry.key] = number
         starting[entry.key]?.let { takenWhileStarting[entry.key] = it.generation }
-        Claim(entry.value, number)
+        Claim(entry.value, number, rowStamps[entry.key])
     }
 
     /** Whether [claim] is [videoId]'s current claim; null matches any. Under [lock]. */
@@ -1931,6 +1955,7 @@ object Downloads {
             if (holds(videoId, claim)) {
                 running.remove(videoId)
                 claims.remove(videoId)
+                rowStamps.remove(videoId)
             }
         }
     }
@@ -2004,7 +2029,7 @@ object Downloads {
     /** How often a download's progress reaches the screen. */
     private const val PROGRESS_INTERVAL_MS = 250L
 
-    internal suspend fun run(context: Context, song: Song, claim: Long? = null) = withContext(Dispatchers.IO) {
+    internal suspend fun run(context: Context, song: Song, claim: Claim? = null) = withContext(Dispatchers.IO) {
         val id = song.videoId
         // Set before the lookup, not after it. Resolving where a lossless track
         // comes from is the long part of a download, and leaving the row on
@@ -2014,6 +2039,7 @@ object Downloads {
         DownloadSession.running(id, 0f)
 
         try {
+            beforePrepareForTest?.invoke(id)
             val plan = prepare(context, song)
             // The manager is showing the row that was tapped, which for a music
             // video is the wrong title and the wrong cover for the file actually
@@ -2022,7 +2048,7 @@ object Downloads {
             DownloadSession.retitle(id, plan.track)
             transfer(context, song, plan)
         } catch (e: CancellationException) {
-            clearCancelled(id, claim)
+            clearCancelled(id, claim?.rowStamp)
             throw e
         } catch (e: Exception) {
             Log.w(TAG, "download failed for $id: ${e.message}", e)
@@ -2559,24 +2585,27 @@ object Downloads {
     }
 
     /**
-     * A cancelled [run]'s cleanup: its row goes, unless someone has asked for
-     * the track again since. A [withdraw] or [cancel] releases the lock before
-     * the job sees its cancellation, and a fresh ask in between admits the
-     * track and publishes its own Queued row; this job's late clear would
-     * erase that. Checked and cleared under [lock], where every admission
-     * happens, so an ask either lands first and is seen, or lands after and
-     * publishes after.
+     * A cancelled [run]'s cleanup: its row goes, unless a newer ask has
+     * published one since. A [withdraw] or [cancel] releases the lock before
+     * the job sees its cancellation, and an ask in between publishes its own
+     * row (queued, or failed when its start or the Wi-Fi rule refuses it);
+     * this job's late clear would erase that. The ask stamps the row under
+     * [lock] before publishing ([rowStamps]), and this checks the stamp the
+     * job claimed under ([rowStamp]) and clears under the same lock, so a
+     * newer ask either is seen here or publishes after the clear.
      *
-     * [claim] is the worker's claim on the track: still the current one (the
-     * whole drain going away, say) means the row is this job's to clear.
+     * With no stamp to compare (a run nobody claimed) the row is cleared.
      */
-    internal fun clearCancelled(videoId: String, claim: Long?) {
+    internal fun clearCancelled(videoId: String, rowStamp: Long?) {
         synchronized(lock) {
-            val askedAgain = videoId in pending || videoId in starting ||
-                (videoId in running && (claim == null || claims[videoId] != claim))
-            if (!askedAgain) _active.update { it - videoId }
+            if (rowStamp == null || rowStamps[videoId] == rowStamp) _active.update { it - videoId }
         }
     }
+
+    /** A pause between a run's start and its lookup, for tests that cancel a run mid-flight. */
+    @androidx.annotation.VisibleForTesting
+    @Volatile
+    internal var beforePrepareForTest: (suspend (String) -> Unit)? = null
 
     private fun fail(videoId: String, reason: String) {
         _active.update { it + (videoId to DownloadState.Failed(reason)) }
