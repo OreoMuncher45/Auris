@@ -1,5 +1,7 @@
 package com.music.bitchord.ui.replay.year
 
+import com.music.bitchord.data.model.Song
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -49,5 +51,26 @@ class BestPartsSettleTest {
         assertTrue(BestParts.fits(kept, durationMs = 130_000))
         assertTrue(BestParts.fits(kept, durationMs = 200_000))
         assertFalse(BestParts.fits(kept, durationMs = 120_000))
+    }
+
+    /**
+     * With no length from the caller, the song's own "2:00" still holds a
+     * kept 100 s start out of the last half minute.
+     */
+    @Test
+    fun `the song's own length checks a kept start when the caller has none`() {
+        val song = Song(videoId = "abcdefghijk", title = "t", artist = "a", thumbnailUrl = null, durationText = "2:00")
+        assertEquals(120_000L, BestParts.knownLength(song, durationMs = 0))
+        assertEquals(200_000L, BestParts.knownLength(song, durationMs = 200_000))
+        assertEquals(0L, BestParts.knownLength(song.copy(durationText = null), durationMs = 0))
+        assertFalse(BestParts.fits(BestPartStart(100_000, BestPartStart.Source.HEATMAP), BestParts.knownLength(song, 0)))
+    }
+
+    /** A fresh pick for a track under a minute is the zero fallback, so a kept start is too. */
+    @Test
+    fun `a kept start is not reused for a track too short to have a best part`() {
+        val kept = BestPartStart(9_750, BestPartStart.Source.LYRICS)
+        assertFalse(BestParts.fits(kept, durationMs = 50_000))
+        assertTrue(BestParts.fits(kept, durationMs = BestPart.MIN_SONG_MS))
     }
 }
