@@ -191,6 +191,24 @@ class ReplayBestPartTest {
      * but its head and tail occurrences don't count: once where a clip may
      * start is fewer than the chorus's twice.
      */
+    /**
+     * Two Hindi lines that differ only in their vowel signs, which are
+     * combining marks: dropped, they read as one repeated line and outranked
+     * the real chorus.
+     */
+    @Test
+    fun `lines differing only in vowel signs are different lines`() {
+        val song = listOf(
+            LyricLine(10_000, "तेरा नाम"),
+            LyricLine(20_000, "तेरे नाम"),
+            LyricLine(30_000, "Walking down the empty street"),
+            LyricLine(40_000, "Come back to me"),
+            LyricLine(70_000, "Lights are fading out of view"),
+            LyricLine(90_000, "Come back to me"),
+        )
+        assertEquals(40_000L, BestPart.chorusMs(song, durationMs = 180_000))
+    }
+
     @Test
     fun `a line's head and tail occurrences do not count towards it`() {
         val song = listOf(

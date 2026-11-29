@@ -278,7 +278,18 @@ object BestPart {
         return BestPartStart(fallbackMs(durationMs), BestPartStart.Source.FALLBACK)
     }
 
-    private fun normalize(text: String) = text.lowercase().filter { it.isLetterOrDigit() }
+    /**
+     * A lyric line as a key: lower case, with punctuation and spaces gone.
+     * Combining marks stay, since they are part of the word: the vowel signs
+     * of Hindi or Telugu script are marks, and without them "तेरा" and "तेरे"
+     * would be one line.
+     */
+    private fun normalize(text: String) = text.lowercase().filter { it.isLetterOrDigit() || it.isMark() }
+
+    private fun Char.isMark(): Boolean = when (Character.getType(this).toByte()) {
+        Character.NON_SPACING_MARK, Character.COMBINING_SPACING_MARK, Character.ENCLOSING_MARK -> true
+        else -> false
+    }
 
     // ── JSON ────────────────────────────────────────────────────────────────
 
