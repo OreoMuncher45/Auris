@@ -79,4 +79,19 @@ class QueueScreenEditsTest {
         player.restoreQueueRows(removal)
         assertEquals(listOf("now", "aud", "c1"), liveIds())
     }
+
+    @Test
+    fun aRowTheQueueHandsBackKeepsItsEntryAndTierThroughTheSession() {
+        // A move into Next in queue, sent through the session: the item keeps
+        // the queue's entry id and its new tier on the way back in.
+        val moved = song("a", tier = QueueTier.USER_QUEUE).toMediaItem()
+        assertEquals(true, isHandedBackQueueRow(moved.queueEntryId, moved.requestMetadata.searchQuery))
+        val back = moved.toSong().toMediaItem()
+        assertEquals("q-a", back.queueEntryId)
+        assertEquals(QueueTier.USER_QUEUE, back.queueTier)
+        // A plain track id or a search, as Android Auto adds them, still resolves.
+        val bare = Song(videoId = "b", title = "b", artist = "", thumbnailUrl = null).toMediaItem()
+        assertFalse(isHandedBackQueueRow(bare.queueEntryId, bare.requestMetadata.searchQuery))
+        assertFalse(isHandedBackQueueRow("q-c", "some search"))
+    }
 }
