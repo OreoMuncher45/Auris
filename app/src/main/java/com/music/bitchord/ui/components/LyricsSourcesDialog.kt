@@ -166,33 +166,38 @@ fun LyricsSourcesDialog(
             },
         )
 
-        AlertRule()
-        PaxSenixApiKeyRow(
-            configured = paxSenixApiKey.isNotBlank(),
-            onClick = { showPaxSenixKeyDialog = true },
-        )
-        if (lyricsExtension != null) {
-            // The door to the one field that makes this source answer.
-            // Said plainly, because the failure it prevents is invisible:
-            // a package waiting for a token misses every song, and a miss
-            // says nothing about why.
+        // The rows between the list and the buttons scroll on their own when
+        // even they do not fit (a short landscape window, an extension's
+        // row): Reset and Done keep their room, measured first.
+        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
             AlertRule()
-            AlertAction(
-                label = buildString {
-                    append(lyricsExtension.manifest.displayName)
-                    append(" · ")
-                    append(stringResource(R.string.settings))
-                    needsSetup?.let { append(" — ").append(it.settingLabel) }
-                },
-                emphasised = needsSetup != null,
-                onClick = { onOpenExtensionSettings(lyricsExtension.id) },
+            PaxSenixApiKeyRow(
+                configured = paxSenixApiKey.isNotBlank(),
+                onClick = { showPaxSenixKeyDialog = true },
+            )
+            if (lyricsExtension != null) {
+                // The door to the one field that makes this source answer.
+                // Said plainly, because the failure it prevents is invisible:
+                // a package waiting for a token misses every song, and a miss
+                // says nothing about why.
+                AlertRule()
+                AlertAction(
+                    label = buildString {
+                        append(lyricsExtension.manifest.displayName)
+                        append(" · ")
+                        append(stringResource(R.string.settings))
+                        needsSetup?.let { append(" — ").append(it.settingLabel) }
+                    },
+                    emphasised = needsSetup != null,
+                    onClick = { onOpenExtensionSettings(lyricsExtension.id) },
+                )
+            }
+            AlertRule()
+            SyllableSyncToggle(
+                checked = prioritizeSyllableSync,
+                onToggle = { AppSettings.setPrioritizeSyllableSync(!prioritizeSyllableSync) },
             )
         }
-        AlertRule()
-        SyllableSyncToggle(
-            checked = prioritizeSyllableSync,
-            onToggle = { AppSettings.setPrioritizeSyllableSync(!prioritizeSyllableSync) },
-        )
 
         AlertRule()
         AlertAction(
