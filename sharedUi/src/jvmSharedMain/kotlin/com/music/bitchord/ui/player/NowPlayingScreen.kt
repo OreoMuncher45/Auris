@@ -1412,6 +1412,9 @@ fun NowPlayingScreen(
     val haptics = rememberHaptics()
     // The Best Part pill leaves composition under panels; this screen stays for every track.
     LaunchedEffect(song.videoId) { bestPartTrackChanged(song.videoId) }
+    // Heard detection lives here rather than in the pill, which leaves
+    // composition whenever a panel covers the artwork.
+    BestPartHeardWatcher(song.videoId, position)
 
     // The size of the copy of the cover this player draws: the width of the
     // window it is drawn in, capped at the largest rung on the ladder — see
@@ -2538,6 +2541,7 @@ fun NowPlayingScreen(
                         lyrics = { lyrics },
                         lyricsUnavailable = { lyricsUnavailable },
                         onSeek = onSeek,
+                        controlsLocked = { controlsLocked },
                         modifier = pillModifier,
                     )
                 },
@@ -3235,6 +3239,7 @@ fun NowPlayingScreen(
                             onSeek = onSeek,
                             // Faded out with Spotify's controls, it must not take taps.
                             interactive = { spotifyChromeAlpha > 0f },
+                            controlsLocked = { controlsLocked },
                             modifier = pillModifier,
                         )
                     },

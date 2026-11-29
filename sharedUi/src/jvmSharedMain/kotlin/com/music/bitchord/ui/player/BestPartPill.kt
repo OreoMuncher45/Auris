@@ -84,6 +84,8 @@ internal fun BestPartPill(
     onSeek: (Long) -> Unit,
     /** Whether the pill may take a tap; false while it sits under faded-out chrome. */
     interactive: () -> Boolean = { true },
+    /** The party has locked the transport: a seek would be ignored, so a tap does nothing. */
+    controlsLocked: () -> Boolean = { false },
     modifier: Modifier = Modifier,
 ) {
     val enabled by PlayerSettings.showBestPart.collectAsStateWithLifecycle()
@@ -127,13 +129,10 @@ internal fun BestPartPill(
     val ahead by remember(at, position) {
         derivedStateOf { at != null && position.positionMs < at - AHEAD_SLACK_MS }
     }
-    val reaching by remember(at, position) {
-        // Only a playhead inside the best part counts as hearing it. Further on
-        // is a reading left over from the last track, or a skip past it, and
-        // the pill should come back for a seek to before it.
-        derivedStateOf { at != null && position.positionMs in (at - AHEAD_SLACK_MS)..(at + HEARD_WINDOW_MS) }
-    }
-    LaunchedEffect(reaching) { if (reaching) markBestPartHeard(song.videoId) }
+    // Handed to [BestPartHeardWatcher], which marks the crossing from the
+    // now-playing screen: this pill leaves composition under a panel, and a
+    // crossing made while it is away must still count.
+    LaunchedEffect(at) { at?.let { rememberBestPartTarget(song.videoId, it) } }
 
     // Not while Automix is mixing into the next track: what is ahead then is
     // the next song, not this one's best part.
@@ -157,9 +156,9 @@ internal fun BestPartPill(
                 .border(1.dp, PILL_RIM, CircleShape)
                 .clickable(enabled = tappable, role = Role.Button) {
                     val target = at ?: return@clickable
-                    haptics.play(Haptic.Tap)
-                    markBestPartHeard(song.videoId)
-                    onSeek(target)
+                    if (bestPartTapped(song.videoId, target, locked = controlsLocked(), onSeek = onSeek)) {
+                        haptics.play(Haptic.Tap)
+                    }
                 }
                 .semantics { contentDescription = description }
                 .padding(start = 12.dp, end = 15.dp, top = 7.dp, bottom = 7.dp),
@@ -193,6 +192,66 @@ private var heardBestPartOf by mutableStateOf<String?>(null)
 /** The track the player was last on, as [bestPartTrackChanged] saw it. */
 private var bestPartTrack: String? = null
 
+/** The best part found for a track, kept apart from the pill, which may not be composed; see [BestPartHeardWatcher]. */
+private var bestPartTarget by mutableStateOf<Pair<String, Long>?>(null)
+
+internal fun rememberBestPartTarget(videoId: String, atMs: Long) {
+    bestPartTarget = videoId to atMs
+}
+
+internal fun bestPartTargetFor(videoId: String): Long? = bestPartTarget?.takeIf { it.first == videoId }?.second
+
+/**
+ * Only a playhead inside the best part counts as hearing it. Further on is a
+ * reading left over from the last track, or a skip past it, and the pill should
+ * come back for a seek to before it.
+ */
+internal fun inBestPartWindow(positionMs: Long, targetMs: Long): Boolean =
+    positionMs in (targetMs - AHEAD_SLACK_MS)..(targetMs + HEARD_WINDOW_MS)
+
+/** The playhead of [videoId] is at [positionMs]: a natural crossing of its known best part marks it heard. */
+internal fun bestPartPositionAt(videoId: String, positionMs: Long) {
+    val target = bestPartTargetFor(videoId) ?: return
+    if (inBestPartWindow(positionMs, target)) markBestPartHeard(videoId)
+}
+
+/**
+ * A tap on the pill. While the party has locked the transport the seek would
+ * be ignored, so nothing happens: the track is not marked heard and the pill
+ * stays on offer. Returns whether the tap took effect.
+ */
+internal fun bestPartTapped(videoId: String, targetMs: Long, locked: Boolean, onSeek: (Long) -> Unit): Boolean {
+    if (locked) return false
+    markBestPartHeard(videoId)
+    onSeek(targetMs)
+    return true
+}
+
+/**
+ * Marks the best part heard as the playhead crosses it, from the now-playing
+ * screen, which stays composed while panels cover the artwork and the pill
+ * leaves composition. Recomposes only when the known target changes; the
+ * playhead is read in a flow.
+ */
+@Composable
+internal fun BestPartHeardWatcher(videoId: String, position: PlaybackPosition) {
+    val target = bestPartTargetFor(videoId) ?: return
+    LaunchedEffect(videoId, target, position) {
+        watchBestPartHeard(videoId, target) { position.positionMs }
+    }
+}
+
+/**
+ * Marks [videoId]'s best part heard every time the playhead is inside it while
+ * it is not already heard, for as long as it runs. Not once: Repeat One clears
+ * the mark ([bestPartPlayedAgain]) without changing anything this is keyed on,
+ * and the next play's crossing must count too.
+ */
+internal suspend fun watchBestPartHeard(videoId: String, targetMs: Long, positionMs: () -> Long) {
+    snapshotFlow { inBestPartWindow(positionMs(), targetMs) && !isBestPartHeard(videoId) }
+        .collect { crossing -> if (crossing) markBestPartHeard(videoId) }
+}
+
 internal fun isBestPartHeard(videoId: String): Boolean = heardBestPartOf == videoId
 
 internal fun markBestPartHeard(videoId: String) {
@@ -208,6 +267,14 @@ fun bestPartTrackChanged(videoId: String) {
     if (videoId == bestPartTrack) return
     bestPartTrack = videoId
     if (heardBestPartOf != videoId) heardBestPartOf = null
+}
+
+/**
+ * The same track started over as a new play (Repeat One): its best part is on
+ * offer again. Not called for a seek back, which is the same play.
+ */
+fun bestPartPlayedAgain(videoId: String) {
+    if (heardBestPartOf == videoId) heardBestPartOf = null
 }
 
 /** Just short of the best part already counts as there, so the pill doesn't flash back on a late reading. */

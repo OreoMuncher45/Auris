@@ -234,6 +234,17 @@ object BestPart {
         return (targetMs - 1_000).coerceAtLeast(0)
     }
 
+    /**
+     * [targetMs] snapped to a natural start ([snap]), then kept out of the
+     * last [SKIP_TAIL_MS]: a snap can move it up to 1.5 s later, onto a lyric
+     * line inside the reserved tail. Starts outside the tail are unchanged,
+     * as is everything when the length is unknown or shorter than the tail.
+     */
+    fun place(targetMs: Long, lineStarts: List<Long>, durationMs: Long): Long {
+        val snapped = snap(targetMs, lineStarts)
+        return if (durationMs > SKIP_TAIL_MS) snapped.coerceAtMost(durationMs - SKIP_TAIL_MS) else snapped
+    }
+
     /** Somewhere past the intro for a song nothing else could place. */
     fun fallbackMs(durationMs: Long): Long = when {
         durationMs <= 0 -> FALLBACK_UNKNOWN_MS
@@ -249,10 +260,10 @@ object BestPart {
     fun pick(heat: Heatmap?, lines: List<LyricLine>, durationMs: Long): BestPartStart {
         val lineStarts = lines.filter { it.timeMs >= 0 && !it.isGap }.map { it.timeMs }
         heat?.let { peakMs(it, durationMs) }?.let {
-            return BestPartStart(snap(it, lineStarts), BestPartStart.Source.HEATMAP)
+            return BestPartStart(place(it, lineStarts, durationMs), BestPartStart.Source.HEATMAP)
         }
         chorusMs(lines, durationMs)?.let {
-            return BestPartStart(snap(it, lineStarts), BestPartStart.Source.LYRICS)
+            return BestPartStart(place(it, lineStarts, durationMs), BestPartStart.Source.LYRICS)
         }
         return BestPartStart(fallbackMs(durationMs), BestPartStart.Source.FALLBACK)
     }
