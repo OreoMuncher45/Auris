@@ -31,8 +31,9 @@ internal data class SearchTicket(
  * with B's request in between.
  */
 internal class SearchOwnership(
-    private val listenerGeneration: () -> Long = { Innertube.listenerGeneration },
     private val listenerStamp: () -> Innertube.ListenerStamp = { Innertube.listenerStamp() },
+    // Last, so a trailing lambda still names the generation, as callers wrote it.
+    private val listenerGeneration: () -> Long = { Innertube.listenerGeneration },
 ) {
     private val newest = AtomicLong(0L)
 
