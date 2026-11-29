@@ -91,4 +91,16 @@ class CastSleepRulesTest {
         assertEquals(0.8, restore.dueFor(a)!!.second, 0.0)
         assertNull("nothing pending for another session", restore.originalFor(Client()))
     }
+
+    @Test
+    fun `an accepted restore settles the record waiting for it`() {
+        val a = Client()
+        val restore = DeferredVolumeRestore<Client>()
+        restore.keep(a, 0.8)
+        restore.acceptedFor(Client())
+        assertTrue("another session's restore settles nothing here", restore.isPending)
+        restore.acceptedFor(a)
+        assertFalse(restore.isPending)
+        assertNull("not reapplied on the next play", restore.dueFor(a))
+    }
 }

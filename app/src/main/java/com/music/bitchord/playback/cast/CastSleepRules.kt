@@ -38,6 +38,14 @@ internal class DeferredVolumeRestore<C : Any> {
         if (accepted && pending === record) pending = null
     }
 
+    /**
+     * [current] accepted a restore to the original level: the record waiting
+     * for it is settled. Only a restore, never a fade step, settles it.
+     */
+    fun acceptedFor(current: C?) {
+        if (pending?.first === current) pending = null
+    }
+
     fun clear() {
         pending = null
     }

@@ -379,6 +379,11 @@ class SleepTimerFadeTest {
         override fun restoreLater(level: Double) {
             restoredLater += level
         }
+
+        var accepted = 0
+        override fun restoreAccepted() {
+            accepted++
+        }
     }
 
     @Test
@@ -435,5 +440,21 @@ class SleepTimerFadeTest {
             job.cancel()
             SleepTimer.deadline.value = null
         }
+    }
+
+    @Test
+    fun anAcceptedRestoreSettlesWhatWasWaitingAndARefusedOneDoesNot() = runTest {
+        // Fade steps succeed at lower levels, then the restore is accepted.
+        val ok = LateReceiver(level = 0.6, answers = mutableListOf())
+        SleepTimer.fadeOutCast(ok, 2_000L, 500L, { testScheduler.currentTime }, { true }, { true }, { true })
+        assertEquals("settled once, by the restore only", 1, ok.accepted)
+        assertTrue(ok.restoredLater.isEmpty())
+
+        // Every restore refused: kept for later, nothing settled.
+        val answers = MutableList(5) { true }.apply { addAll(List(SleepTimer.CAST_RESTORE_ATTEMPTS) { false }) }
+        val refused = LateReceiver(level = 0.6, answers = answers)
+        SleepTimer.fadeOutCast(refused, 2_000L, 500L, { testScheduler.currentTime }, { true }, { true }, { true })
+        assertEquals(0, refused.accepted)
+        assertEquals(listOf(0.6), refused.restoredLater)
     }
 }

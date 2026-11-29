@@ -283,6 +283,10 @@ class CastPlayback(
             override fun restoreLater(level: Double) {
                 if (this@CastPlayback.client === client) pendingRestore.keep(client, level)
             }
+
+            override fun restoreAccepted() {
+                if (this@CastPlayback.client === client) pendingRestore.acceptedFor(client)
+            }
         }
     }
 

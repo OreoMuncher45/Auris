@@ -25,6 +25,12 @@ interface StreamVolume {
      * listener plays on this same Cast session, so that play is not silent.
      */
     fun restoreLater(level: Double) {}
+
+    /**
+     * A restore to the original level was accepted: whatever an earlier
+     * refused restore left waiting is settled, and must not be applied again.
+     */
+    fun restoreAccepted() {}
 }
 
 /**
@@ -285,7 +291,7 @@ object SleepTimer {
                 withContext(NonCancellable) {
                     // The pause stands either way; a refused restore is kept
                     // for the next play on this session rather than dropped.
-                    if (!restoreVolume(volume, original)) volume.restoreLater(original)
+                    if (restoreVolume(volume, original)) volume.restoreAccepted() else volume.restoreLater(original)
                 }
             }
         }
