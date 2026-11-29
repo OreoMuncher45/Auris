@@ -4,9 +4,11 @@ import com.music.bitchord.playback.smart.ModelsMachine.Effect
 import com.music.bitchord.playback.smart.ModelsMachine.Env
 import com.music.bitchord.playback.smart.ModelsMachine.Event
 import com.music.bitchord.playback.smart.ModelsMachine.Outcome
+import com.music.bitchord.playback.smart.ModelsMachine.Pending
 import com.music.bitchord.playback.smart.ModelsMachine.Phase
 import com.music.bitchord.playback.smart.ModelsMachine.State
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Test
 
 /**
@@ -29,7 +31,7 @@ class ModelsMachineTest {
         val generation: Int,
         val effects: List<Effect>,
         val transfer: Boolean = false,
-        val resumeExplicit: Boolean = false,
+        val resumeOwed: Boolean = false,
     )
 
     // The world. "allows" is the Wi-Fi-only setting's verdict for this connection.
@@ -37,68 +39,83 @@ class ModelsMachineTest {
         Env(automixOn = on, offline = offline, connectionAllows = allows, verified = verified, now = now)
 
     private val missing = State()
-    private val ready = State(phase = Phase.READY)
-    private val running = State(phase = Phase.DOWNLOADING, transfer = true)
+    private val ready = State(ready = true)
+    private val running = State(transfer = true, transferToken = 1, lastToken = 1, downloading = true)
     private val runningTap = running.copy(transferExplicit = true)
-    private val failedRecently = State(phase = Phase.FAILED, failedAt = 1_000_000L - 10_000L)
-    private val survivors = State(phase = Phase.DELETE_FAILED, survivorsUsable = true, generation = 3)
-    private val brokenSurvivors = State(phase = Phase.DELETE_FAILED, survivorsUsable = false, generation = 3)
-    private val owedResume = State(resumeExplicit = true)
+    private val failedRecently = State(failed = true, failedAt = 1_000_000L - 10_000L)
+    private val survivors = State(ready = true, deleteFailed = true, generation = 3)
+    private val owed = State(resumeExplicit = true)
 
-    private val start = Effect.StartTransfer(explicit = false)
-    private val startTap = Effect.StartTransfer(explicit = true)
+    private fun start(token: Int = 1) = Effect.StartTransfer(explicit = false, token = token)
+    private fun startTap(token: Int = 1) = Effect.StartTransfer(explicit = true, token = token)
 
     private val table = listOf(
         // ── Launch ──────────────────────────────────────────────────────────
-        Row("launch with the pair verified is ready", missing, env(), Event.Launched(true), Phase.READY, true, 0, emptyList()),
-        Row("launch without it stays missing", missing, env(), Event.Launched(false), Phase.MISSING, false, 0, emptyList()),
+        Row("launch with the pair verified: ready", missing, env(verified = true), Event.Launched, Phase.READY, true, 0, emptyList()),
+        Row("launch without it: missing", missing, env(), Event.Launched, Phase.MISSING, false, 0, emptyList()),
 
         // ── A tap on Download / Retry ───────────────────────────────────────
-        Row("tap online, AutoMix off: fetches", missing, env(on = false), Event.Ask(true, true), Phase.MISSING, false, 0, listOf(startTap), transfer = true),
-        Row("tap on a metered connection with Wi-Fi only: fetches anyway", missing, env(allows = false), Event.Ask(true, true), Phase.MISSING, false, 0, listOf(startTap), transfer = true),
-        Row("tap offline: fails and says so", missing, env(offline = true), Event.Ask(true, true), Phase.FAILED, false, 0, emptyList()),
-        Row("tap with the pair already verified: ready, nothing fetched", missing, env(verified = true), Event.Ask(true, true), Phase.READY, true, 0, emptyList()),
+        Row("tap online, AutoMix off: fetches", missing, env(on = false), Event.Ask(true, true), Phase.MISSING, false, 0, listOf(startTap()), transfer = true),
+        Row("tap with Wi-Fi only on a metered connection: fetches anyway", missing, env(allows = false), Event.Ask(true, true), Phase.MISSING, false, 0, listOf(startTap()), transfer = true),
+        Row("tap offline, pair missing: fails and says so", missing, env(offline = true), Event.Ask(true, true), Phase.FAILED, false, 0, emptyList()),
+        Row("tap offline, pair verified: ready, no failure", missing, env(offline = true, verified = true), Event.Ask(true, true), Phase.READY, true, 0, emptyList()),
+        Row("tap offline after the ready pair went: failed, in a new generation", ready, env(offline = true), Event.Ask(true, true), Phase.FAILED, false, 1, emptyList()),
         Row("tap while a transfer runs: kept for its end", running, env(), Event.Ask(true, true), Phase.DOWNLOADING, false, 0, emptyList(), transfer = true),
-        Row("tap within a failure's cooldown: not held back", failedRecently, env(), Event.Ask(true, true), Phase.FAILED, false, 0, listOf(startTap), transfer = true),
+        Row("tap while a transfer runs, offline: kept all the same", running, env(offline = true), Event.Ask(true, true), Phase.DOWNLOADING, false, 0, emptyList(), transfer = true),
+        Row("tap within a failure's cooldown: not held back", failedRecently, env(), Event.Ask(true, true), Phase.FAILED, false, 0, listOf(startTap()), transfer = true),
+        Row("tap after a failed Delete left the whole pair: still reports the Delete", survivors, env(verified = true), Event.Ask(true, true), Phase.DELETE_FAILED, true, 3, emptyList()),
 
         // ── AutoMix and the connection ──────────────────────────────────────
-        Row("AutoMix switched on, connection allows: fetches", missing, env(), Event.SettingsChanged(wasOn = false), Phase.MISSING, false, 0, listOf(start), transfer = true),
-        Row("AutoMix switched on past a recent failure: fetches", failedRecently, env(), Event.SettingsChanged(wasOn = false), Phase.FAILED, false, 0, listOf(start), transfer = true),
-        Row("connection change within a failure's cooldown: one retry armed", failedRecently, env(), Event.SettingsChanged(wasOn = true), Phase.FAILED, false, 0, listOf(Effect.ArmRetry(110_000L, 0))),
+        Row("AutoMix switched on, connection allows: fetches", missing, env(), Event.SettingsChanged(wasOn = false), Phase.MISSING, false, 0, listOf(start()), transfer = true),
+        Row("AutoMix switched on past a recent failure: fetches", failedRecently, env(), Event.SettingsChanged(wasOn = false), Phase.FAILED, false, 0, listOf(start()), transfer = true),
+        Row("connection change within a failure's cooldown: one retry armed", failedRecently, env(), Event.SettingsChanged(wasOn = true), Phase.FAILED, false, 0, listOf(Effect.ArmRetry(110_000L, 1))),
         Row("AutoMix on, Wi-Fi only on a metered connection: holds", missing, env(allows = false), Event.SettingsChanged(wasOn = false), Phase.MISSING, false, 0, emptyList()),
         Row("AutoMix on, offline: holds", missing, env(offline = true), Event.SettingsChanged(wasOn = false), Phase.MISSING, false, 0, emptyList()),
         Row("AutoMix off: nothing asked", missing, env(on = false), Event.SettingsChanged(wasOn = true), Phase.MISSING, false, 0, emptyList()),
-        Row("AutoMix off, an interrupted tap owed, back online: resumed as a tap", owedResume, env(on = false), Event.SettingsChanged(wasOn = false), Phase.MISSING, false, 0, listOf(startTap), transfer = true, resumeExplicit = true),
-        Row("AutoMix off, an interrupted tap owed, still offline: waits", owedResume, env(on = false, offline = true), Event.SettingsChanged(wasOn = false), Phase.MISSING, false, 0, emptyList(), resumeExplicit = true),
-        Row("AutoMix on, an interrupted tap owed on a metered connection: resumed as a tap", owedResume, env(allows = false), Event.SettingsChanged(wasOn = true), Phase.MISSING, false, 0, listOf(startTap), transfer = true, resumeExplicit = true),
+        Row("AutoMix off, interrupted tap owed, back online: resumed as a tap", owed, env(on = false), Event.SettingsChanged(wasOn = false), Phase.MISSING, false, 0, listOf(startTap()), transfer = true, resumeOwed = true),
+        Row("AutoMix off, interrupted tap owed, still offline: waits", owed, env(on = false, offline = true), Event.SettingsChanged(wasOn = false), Phase.MISSING, false, 0, emptyList(), resumeOwed = true),
+        Row("AutoMix on, interrupted tap owed on a metered connection: resumed as a tap", owed, env(allows = false), Event.SettingsChanged(wasOn = true), Phase.MISSING, false, 0, listOf(startTap()), transfer = true, resumeOwed = true),
+        Row("interrupted tap owed, pair now verified: satisfied, nothing owed", owed, env(on = false, verified = true), Event.SettingsChanged(wasOn = false), Phase.READY, true, 0, emptyList()),
 
-        // ── A tracker finding no models ─────────────────────────────────────
+        // ── A tracker ───────────────────────────────────────────────────────
         Row("tracker, AutoMix off: never fetches", missing, env(on = false), Event.Ask(false, false), Phase.MISSING, false, 0, emptyList()),
-        Row("tracker, AutoMix on: fetches", missing, env(), Event.Ask(false, false), Phase.MISSING, false, 0, listOf(start), transfer = true),
-        Row("ready pair lost: missing, new generation, asks", ready, env(on = false), Event.Lost, Phase.MISSING, false, 1, listOf(Effect.CancelRetry)),
-        Row("ready pair lost offline: still invalidated", ready, env(offline = true), Event.Lost, Phase.MISSING, false, 1, listOf(Effect.CancelRetry)),
-        Row("survivors of a failed Delete lost: no longer usable, new generation", survivors, env(on = false), Event.Lost, Phase.DELETE_FAILED, false, 4, listOf(Effect.CancelRetry)),
-        Row("loss when nothing was usable: generation unchanged", brokenSurvivors, env(on = false), Event.Lost, Phase.DELETE_FAILED, false, 3, emptyList()),
+        Row("tracker, AutoMix on: fetches", missing, env(), Event.Ask(false, false), Phase.MISSING, false, 0, listOf(start()), transfer = true),
+        Row("tracker while a transfer runs: kept for its end", running, env(), Event.Ask(false, false), Phase.DOWNLOADING, false, 0, emptyList(), transfer = true),
+        Row("ready pair lost: missing, new generation", ready, env(on = false), Event.Lost, Phase.MISSING, false, 1, emptyList()),
+        Row("ready pair lost offline: still invalidated", ready, env(offline = true), Event.Lost, Phase.MISSING, false, 1, emptyList()),
+        Row("ready pair lost, AutoMix on: new generation, and fetched", ready, env(), Event.Lost, Phase.MISSING, false, 1, listOf(start()), transfer = true),
+        Row("survivors of a failed Delete lost: not usable, new generation, Delete still reported", survivors, env(on = false), Event.Lost, Phase.DELETE_FAILED, false, 4, emptyList()),
+        Row("a loss when nothing was usable: generation unchanged", State(deleteFailed = true, generation = 3), env(on = false), Event.Lost, Phase.DELETE_FAILED, false, 3, emptyList()),
 
-        // ── A transfer ending ──────────────────────────────────────────────
-        Row("transfer succeeds: ready", running, env(verified = true), Event.Ended(Outcome.SUCCESS), Phase.READY, true, 0, emptyList()),
-        Row("transfer fails: failed, cooldown, one retry armed", running, env(), Event.Ended(Outcome.FAILED), Phase.FAILED, false, 0, listOf(Effect.CancelRetry, Effect.ArmRetry(ModelsMachine.RETRY_AFTER_MS, 0))),
-        Row("automatic transfer held by the connection: missing, no cooldown", running, env(allows = false), Event.Ended(Outcome.HELD), Phase.MISSING, false, 0, emptyList()),
-        Row("held after one model landed and verified: ready", running, env(allows = false, verified = true), Event.Ended(Outcome.HELD), Phase.READY, true, 0, emptyList()),
-        Row("automatic transfer stopped offline: missing, nothing owed", running, env(offline = true), Event.Ended(Outcome.OFFLINE_STOP), Phase.MISSING, false, 0, emptyList()),
-        Row("tapped transfer stopped offline: a resume owed", runningTap, env(offline = true), Event.Ended(Outcome.OFFLINE_STOP), Phase.MISSING, false, 0, emptyList(), resumeExplicit = true),
-        Row("tapped transfer stopped, back online before its end is handled: resumed at once", runningTap, env(on = false), Event.Ended(Outcome.OFFLINE_STOP), Phase.MISSING, false, 0, listOf(startTap), transfer = true, resumeExplicit = true),
+        // ── A transfer moving and ending ────────────────────────────────────
+        Row("first bytes: downloading", running.copy(downloading = false), env(), Event.Progress(1), Phase.DOWNLOADING, false, 0, emptyList(), transfer = true),
+        Row("progress from a replaced transfer: ignored", running.copy(downloading = false), env(), Event.Progress(9), Phase.MISSING, false, 0, emptyList(), transfer = true),
+        Row("transfer succeeds, pair verified: ready", running, env(verified = true), Event.Ended(1, Outcome.SUCCESS), Phase.READY, true, 0, emptyList()),
+        Row("transfer succeeds but a model went meanwhile: not ready", running, env(), Event.Ended(1, Outcome.SUCCESS), Phase.FAILED, false, 0, emptyList()),
+        Row("transfer fails: failed, cooldown, one retry armed", running, env(), Event.Ended(1, Outcome.FAILED), Phase.FAILED, false, 0, listOf(Effect.CancelRetry, Effect.ArmRetry(ModelsMachine.RETRY_AFTER_MS, 2))),
+        Row("end of a replaced transfer: ignored", running, env(), Event.Ended(9, Outcome.FAILED), Phase.DOWNLOADING, false, 0, emptyList(), transfer = true),
+        Row("held by the connection, still not allowed: missing, no cooldown", running, env(allows = false), Event.Ended(1, Outcome.HELD), Phase.MISSING, false, 0, emptyList()),
+        Row("held, connection allowed again before the end was handled: fetched again", running, env(), Event.Ended(1, Outcome.HELD), Phase.MISSING, false, 0, listOf(start(2)), transfer = true),
+        Row("held after both models verified: ready", running, env(allows = false, verified = true), Event.Ended(1, Outcome.HELD), Phase.READY, true, 0, emptyList()),
+        Row("automatic transfer stopped offline: missing, nothing owed", running, env(offline = true), Event.Ended(1, Outcome.OFFLINE_STOP), Phase.MISSING, false, 0, emptyList()),
+        Row("tapped transfer stopped offline: a resume owed", runningTap, env(offline = true), Event.Ended(1, Outcome.OFFLINE_STOP), Phase.MISSING, false, 0, emptyList(), resumeOwed = true),
+        Row("tapped transfer stopped, back online before its end was handled: resumed at once", runningTap, env(on = false), Event.Ended(1, Outcome.OFFLINE_STOP), Phase.MISSING, false, 0, listOf(startTap(2)), transfer = true, resumeOwed = true),
+        Row("a tap kept behind an automatic transfer that stopped offline: owed, not failed", running.copy(pending = Pending(true, true, 0)), env(offline = true), Event.Ended(1, Outcome.OFFLINE_STOP), Phase.MISSING, false, 0, emptyList(), resumeOwed = true),
+        Row("a tap kept behind a failed transfer, online: fetched", running.copy(pending = Pending(true, true, 0)), env(), Event.Ended(1, Outcome.FAILED), Phase.FAILED, false, 0, listOf(Effect.CancelRetry, Effect.ArmRetry(ModelsMachine.RETRY_AFTER_MS, 2), startTap(3)), transfer = true),
+        Row("a request kept from an older generation: dropped", running.copy(pending = Pending(true, true, 0), generation = 1), env(), Event.Ended(1, Outcome.SUCCESS), Phase.FAILED, false, 1, emptyList()),
 
         // ── Delete ─────────────────────────────────────────────────────────
         Row("Delete during a transfer: refused, nothing changes", running, env(), Event.DeleteAsked, Phase.DOWNLOADING, false, 0, listOf(Effect.RefuseDelete), transfer = true),
-        Row("Delete accepted: new generation, owed resume dropped, retry cancelled", owedResume.copy(phase = Phase.READY), env(), Event.DeleteAsked, Phase.READY, true, 1, listOf(Effect.CancelRetry, Effect.DeleteFiles)),
-        Row("everything deleted: missing", missing, env(), Event.Deleted(anyLeft = false, survivorsVerified = false), Phase.MISSING, false, 0, emptyList()),
-        Row("files left, still the whole pair: delete failed, still usable", missing, env(), Event.Deleted(anyLeft = true, survivorsVerified = true), Phase.DELETE_FAILED, true, 0, emptyList()),
-        Row("files left, not the whole pair: delete failed, not usable", missing, env(), Event.Deleted(anyLeft = true, survivorsVerified = false), Phase.DELETE_FAILED, false, 0, emptyList()),
+        Row("Delete accepted: not usable at once, new generation, owed resume dropped", ready.copy(resumeExplicit = true), env(verified = true), Event.DeleteAsked, Phase.MISSING, false, 1, listOf(Effect.CancelRetry, Effect.DeleteFiles)),
+        Row("everything deleted: missing", missing, env(), Event.Deleted(anyLeft = false), Phase.MISSING, false, 0, emptyList()),
+        Row("files left, still the whole pair: Delete failed, pair usable", missing, env(verified = true), Event.Deleted(anyLeft = true), Phase.DELETE_FAILED, true, 0, emptyList()),
+        Row("files left, not the whole pair: Delete failed, not usable", missing, env(), Event.Deleted(anyLeft = true), Phase.DELETE_FAILED, false, 0, emptyList()),
+        Row("a later complete Delete clears the failure", State(deleteFailed = true), env(), Event.Deleted(anyLeft = false), Phase.MISSING, false, 0, emptyList()),
 
         // ── Retry timer ────────────────────────────────────────────────────
-        Row("retry due in its generation: asks again", failedRecently.copy(failedAt = 0L, retryArmed = true), env(), Event.RetryDue(0), Phase.FAILED, false, 0, listOf(start), transfer = true),
-        Row("retry from before a Delete: dropped", failedRecently.copy(retryArmed = true, generation = 2), env(), Event.RetryDue(1), Phase.FAILED, false, 2, emptyList()),
+        Row("retry due, its own token: asks again", State(failed = true, retryToken = 5, lastToken = 5), env(), Event.RetryDue(5), Phase.FAILED, false, 0, listOf(start(6)), transfer = true),
+        Row("a cancelled timer firing late: ignored", State(failed = true, retryToken = 5, lastToken = 5), env(), Event.RetryDue(4), Phase.FAILED, false, 0, emptyList()),
+        Row("a timer firing after a Delete disarmed it: ignored", State(retryToken = 0, lastToken = 5), env(), Event.RetryDue(5), Phase.MISSING, false, 0, emptyList()),
     )
 
     @Test
@@ -110,16 +127,26 @@ class ModelsMachineTest {
             assertEquals(row.name + ": generation", row.generation, next.generation)
             assertEquals(row.name + ": effects", row.effects, effects)
             assertEquals(row.name + ": transfer", row.transfer, next.transfer)
-            assertEquals(row.name + ": resume owed", row.resumeExplicit, next.resumeExplicit)
+            assertEquals(row.name + ": resume owed", row.resumeOwed, next.resumeExplicit)
         }
     }
 
-    /** Applies [events] in order against the same world, as the lock serialises them. */
-    private fun run(from: State, env: Env, vararg events: Event): Pair<State, List<Effect>> {
+    @Test
+    fun `whenever the pair stops being usable the generation moves, once`() {
+        val worlds = listOf(env(), env(on = false), env(offline = true), env(allows = false))
+        val events = listOf(Event.Launched, Event.Ask(true, true), Event.Ask(false, false), Event.Lost, Event.SettingsChanged(true), Event.DeleteAsked)
+        for (w in worlds) for (e in events) {
+            val (next, _) = ModelsMachine.reduce(ready, w, e)
+            if (!next.ready) assertEquals("$e in $w", 1, next.generation)
+        }
+    }
+
+    /** Applies [events] in order, each against its own world, as the lock serialises them. */
+    private fun run(from: State, vararg steps: Pair<Env, Event>): Pair<State, List<Effect>> {
         var state = from
         val all = ArrayList<Effect>()
-        for (event in events) {
-            val (next, effects) = ModelsMachine.reduce(state, env, event)
+        for ((world, event) in steps) {
+            val (next, effects) = ModelsMachine.reduce(state, world, event)
             state = next
             all += effects
         }
@@ -129,36 +156,57 @@ class ModelsMachineTest {
     @Test
     fun `an interrupted tap resumes whichever way its stop and the connection's return are ordered`() {
         // The stop is handled first, while still offline; then the connection returns.
-        val (a, aFx) = run(runningTap, env(on = false, offline = true), Event.Ended(Outcome.OFFLINE_STOP))
-        val (a2, a2Fx) = ModelsMachine.reduce(a, env(on = false), Event.SettingsChanged(wasOn = false))
-        assertEquals(emptyList<Effect>(), aFx)
-        assertEquals(listOf(startTap), a2Fx)
-        assertEquals(true, a2.transfer)
-        // The connection's return is handled first (the transfer is still running):
-        // nothing yet, and the stop then finds the device online and resumes at once.
-        val (b, bFx) = run(runningTap, env(on = false), Event.SettingsChanged(wasOn = false), Event.Ended(Outcome.OFFLINE_STOP))
-        assertEquals(listOf(startTap), bFx)
+        val (a, aFx) = run(
+            runningTap,
+            env(on = false, offline = true) to Event.Ended(1, Outcome.OFFLINE_STOP),
+            env(on = false) to Event.SettingsChanged(wasOn = false),
+        )
+        assertEquals(listOf(startTap(2)), aFx)
+        assertEquals(true, a.transfer)
+        // The return is handled first, while the transfer still runs; then the stop.
+        val (b, bFx) = run(
+            runningTap,
+            env(on = false) to Event.SettingsChanged(wasOn = false),
+            env(on = false) to Event.Ended(1, Outcome.OFFLINE_STOP),
+        )
+        assertEquals(listOf(startTap(2)), bFx)
         assertEquals(true, b.transfer)
     }
 
     @Test
-    fun `a tap kept during a transfer runs when it ends, unless a Delete came between`() {
-        val (kept, _) = ModelsMachine.reduce(running, env(on = false), Event.Ask(true, true))
-        val (_, ended) = ModelsMachine.reduce(kept, env(on = false), Event.Ended(Outcome.FAILED))
-        assert(startTap in ended)
-        // A Delete is refused while the transfer runs, so a kept request can
-        // only be dropped by a generation that moved: a loss confirmed meanwhile.
-        val (lostMeanwhile, _) = ModelsMachine.reduce(kept.copy(phase = Phase.READY, transfer = false), env(on = false), Event.Lost)
-        assertEquals(null, lostMeanwhile.pending)
+    fun `an automatic transfer held by the connection is fetched again whichever way the comeback is ordered`() {
+        val (_, before) = run(running, env(allows = false) to Event.Ended(1, Outcome.HELD), env() to Event.SettingsChanged(wasOn = true))
+        assertEquals(listOf(start(2)), before)
+        val (_, after) = run(running, env() to Event.SettingsChanged(wasOn = true), env() to Event.Ended(1, Outcome.HELD))
+        assertEquals(listOf(start(2)), after)
+    }
+
+    @Test
+    fun `a cancelled timer cannot fire for its replacement`() {
+        // Armed with token 1, then a failure re-arms with a new token.
+        val (armed, _) = ModelsMachine.reduce(failedRecently, env(), Event.SettingsChanged(wasOn = true))
+        val (rearmed, fx) = run(
+            armed,
+            env() to Event.Ask(true, true),
+            env() to Event.Ended(2, Outcome.FAILED),
+        )
+        assert(fx.any { it is Effect.ArmRetry && it.token == 3 })
+        // The first timer, cancelled, fires late: nothing.
+        val (late, lateFx) = ModelsMachine.reduce(rearmed, env(), Event.RetryDue(1))
+        assertEquals(emptyList<Effect>(), lateFx)
+        assertEquals(rearmed, late)
     }
 
     @Test
     fun `a pass that saw the models ready on both sides of a loss is told apart by the generation`() {
-        val before = ready
-        val (lost, _) = ModelsMachine.reduce(before, env(on = false), Event.Lost)
-        // Repaired straight away by a tap that found the pair verified again.
-        val (repaired, _) = ModelsMachine.reduce(lost, env(verified = true), Event.Ask(true, true))
+        // Lost to a tap offline (not through a tracker), then repaired by a download.
+        val (repaired, _) = run(
+            ready,
+            env(offline = true) to Event.Ask(true, true),
+            env() to Event.Ask(true, true),
+            env(verified = true) to Event.Ended(1, Outcome.SUCCESS),
+        )
         assertEquals(true, repaired.ready)
-        assert(repaired.generation != before.generation)
+        assertNotEquals(ready.generation, repaired.generation)
     }
 }
