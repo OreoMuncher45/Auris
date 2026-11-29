@@ -139,7 +139,7 @@ object AutomixModels {
         // came in before that and fetched the models with offline mode on.
         offline = offlineNow(),
         connectionAllows = AppSettings.downloadsAllowedNow,
-        verified = ALL.all(::knownPresent),
+        verification = knownVerification(),
         now = SystemClock.elapsedRealtime(),
     )
 
@@ -164,6 +164,7 @@ object AutomixModels {
                 }
             }
             ModelsMachine.Effect.CancelRetry -> retryJob?.cancel()
+            ModelsMachine.Effect.Reverify -> scope.launch { transition(ModelsMachine.Event.Launched) }
             // Answered by [delete] itself, which asked.
             ModelsMachine.Effect.DeleteFiles, ModelsMachine.Effect.RefuseDelete -> Unit
         }
@@ -223,7 +224,10 @@ object AutomixModels {
     fun download() {
         // A tap arrives on the main thread: the pair is checked on a worker
         // first, so a model not yet hashed this launch is not taken for missing.
-        scope.launch { transition(ModelsMachine.Event.Ask(force = true, explicit = true)) }
+        // The generation it was tapped in travels with it: a Delete that
+        // gets in first makes it stale, and it is dropped.
+        val asked = generation
+        scope.launch { transition(ModelsMachine.Event.Ask(force = true, explicit = true, generation = asked)) }
     }
 
     /**
@@ -340,14 +344,20 @@ object AutomixModels {
     }
 
     /**
-     * [isPresent] from what is already known, never hashing: for [request],
-     * which a tap reaches on the main thread. Unknown counts as not yet: the
-     * fetch job then checks properly, off it.
+     * What the known hashes say of the pair, never hashing: any file known bad
+     * (or absent) is NO; any changed since its hash, or never hashed, UNKNOWN.
      */
-    private fun knownPresent(model: Model): Boolean {
-        val file = fileFor(model) ?: return false
-        return verified.known(file, model.bytes, model.sha256) == true
+    private fun knownVerification(): ModelsMachine.Verification {
+        val answers = ALL.map { model ->
+            fileFor(model)?.let { verified.known(it, model.bytes, model.sha256) } ?: false
+        }
+        return when {
+            answers.any { it == false } -> ModelsMachine.Verification.NO
+            answers.any { it == null } -> ModelsMachine.Verification.UNKNOWN
+            else -> ModelsMachine.Verification.YES
+        }
     }
+
 
     /**
      * Runs the transfer the machine started. Its end, whatever it was, goes
