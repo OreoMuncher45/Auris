@@ -712,9 +712,17 @@ object Downloads {
             _active.update { current -> current + accepted.map { it.videoId to DownloadState.Queued } }
             DownloadSession.queuedAll(accepted, from)
         }
-        for (song in refused) {
-            DownloadSession.queued(song, from)
-            fail(song.videoId, WIFI_ONLY_REFUSAL)
+        if (refused.isNotEmpty()) {
+            // Each refused track is still owed a row saying why, but in one
+            // copy of the map and two of the list for the whole batch: queuing
+            // and failing them one at a time scanned and copied both per track,
+            // which is quadratic in the size of the batch — and had the batch go
+            // quiet once per track rather than once, after its last.
+            val failures = LinkedHashMap<String, DownloadState>(refused.size * 2)
+            for (song in refused) failures[song.videoId] = DownloadState.Failed(WIFI_ONLY_REFUSAL)
+            DownloadSession.queuedAll(refused, from)
+            _active.update { it + failures }
+            DownloadSession.failedAll(failures.keys, WIFI_ONLY_REFUSAL)
         }
         if (accepted.isEmpty() && joined.isEmpty()) return Enqueued(already, emptyList(), emptySet())
         val started = runCatching {

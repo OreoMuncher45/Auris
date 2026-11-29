@@ -208,6 +208,34 @@ object DownloadSession {
     fun failed(videoId: String, reason: String) = set(videoId, DownloadProgress.Failed(reason))
 
     /**
+     * [failed] for several rows, in one copy of the list — the batch's refusals
+     * (see [Downloads.enqueueAll]). The queue going quiet is marked once, after
+     * the last of them, as [set] does for the last track to settle.
+     */
+    fun failedAll(videoIds: Collection<String>, reason: String) {
+        if (videoIds.isEmpty()) return
+        val progress = DownloadProgress.Failed(reason)
+        update { state ->
+            // The first row for an id, as [set]'s scan finds.
+            val at = HashMap<String, Int>((state.items.size / 0.75f).toInt() + 1)
+            state.items.forEachIndexed { index, item -> at.putIfAbsent(item.videoId, index) }
+            val items = state.items.toMutableList()
+            var changed = false
+            for (id in videoIds) {
+                val index = at[id] ?: continue
+                items[index] = items[index].copy(progress = progress)
+                changed = true
+            }
+            if (!changed) return@update state
+            val quiet = items.none { !it.progress.settled }
+            state.copy(
+                items = items,
+                settledAt = if (quiet) tick() else state.settledAt,
+            )
+        }
+    }
+
+    /**
      * Swap in the track that is actually being fetched.
      *
      * A music-video row is replaced by the catalogue track behind it on the way
