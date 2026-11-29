@@ -5889,12 +5889,7 @@ private fun RootPage(
             onSongLongPress = { pageActions.openSongMenu(withAlbum(it)) },
             onSongSwipe = pageActions.onSongSwipe,
             onPlay = { songs ->
-                if (songs.isNotEmpty()) {
-                    // Play is the release in order, so a shuffle left on
-                    // from the last queue goes off before this one is built.
-                    setShuffleForNextQueue(false)
-                    pageActions.playBrowsePage(page, songs, 0)
-                }
+                playReleaseInOrder(songs) { inOrder, from -> pageActions.playBrowsePage(page, inOrder, from) }
             },
             onShuffle = { songs ->
                 pageActions.playBrowsePageShuffled(page, songs)
@@ -6663,6 +6658,17 @@ private data class PageActions(
  */
 private fun setShuffleForNextQueue(on: Boolean) {
     QueueShuffle.requestForNextQueue(on)
+}
+
+/**
+ * A release header's Play button: the release in its own order from the top,
+ * so a shuffle left on from the last queue is asked off for the queue [play]
+ * builds (`playFrom` takes the request, `playSongs` applies it).
+ */
+internal fun playReleaseInOrder(songs: List<Song>, play: (List<Song>, Int) -> Unit) {
+    if (songs.isEmpty()) return
+    setShuffleForNextQueue(false)
+    play(songs, 0)
 }
 
 /**
