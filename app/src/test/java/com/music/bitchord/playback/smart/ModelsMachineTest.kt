@@ -109,7 +109,7 @@ class ModelsMachineTest {
         Row("transfer succeeds, pair verified: ready", running, env(verified = true), Event.Ended(1, Outcome.SUCCESS), Phase.READY, true, 0, emptyList()),
         Row("transfer succeeds but a model went meanwhile: failed, with a retry", running, env(), Event.Ended(1, Outcome.SUCCESS), Phase.FAILED, false, 0, listOf(Effect.ArmRetry(ModelsMachine.RETRY_AFTER_MS, 2))),
         Row("transfer ends with the pair unknown: checked again, neither ready nor failed", running, env(unknown = true), Event.Ended(1, Outcome.SUCCESS), Phase.MISSING, false, 0, listOf(Effect.Reverify)),
-        Row("tapped transfer stopped offline, pair unknown: still owed", runningTap, env(offline = true, unknown = true), Event.Ended(1, Outcome.OFFLINE_STOP), Phase.MISSING, false, 0, listOf(Effect.Reverify), resumeOwed = true),
+        Row("tapped transfer stopped offline, pair unknown: its end waits for the answer", runningTap, env(offline = true, unknown = true), Event.Ended(1, Outcome.OFFLINE_STOP), Phase.MISSING, false, 0, listOf(Effect.Reverify)),
         Row("transfer fails: failed, cooldown, one retry armed", running, env(), Event.Ended(1, Outcome.FAILED), Phase.FAILED, false, 0, listOf(Effect.ArmRetry(ModelsMachine.RETRY_AFTER_MS, 2))),
         Row("end of a replaced transfer: ignored", running, env(), Event.Ended(9, Outcome.FAILED), Phase.DOWNLOADING, false, 0, emptyList(), transfer = true),
         Row("held by the connection, still not allowed: missing, no cooldown", running, env(allows = false), Event.Ended(1, Outcome.HELD), Phase.MISSING, false, 0, emptyList()),
@@ -239,5 +239,50 @@ class ModelsMachineTest {
         val (after, fx) = ModelsMachine.reduce(deleted, env(on = false), Event.Ask(true, true, generation = 0))
         assertEquals(emptyList<Effect>(), fx)
         assertEquals(false, after.transfer)
+    }
+
+    @Test
+    fun `an end that found the pair unknown is finished once re-verification answers`() {
+        // A tapped transfer stopped offline; the connection is back, but its end finds the pair unknown.
+        val (waiting, fx) = ModelsMachine.reduce(runningTap, env(on = false, unknown = true), Event.Ended(1, Outcome.OFFLINE_STOP))
+        assertEquals(listOf<Effect>(Effect.Reverify), fx)
+        // Re-verified: missing. The owed tap resumes.
+        val (resumed, fx2) = ModelsMachine.reduce(waiting, env(on = false), Event.Launched)
+        assertEquals(listOf(startTap(2)), fx2)
+        assertEquals(true, resumed.transfer)
+        // A success whose pair turned out not to verify fails, with a retry.
+        val (waitingOk, _) = ModelsMachine.reduce(running, env(unknown = true), Event.Ended(1, Outcome.SUCCESS))
+        val (failed, fx3) = ModelsMachine.reduce(waitingOk, env(), Event.Launched)
+        assertEquals(Phase.FAILED, failed.phase)
+        assert(fx3.any { it is Effect.ArmRetry })
+    }
+
+    @Test
+    fun `a request kept while a loss makes the pair unknown survives the generation it moves`() {
+        // Ready in generation 0; a tap finds a file changed since its hash.
+        val (kept, fx) = ModelsMachine.reduce(ready, env(unknown = true), Event.Ask(true, true))
+        assertEquals(listOf<Effect>(Effect.Reverify), fx)
+        assertEquals(1, kept.generation)
+        assertEquals(1, kept.pending?.generation)
+        // Re-verified missing: the kept tap goes ahead, not dropped as stale.
+        val (_, fx2) = ModelsMachine.reduce(kept, env(), Event.Launched)
+        assertEquals(listOf(startTap()), fx2)
+        // A Delete still clears it.
+        val (deleted, _) = ModelsMachine.reduce(kept, env(), Event.DeleteAsked)
+        assertEquals(null, deleted.pending)
+    }
+
+    @Test
+    fun `an offline tap with the pair unknown is reported and checked again, a transfer left alone`() {
+        val (alone, fx) = ModelsMachine.reduce(running, env(offline = true, unknown = true), Event.Ask(true, true))
+        assertEquals(listOf<Effect>(Effect.Reverify), fx)
+        assertEquals(true, alone.transfer)
+        assertEquals(null, alone.pending)
+        val (idle, fx2) = ModelsMachine.reduce(missing, env(offline = true, unknown = true), Event.Ask(true, true))
+        assertEquals(listOf<Effect>(Effect.Reverify), fx2)
+        assertEquals(Phase.FAILED, idle.phase)
+        // The re-check finds the pair whole: ready, the failure cleared.
+        val (ok, _) = ModelsMachine.reduce(idle, env(offline = true, verified = true), Event.Launched)
+        assertEquals(Phase.READY, ok.phase)
     }
 }
