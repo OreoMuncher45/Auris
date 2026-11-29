@@ -47,4 +47,16 @@ class QueueLateSwipeUndoTest {
         editing.removeBySwipe(2, song, stillOpen = swipeUndoBelongsHere(open = true, releasedIn = 0, opening = 1))
         assertNull(editing.undo)
     }
+
+    @Test
+    fun aSwipeReleasedBeforeTheQueueLeftCompositionOffersNoUndoWhenItLandsAfter() {
+        // Released in opening 0 with the queue open; leaving composition ends that opening.
+        val openings = intArrayOf(0)
+        val releasedIn = openings[0]
+        openings[0]++
+        val (editing, removed) = editing()
+        editing.removeBySwipe(2, song, stillOpen = swipeUndoBelongsHere(open = true, releasedIn = releasedIn, opening = openings[0]))
+        assertEquals(1, removed[0])
+        assertNull(editing.undo)
+    }
 }
