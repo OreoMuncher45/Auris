@@ -527,6 +527,12 @@ fun assessTransitionTier(
         return TransitionPolicyVerdict(TransitionTier.PLAIN_CROSSFADE, reasons, floorConfidence)
     }
 
+    // Without the models a grid is a DSP estimate, and AutoMix plays plain
+    // crossfades until they arrive: no filter mix built on that estimate.
+    if (analysis.modelless || nextAnalysis.modelless) {
+        return TransitionPolicyVerdict(TransitionTier.PLAIN_CROSSFADE, listOf("models-missing"), floorConfidence)
+    }
+
     if (outgoingConfidence < MIN_DJ_CONFIDENCE && incomingConfidence < MIN_DJ_CONFIDENCE) {
         return TransitionPolicyVerdict(
             TransitionTier.PLAIN_CROSSFADE,

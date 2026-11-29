@@ -266,10 +266,10 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
     /**
      * This result as planning should see one measured without the models: its
      * grid is a DSP estimate, and AutoMix without its models plays plain
-     * crossfades, so it never clears the beat-match bar.
+     * crossfades ([TrackAnalysis.modelless]), so it never clears the beat-match bar.
      */
     private fun TrackAnalysis.withoutBeatMatch(): TrackAnalysis =
-        if (beatConfidence < MODELLESS_CONFIDENCE) this else copy(beatConfidence = MODELLESS_CONFIDENCE)
+        copy(beatConfidence = minOf(beatConfidence, MODELLESS_CONFIDENCE), modelless = true)
     private val running = ConcurrentHashMap.newKeySet<String>()
     private val sourceAnalysisUris = ConcurrentHashMap<String, Uri>()
 
@@ -545,7 +545,11 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
         // read. Dropping only makes the tracks unmeasured; each is re-analysed
         // when it is next requested, so the usual demand limits apply.
         if (!modelless.isEmpty() && AutomixModels.state.value == AutomixModels.State.Ready) {
-            modelless.drop(results, triedRenditions, measuredCopies, provisional, headAttempts)
+            // Under the publish guard: a replacement published between the
+            // removal and the provisional clear would lose its mark.
+            synchronized(publishing) {
+                modelless.drop(results, triedRenditions, measuredCopies, provisional, headAttempts)
+            }
         }
         // A track measured in an earlier session costs nothing to restore, so
         // only the work below waits for the phone to cool. Queued before the
@@ -786,8 +790,7 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
                     // Read on both sides, as in [analyze]: a head measured
                     // without the beat model is a DSP estimate that must give
                     // way to a model pass on the same bytes once they arrive.
-                    val modelsBefore = modelsReady()
-                    val headGeneration = AutomixModels.generation
+                    val modelsBefore = modelReadiness()
                     val head = analyzeHead(trackId, analysisUri, durationSeconds, headRendition!!, playingUri = uri)
                     if (head != null) {
                         synchronized(publishing) {
@@ -796,7 +799,7 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
                             measuredCopies[trackId] = headRendition.key
                             // The very object published, so the model-less record's
                             // identity check matches what the cache holds.
-                            val withModels = modelsBefore && modelsReady() && AutomixModels.generation == headGeneration
+                            val withModels = modelsBefore.ready && modelReadiness() == modelsBefore
                             val published = head.copy(measuredOn = headRendition.key)
                                 .let { if (withModels) it else it.withoutBeatMatch() }
                             // Its claim, so an eviction can hand it back: see [forget].
@@ -1609,8 +1612,7 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
         val tailStart = max(0.0, effectiveDuration - (TAIL_MODEL_WINDOWS * span - (TAIL_MODEL_WINDOWS - 1) * WINDOW_OVERLAP_SECONDS))
         // Read before and after the windows: models that arrive or go mid-pass
         // leave some windows without them.
-        val modelsBefore = modelsReady()
-        val generationBefore = AutomixModels.generation
+        val modelsBefore = modelReadiness()
         val regions = ArrayList<Region>()
         // Latched, like Pass 1's: [stopped] clears again once the player has the
         // codec back, so read afterwards it can say "not stopped" about a window
@@ -1638,7 +1640,7 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
         if (abort.poll()) return interrupted()
         // A delete and a fresh download inside the pass read as ready on both
         // sides; the generation says the windows between ran without them.
-        val withoutModels = !(modelsBefore && modelsReady() && AutomixModels.generation == generationBefore)
+        val withoutModels = !(modelsBefore.ready && modelReadiness() == modelsBefore)
 
         val beats = seamBeats(regions)
         val headSide = beatSide(beats, 0.0, headEnd)
@@ -1754,10 +1756,11 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
         )
     }
 
-    private fun modelsReady(): Boolean {
+    /** Readiness and generation read as one, so a Delete cannot land between them. */
+    private fun modelReadiness(): AutomixModels.Readiness {
         // Settles the state on first use; a no-op once the app has done it.
         AutomixModels.install(context)
-        return AutomixModels.state.value == AutomixModels.State.Ready
+        return AutomixModels.readiness()
     }
 
     /**
