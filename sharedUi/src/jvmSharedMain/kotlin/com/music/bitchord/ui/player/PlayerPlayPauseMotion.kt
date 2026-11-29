@@ -254,22 +254,31 @@ internal fun Modifier.playerPlayPausePressCircle(
 private val morphContourCache =
     java.util.concurrent.ConcurrentHashMap<Pair<ImageVector, ImageVector>, List<Pair<FloatArray, FloatArray>>>()
 
-private fun morphContours(play: ImageVector, pause: ImageVector): List<Pair<FloatArray, FloatArray>> =
-    morphContourCache.getOrPut(Pair(play, pause)) { buildMorphContours(play, pause) }
+private fun morphContours(play: ImageVector, pause: ImageVector): List<Pair<FloatArray, FloatArray>>? {
+    val key = Pair(play, pause)
+    morphContourCache[key]?.let { return it }
+    // Not cached when the vectors can't be morphed: nothing to keep, and a
+    // later pair of the right shape gets its own entry.
+    return buildMorphContours(play, pause)?.also { morphContourCache[key] = it }
+}
 
 /**
  * Anchor the cut's endpoints, not an arbitrary full-perimeter starting vertex.
  * Left outer chain is bottom -> top; right is top -> bottom. Closing each chain
  * makes the inner edge open linearly into the original Pause gap, without a twist.
  */
-private fun buildMorphContours(play: ImageVector, pause: ImageVector): List<Pair<FloatArray, FloatArray>> {
-    val triangle = sampleOutline((play.root[0] as VectorPath).pathData.toPath())
+internal fun buildMorphContours(play: ImageVector, pause: ImageVector): List<Pair<FloatArray, FloatArray>>? {
+    // The morph needs a single-path Play and a two-bar Pause. Anything else
+    // (a group at the root, a one-bar Pause) keeps the plain icon swap.
+    val playPath = play.root[0] as? VectorPath ?: return null
+    val pauseNodes = (pause.root[0] as? VectorPath)?.pathData ?: return null
+    val split = pauseNodes.indexOfLast { it is PathNode.MoveTo }
+    if (split <= 0) return null
+    val triangle = sampleOutline(playPath.pathData.toPath())
     var left = triangle[0].x
     var right = left
     for (point in triangle) { left = minOf(left, point.x); right = maxOf(right, point.x) }
     val cut = left + (right - left) * MorphGeometry.SplitFraction
-    val pauseNodes = (pause.root[0] as VectorPath).pathData
-    val split = pauseNodes.indexOfLast { it is PathNode.MoveTo }
     val bars = listOf(sampleOutline(pauseNodes.subList(0, split).toPath()),
         sampleOutline(pauseNodes.subList(split, pauseNodes.size).toPath()))
     val result = ArrayList<Pair<FloatArray, FloatArray>>(2)
