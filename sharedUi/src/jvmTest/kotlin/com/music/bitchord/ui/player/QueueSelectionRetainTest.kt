@@ -29,8 +29,40 @@ class QueueSelectionRetainTest {
         val selection = QueueSelectionState()
         selection.start()
         selection.toggle(QueueTrack(5, song("x", "e1"), "c_e1"))
-        selection.retain(listOf(QueueTrack(2, song("x", "e1"), "c_e1")))
-        assertEquals(setOf("c_e1"), selection.keys.toSet())
+        val moved = QueueTrack(2, song("x", "e1"), "c_e1")
+        selection.retain(listOf(moved))
+        assertEquals(1, selection.keys.size)
+        assertTrue(selection.isTicked(moved))
+    }
+
+    @Test
+    fun aTickStaysWithAnEntryThatMovesFromContextToNextInQueue() {
+        val selection = QueueSelectionState()
+        selection.start()
+        selection.toggle(QueueTrack(3, song("x", "e1"), "context_e1"))
+        // Same entry, now in Next in queue: a different layout key.
+        val moved = QueueTrack(1, song("x", "e1"), "user_e1")
+        selection.retain(listOf(moved))
+        assertTrue(selection.isTicked(moved))
+        assertEquals(listOf(moved), selection.selected(listOf(moved)))
+    }
+
+    @Test
+    fun aTickOnAnEntrylessCopyEndsWhenTheQueueChangesEvenIfEveryCopyLooksTheSame() {
+        // [Now, A1, A2, A3], no entry ids; A2 ticked.
+        val selection = QueueSelectionState()
+        selection.start()
+        val before = splitQueue(listOf(song("now", "e0"), song("a"), song("a"), song("a")), 0)
+        selection.toggle(before.context[1])
+        // A1 leaves and A4 is added: A3 now has A2's key, place and copy count.
+        val after = splitQueue(listOf(song("now", "e0"), song("a"), song("a"), song("a")), 0)
+        assertEquals(before.context[1].key, after.context[1].key)
+        assertTrue(selection.selected(after.context).isEmpty())
+        selection.retain(after.context)
+        assertTrue(selection.keys.isEmpty())
+        // Within one state of the queue the tick holds.
+        selection.toggle(after.context[1])
+        assertEquals(listOf(after.context[1]), selection.selected(after.context))
     }
 
     @Test
