@@ -1,6 +1,7 @@
 package com.music.bitchord.playback
 
 import androidx.media3.common.Player
+import com.music.bitchord.data.model.QueueTier
 import com.music.bitchord.data.model.Song
 
 /**
@@ -89,7 +90,14 @@ fun Player.clearUserQueueRows(known: List<Song>? = null): QueueEdits.Removal? {
  * rows go in as one insert.
  */
 fun Player.restoreQueueRows(removal: QueueEdits.Removal) {
-    val plan = QueueEdits.restorePlanByIdentity(removal, liveIdentities(), currentMediaItemIndex)
+    val live = liveIdentities()
+    // A queue replaced since: its rows are not the ones these came out of.
+    if (!removal.belongsTo(live)) return
+    val current = currentMediaItemIndex
+    // Walked over the Next in queue block only, not the whole queue.
+    var userEnd = current + 1
+    while (userEnd < mediaItemCount && getMediaItemAt(userEnd).queueTier == QueueTier.USER_QUEUE) userEnd++
+    val plan = QueueEdits.restorePlanByIdentity(removal, live, current, userEnd)
     var k = 0
     while (k < plan.size) {
         var end = k + 1

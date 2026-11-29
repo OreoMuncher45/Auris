@@ -76,13 +76,14 @@ internal class QueueSelectionState {
     val keys = mutableStateSetOf<String>()
 
     /**
-     * Where each ticked row without an entry id stood when it was ticked. Such
-     * a row is keyed by its song and how many copies come before it, so when
-     * an earlier copy leaves, the key moves on to the next copy: the tick must
-     * go with the row, not pass to a copy the listener did not tick. Plain,
-     * not state: only [retain] reads it.
+     * Each ticked row without an entry id as it was when ticked. Such a row is
+     * keyed by its song and how many copies come before it, so when an earlier
+     * copy leaves, the key moves on to the next copy: the tick must go with
+     * the row, not pass to a copy the listener did not tick
+     * ([sameEntrylessRow]). Plain, not state: only [retain] and [selected]
+     * read it.
      */
-    private val pinned = HashMap<String, Int>()
+    private val pinned = HashMap<String, QueueTrack>()
 
     fun start() {
         keys.clear()
@@ -110,8 +111,12 @@ internal class QueueSelectionState {
     }
 
     private fun pin(row: QueueTrack) {
-        if (row.song.queueEntryId == null) pinned[row.key] = row.timelineIndex
+        if (row.song.queueEntryId == null) pinned[row.key] = row
     }
+
+    /** Whether ticked [key] still names [row], the row that was ticked. */
+    private fun stillTicked(key: String, row: QueueTrack): Boolean =
+        pinned[key]?.let { sameEntrylessRow(it, row) } ?: true
 
     /**
      * Drops keys whose rows have left the queue, and an entry-less row's key
@@ -122,13 +127,14 @@ internal class QueueSelectionState {
         val live = rows.associateBy { it.key }
         val gone = keys.filterTo(HashSet()) { key ->
             val row = live[key] ?: return@filterTo true
-            pinned[key]?.let { it != row.timelineIndex } ?: false
+            !stillTicked(key, row)
         }
         if (gone.isNotEmpty()) keys.removeAll(gone)
         pinned.keys.retainAll(keys)
     }
 
-    fun selected(rows: List<QueueTrack>): List<QueueTrack> = rows.filter { it.key in keys }
+    /** The ticked rows; a tick that now names another copy is left out, whether or not [retain] has run. */
+    fun selected(rows: List<QueueTrack>): List<QueueTrack> = rows.filter { it.key in keys && stillTicked(it.key, it) }
 }
 
 /** Remove, Play next, Add to playlist, Download — for the ticked rows. */
