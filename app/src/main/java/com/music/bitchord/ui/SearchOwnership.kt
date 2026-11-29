@@ -131,5 +131,11 @@ internal fun isAccountPrivateSearchKey(key: String): Boolean {
  * with words still in the field and nothing submitted (a submitted search is
  * asked again instead). Signed out still, it stays.
  */
-internal fun typingSignInEnds(shown: Boolean, needsSignIn: Boolean, query: String, submitted: Boolean): Boolean =
-    shown && !needsSignIn && query.isNotBlank() && !submitted
+internal fun typingSignInEnds(
+    shown: Boolean,
+    needsSignIn: Boolean,
+    query: String,
+    submitted: Boolean,
+    /** YouTube Music is the source: only its typeahead may be restarted. */
+    youTubeSource: Boolean = true,
+): Boolean = shown && youTubeSource && !needsSignIn && query.isNotBlank() && !submitted
