@@ -509,10 +509,20 @@ private fun cappedIncomingCue(cue: Double, nextAnalysis: TrackAnalysis, nextLeng
 }
 
 /**
- * The most incoming lead-in silence the unmixable crossfade opens earlier to
- * cover when the skip cap cues the song before it makes sound.
+ * The most incoming lead-in silence a crossfade opens earlier to cover when the
+ * skip cap cues the song before it makes sound.
  */
-private const val MAX_UNMIXABLE_LEAD_IN_SECONDS = 12.0
+private const val MAX_COVERED_LEAD_IN_SECONDS = 12.0
+
+/**
+ * The incoming lead-in silence a crossfade cued at [cappedCue] must open
+ * earlier by, so the incoming song is sounding from [audibleStart] for the
+ * whole fade asked for: what the skip cap left between the two, bounded by
+ * [MAX_COVERED_LEAD_IN_SECONDS] so a pathological lead-in never turns it into
+ * a minutes-long fade. Zero when the cue is already where the song sounds.
+ */
+private fun coveredLeadIn(audibleStart: Double, cappedCue: Double): Double =
+    clamp(audibleStart - cappedCue, 0.0, MAX_COVERED_LEAD_IN_SECONDS)
 
 /** Where the incoming track first makes sound, so the fade is not cued into its lead-in silence. */
 private fun incomingStartPoint(analysis: TrackAnalysis): Double =
@@ -1669,8 +1679,14 @@ private fun planTransitionInner(
 
     val policy = assessTransitionTier(analysis, nextAnalysis, advanced)
     if (policy.tier == TransitionTier.PLAIN_CROSSFADE) {
-        val transitionStart = max(0.0, mixAnchor - standardFade)
         val plainNextLength = max(nextAnalysis.duration.orZero(), trackDurationSeconds(nextTrack))
+        // The skip limit holds here too: a late audible start is no reason
+        // to cue past what every other plan may skip.
+        val audibleStart = incomingStartPoint(nextAnalysis)
+        val incomingCueTime = cappedIncomingCue(audibleStart, nextAnalysis, plainNextLength)
+        // A cue the cap moved into the lead-in silence opens the fade that much
+        // earlier, so the whole fade is heard over the incoming audio.
+        val transitionStart = max(0.0, mixAnchor - standardFade - coveredLeadIn(audibleStart, incomingCueTime))
         val started = playbackTime >= transitionStart
         return TransitionPlan(
             shouldStart = started,
@@ -1679,9 +1695,7 @@ private fun planTransitionInner(
             transitionEnd = mixAnchor,
             fadeSeconds = mixAnchor - transitionStart,
             transitionStyle = TransitionStyle.EQUAL_POWER,
-            // The skip limit holds here too: a late audible start is no reason
-            // to cue past what every other plan may skip.
-            incomingCueTime = cappedIncomingCue(incomingStartPoint(nextAnalysis), nextAnalysis, plainNextLength),
+            incomingCueTime = incomingCueTime,
             policyReasons = policy.reasons,
             reason = if (started) "smart-plain-crossfade" else "before-plain-crossfade-window",
         )
@@ -1701,10 +1715,8 @@ private fun planTransitionInner(
         // The cap can cue the incoming song inside its lead-in silence. The fade
         // then opens that much earlier, so the incoming song is sounding by the
         // outgoing content end and the fade is heard over the incoming audio,
-        // not into silence. Bounded so a pathological lead-in never turns it
-        // into a minutes-long fade.
-        val leadInSilence = clamp(audibleStart - incomingCueTime, 0.0, MAX_UNMIXABLE_LEAD_IN_SECONDS)
-        val transitionStart = max(0.0, finalMixAnchor - standardFade - leadInSilence)
+        // not into silence.
+        val transitionStart = max(0.0, finalMixAnchor - standardFade - coveredLeadIn(audibleStart, incomingCueTime))
         val started = playbackTime >= transitionStart
         return capIncomingSkip(
             TransitionPlan(

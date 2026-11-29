@@ -540,6 +540,32 @@ class PlannerReviewFixesTest {
     }
 
     @Test
+    fun aPlainCrossfadeOpensEarlierOverTheLeadInTheSkipCapCues() {
+        // An untrusted pair (plain crossfade) into a 60 s song silent until 20 s:
+        // the cap cues it at 14 s, six seconds of lead-in silence before it sounds.
+        val out = track(120.0).copy(beatConfidence = 0.0)
+        val capped = track(120.0, duration = 60.0).copy(beatConfidence = 0.0, audibleStartTime = 20.0, firstBeat = 20.0)
+        val p = plan(out, capped)
+        assertTrue(!p.blocked, "blocked: ${p.reason}")
+        assertEquals(TransitionStyle.EQUAL_POWER, p.transitionStyle, p.reason)
+        assertTrue(p.reason.contains("plain-crossfade"), "reason ${p.reason}")
+        assertTrue(p.incomingCueTime <= latestIncomingCue(60.0) + 1e-9, "cue ${p.incomingCueTime}")
+        val silence = 20.0 - p.incomingCueTime
+        assertTrue(silence > 0.0, "the cap must cue into the lead-in for this test: cue ${p.incomingCueTime}")
+        assertEquals(p.transitionEnd - p.transitionStart, p.fadeSeconds, 1e-9)
+        // The incoming song sounds for the whole 6 s fade asked for, before the mix-out anchor.
+        assertEquals(6.0, p.transitionEnd - (p.transitionStart + silence), 1e-9)
+
+        // No cap, no lead-in to cover: the plain 6 s fade, ending on the same anchor, cued where it sounds.
+        val uncapped = plan(out, track(120.0).copy(beatConfidence = 0.0, audibleStartTime = 20.0, firstBeat = 20.0))
+        assertTrue(uncapped.reason.contains("plain-crossfade"), "reason ${uncapped.reason}")
+        assertEquals(20.0, uncapped.incomingCueTime, 1e-9)
+        assertEquals(p.transitionEnd, uncapped.transitionEnd, 1e-9)
+        assertEquals(6.0, uncapped.fadeSeconds, 1e-9)
+        assertEquals(uncapped.transitionEnd - 6.0, uncapped.transitionStart, 1e-9)
+    }
+
+    @Test
     fun anAdvancedFilterRideNeverStretchesAnUntrustedIncomingGrid() {
         // 130 against 120 is inside the stretch window, but the incoming grid is a guess.
         val untrusted = track(130.0).copy(beatConfidence = 0.4)
