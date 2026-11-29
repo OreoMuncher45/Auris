@@ -439,8 +439,12 @@ class AnalysisStore(
          * Entries from an older schema are ignored rather than migrated: a
          * re-analysis costs seconds, and a beat grid interpreted under the wrong
          * assumptions is silently wrong for the life of the file.
+         *
+         * 4: the vocal mask keeps each sample on its side of the active
+         * threshold ([roundKeepingSide]); a schema-3 entry may hold 0.25 for a
+         * clear 0.2496, which would read as sung.
          */
-        const val SCHEMA_VERSION = 3
+        const val SCHEMA_VERSION = 4
 
         /** A few thousand tracks' worth, at tens of kilobytes each. */
         const val MAX_ENTRIES = 2_000

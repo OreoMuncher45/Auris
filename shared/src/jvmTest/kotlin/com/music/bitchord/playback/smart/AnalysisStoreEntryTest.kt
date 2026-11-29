@@ -4,6 +4,7 @@ import java.io.File
 import java.nio.file.Files
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 
@@ -24,6 +25,21 @@ class AnalysisStoreEntryTest {
         bpm = 120.0,
         headBeats = BeatSide(listOf(0.5, 1.0), listOf(0.5), 120.0, confidence),
     )
+
+    @Test
+    fun anEntryFromTheSchemaBeforeTheVocalMaskKeptItsSideIsMeasuredAgain() {
+        withStore { store, directory ->
+            store.save("t", analysis())
+            val file = directory.walkTopDown().single { it.isFile && it.name.endsWith(".json") }
+            // As a schema-3 build wrote it, its mask rounded straight across the threshold.
+            val text = file.readText()
+            check("\"version\":4" in text)
+            file.writeText(text.replace("\"version\":4", "\"version\":3"))
+
+            assertNull(AnalysisStore { directory }.load("t"))
+            assertFalse(file.exists())
+        }
+    }
 
     @Test
     fun anOpeningGridKeepsItsConfidenceExactlyAcrossAReload() {
