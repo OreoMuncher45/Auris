@@ -87,6 +87,8 @@ internal class SwipeMotion(val track: QueueTrack) {
     var committing by mutableStateOf(false)
     /** The released edit has been handed to the queue (or refused); set once. */
     var dispatched = false
+    /** Which opening of the queue the swipe was released in; see [QueueSwipeRow]'s `opening`. */
+    var releasedIn = 0
     var dragging = false
     var armed = false
 }
@@ -110,7 +112,8 @@ private class SwipeHolder {
     var enabled = false
     var env: QueueSwipeEnv? = null
     var canCommit: (QueueTrack, QueueSwipeAction) -> Boolean = { _, _ -> false }
-    var onCommit: (QueueTrack, QueueSwipeAction) -> Boolean = { _, _ -> false }
+    var onCommit: (QueueTrack, QueueSwipeAction, Int) -> Boolean = { _, _, _ -> false }
+    var opening: () -> Int = { 0 }
     var job: Job? = null
     var generation = 0
 }
@@ -131,7 +134,14 @@ internal fun QueueSwipeRow(
     enabled: Boolean,
     env: QueueSwipeEnv,
     canCommit: (QueueTrack, QueueSwipeAction) -> Boolean,
-    onCommit: (QueueTrack, QueueSwipeAction) -> Boolean,
+    /** The edit, with the [opening] its swipe was released in. */
+    onCommit: (QueueTrack, QueueSwipeAction, Int) -> Boolean,
+    /**
+     * Which opening of the queue this is, read live: a released swipe hands
+     * the one it was released in to [onCommit], so an edit landing after the
+     * queue closed (and perhaps opened again) can tell.
+     */
+    opening: () -> Int = { 0 },
     modifier: Modifier = Modifier,
     content: @Composable (interactive: Boolean) -> Unit,
 ) {
@@ -144,6 +154,7 @@ internal fun QueueSwipeRow(
     holder.env = env
     holder.canCommit = canCommit
     holder.onCommit = onCommit
+    holder.opening = opening
     val ltr = LocalLayoutDirection.current == LayoutDirection.Ltr
 
     fun actionAt(offset: Float): QueueSwipeAction =
@@ -159,7 +170,7 @@ internal fun QueueSwipeRow(
         motion.dispatched = true
         return holder.enabled && holder.canCommit(motion.track, action) &&
             try {
-                holder.onCommit(motion.track, action)
+                holder.onCommit(motion.track, action, motion.releasedIn)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -175,6 +186,7 @@ internal fun QueueSwipeRow(
         val action = actionAt(motion.offset)
         val commit = !cancelled && holder.enabled && width > 0f &&
             abs(motion.offset) >= width * COMMIT_FRACTION && holder.canCommit(motion.track, action)
+        if (commit) motion.releasedIn = holder.opening()
         val generation = ++holder.generation
         val quick = (holder.env ?: env).reduceAnimation
         holder.job?.cancel()
@@ -256,11 +268,11 @@ internal fun QueueSwipeRow(
                     customActions = listOf(
                         CustomAccessibilityAction(env.removeLabel) {
                             holder.canCommit(track, QueueSwipeAction.REMOVE) &&
-                                holder.onCommit(track, QueueSwipeAction.REMOVE)
+                                holder.onCommit(track, QueueSwipeAction.REMOVE, holder.opening())
                         },
                         CustomAccessibilityAction(env.queueLabel) {
                             holder.canCommit(track, QueueSwipeAction.QUEUE) &&
-                                holder.onCommit(track, QueueSwipeAction.QUEUE)
+                                holder.onCommit(track, QueueSwipeAction.QUEUE, holder.opening())
                         },
                     )
                 }

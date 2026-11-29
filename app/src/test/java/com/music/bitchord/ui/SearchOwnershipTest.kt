@@ -210,5 +210,7 @@ class SearchOwnershipTest {
         assertFalse(typingSignInEnds(shown = true, needsSignIn = false, query = " ", submitted = false))
         assertFalse(typingSignInEnds(shown = true, needsSignIn = false, query = "song", submitted = true))
         assertFalse(typingSignInEnds(shown = false, needsSignIn = false, query = "song", submitted = false))
+        // Under Spotify (or the device Library) YouTube's typeahead never restarts.
+        assertFalse(typingSignInEnds(shown = true, needsSignIn = false, query = "song", submitted = false, youTubeSource = false))
     }
 }

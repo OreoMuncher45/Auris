@@ -3,6 +3,7 @@ package com.music.bitchord.ui.player
 import com.music.bitchord.data.model.Song
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -34,5 +35,16 @@ class QueueLateSwipeUndoTest {
         val (editing, _) = editing()
         assertTrue(editing.removeBySwipe(2, song, stillOpen = true))
         assertNotNull(editing.undo)
+    }
+
+    @Test
+    fun aSwipeReleasedBeforeACloseOffersNoUndoEvenIfTheQueueReopensBeforeItLands() {
+        // Released in opening 0; the queue closed (opening 1) and is open again.
+        assertFalse(swipeUndoBelongsHere(open = true, releasedIn = 0, opening = 1))
+        assertFalse(swipeUndoBelongsHere(open = false, releasedIn = 0, opening = 0))
+        assertTrue(swipeUndoBelongsHere(open = true, releasedIn = 1, opening = 1))
+        val (editing, _) = editing()
+        editing.removeBySwipe(2, song, stillOpen = swipeUndoBelongsHere(open = true, releasedIn = 0, opening = 1))
+        assertNull(editing.undo)
     }
 }

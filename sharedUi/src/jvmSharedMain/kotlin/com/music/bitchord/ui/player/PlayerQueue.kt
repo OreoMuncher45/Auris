@@ -263,6 +263,13 @@ internal fun splitQueue(queue: List<Song>, currentIndex: Int): QueueTracks {
     return QueueTracks(track(currentIndex, "np"), user, context, autoplay)
 }
 
+/**
+ * Whether a swipe's edit, landing now, may offer Undo: only in the opening of
+ * the queue it was released in — not once it has closed, nor in a later
+ * opening it was never part of.
+ */
+internal fun swipeUndoBelongsHere(open: Boolean, releasedIn: Int, opening: Int): Boolean = open && releasedIn == opening
+
 /** Placement-only item motion; see [QUEUE_ROW_MOTION]. */
 private fun LazyItemScope.queueMotion(): Modifier =
     Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null, placementSpec = QUEUE_ROW_MOTION)
@@ -282,7 +289,9 @@ private class QueueRowScope(
     val swipeEnv: QueueSwipeEnv?,
     val swipesEnabled: Boolean,
     val canCommitSwipe: (QueueTrack, QueueSwipeAction) -> Boolean,
-    val commitSwipe: (QueueTrack, QueueSwipeAction) -> Boolean,
+    val commitSwipe: (QueueTrack, QueueSwipeAction, Int) -> Boolean,
+    /** Which opening of the queue this is; see [QueueSwipeRow]. */
+    val opening: () -> Int,
 )
 
 /** The live queue, in the player itself. */
@@ -365,8 +374,11 @@ internal fun InlineQueue(
         if (!belongs && editing?.undo === undoOffer) editing?.undo = null
     }
     // Closing the queue ends a selection and the Undo offer, as leaving it does.
+    // Counts closings: a swipe released before one belongs to an opening that is over.
+    val openings = remember { IntArray(1) }
     LaunchedEffect(open) {
         if (!open) {
+            openings[0]++
             selection.clear()
             editing?.undo = null
         }
@@ -416,14 +428,18 @@ internal fun InlineQueue(
                 }
             }
         }
-        val commit: (QueueTrack, QueueSwipeAction) -> Boolean = commit@{ original, action ->
+        val commit: (QueueTrack, QueueSwipeAction, Int) -> Boolean = commit@{ original, action, releasedIn ->
             if (!canCommit(original, action)) return@commit false
             val live = resolve(original) ?: return@commit false
             when (action) {
                 QueueSwipeAction.REMOVE -> {
                     val host = editing
                     if (host != null) {
-                        host.removeBySwipe(live.timelineIndex, live.song, stillOpen = latestOpen)
+                        host.removeBySwipe(
+                            live.timelineIndex,
+                            live.song,
+                            stillOpen = swipeUndoBelongsHere(latestOpen, releasedIn, openings[0]),
+                        )
                     } else {
                         onRemove(live.timelineIndex)
                         true
@@ -443,6 +459,7 @@ internal fun InlineQueue(
             swipesEnabled = swipesEnabled,
             canCommitSwipe = canCommit,
             commitSwipe = commit,
+            opening = { openings[0] },
         )
     }
     // The bars floated over the foot of the list; the list keeps clear of them.
@@ -691,6 +708,7 @@ private fun LazyListScope.queueSection(
                 env = swipeEnv,
                 canCommit = scope.canCommitSwipe,
                 onCommit = scope.commitSwipe,
+                opening = scope.opening,
                 modifier = motion,
             ) { interactive ->
                 InlineQueueRow(

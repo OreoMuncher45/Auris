@@ -63,6 +63,7 @@ import com.music.bitchord.data.lyrics.LyricsRepository
 import com.music.bitchord.data.lyrics.LyricsSource
 import com.music.bitchord.data.settings.AppSettings
 import com.music.bitchord.data.sources.mornye.SflxCatalog
+import com.music.bitchord.ui.components.menu.LocalMenuInteractive
 import com.music.bitchord.ui.player.edgeScrollSpeed
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.materials.ExperimentalHazeMaterialsApi
@@ -233,7 +234,7 @@ fun LyricsSourcesDialog(
  * state ran past the card's width and over its own edge.
  */
 @Composable
-private fun PaxSenixApiKeyRow(configured: Boolean, onClick: () -> Unit) {
+internal fun PaxSenixApiKeyRow(configured: Boolean, onClick: () -> Unit) {
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     Row(
@@ -243,7 +244,10 @@ private fun PaxSenixApiKeyRow(configured: Boolean, onClick: () -> Unit) {
             .background(
                 if (pressed) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.09f) else Color.Transparent,
             )
+            // Inert while the dialog leaves, like the actions: a tap then
+            // would open the key dialog inside content that is going.
             .clickable(
+                enabled = LocalMenuInteractive.current,
                 indication = null,
                 interactionSource = interactionSource,
                 onClick = onClick,
@@ -290,6 +294,7 @@ private fun SyllableSyncToggle(checked: Boolean, onToggle: () -> Unit) {
                 if (pressed) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.09f) else Color.Transparent,
             )
             .clickable(
+                enabled = LocalMenuInteractive.current,
                 indication = null,
                 interactionSource = interactionSource,
                 onClick = onToggle,
