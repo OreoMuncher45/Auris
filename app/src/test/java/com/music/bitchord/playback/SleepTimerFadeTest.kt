@@ -379,6 +379,11 @@ class SleepTimerFadeTest {
         override fun restoreLater(level: Double) {
             restoredLater += level
         }
+
+        var accepted = 0
+        override fun restoreAccepted() {
+            accepted++
+        }
     }
 
     @Test
@@ -406,5 +411,50 @@ class SleepTimerFadeTest {
         assertFalse("the track moved on while the standby aligned", versionSwapStillCurrent(true, 3, 4, "a", "b"))
         assertFalse("same index, another entry", versionSwapStillCurrent(true, 3, 3, "a", "b"))
         assertFalse("the players were rebuilt", versionSwapStillCurrent(false, 3, 3, "a", "a"))
+    }
+
+    @Test
+    fun theFadeSwitchAppliesToATimerAlreadyRunning() = runTest {
+        val fade = kotlinx.coroutines.flow.MutableStateFlow(false)
+        val seen = mutableListOf<SleepTimer.Schedule?>()
+        val job = launch { SleepTimer.schedule(fade).collect { seen += it } }
+        try {
+            // Let the collector start, so it sees "no timer" first.
+            runCurrent()
+            SleepTimer.deadline.value = 900_000L
+            runCurrent()
+            fade.value = true
+            runCurrent()
+            fade.value = false
+            runCurrent()
+            assertEquals(
+                listOf(
+                    null,
+                    SleepTimer.Schedule(900_000L, 0L),
+                    SleepTimer.Schedule(900_000L, SleepTimer.FADE_OUT_DURATION_MS),
+                    SleepTimer.Schedule(900_000L, 0L),
+                ),
+                seen,
+            )
+        } finally {
+            job.cancel()
+            SleepTimer.deadline.value = null
+        }
+    }
+
+    @Test
+    fun anAcceptedRestoreSettlesWhatWasWaitingAndARefusedOneDoesNot() = runTest {
+        // Fade steps succeed at lower levels, then the restore is accepted.
+        val ok = LateReceiver(level = 0.6, answers = mutableListOf())
+        SleepTimer.fadeOutCast(ok, 2_000L, 500L, { testScheduler.currentTime }, { true }, { true }, { true })
+        assertEquals("settled once, by the restore only", 1, ok.accepted)
+        assertTrue(ok.restoredLater.isEmpty())
+
+        // Every restore refused: kept for later, nothing settled.
+        val answers = MutableList(5) { true }.apply { addAll(List(SleepTimer.CAST_RESTORE_ATTEMPTS) { false }) }
+        val refused = LateReceiver(level = 0.6, answers = answers)
+        SleepTimer.fadeOutCast(refused, 2_000L, 500L, { testScheduler.currentTime }, { true }, { true }, { true })
+        assertEquals(0, refused.accepted)
+        assertEquals(listOf(0.6), refused.restoredLater)
     }
 }
