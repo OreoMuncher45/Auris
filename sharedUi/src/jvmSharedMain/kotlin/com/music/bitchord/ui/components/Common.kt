@@ -377,6 +377,9 @@ fun SongRow(
  * Shared by [SongRow] and the live-search rows, so a row typed into view
  * swipes exactly like one in the full results.
  */
+/** How far a row must travel, as a share of its width, for a swipe to queue it. */
+private const val SWIPE_TO_QUEUE_FRACTION = 0.45f
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SwipeToQueueBox(
@@ -389,20 +392,26 @@ fun SwipeToQueueBox(
     var boxWidth by remember { mutableFloatStateOf(0f) }
 
     val currentOnSwipeToQueue by rememberUpdatedState(onSwipeToQueue)
+    // Once per swipe: Material can confirm the same release twice (as the drag
+    // ends, and again as it settles). Cleared when the row is back at rest.
+    val queuedThisSwipe = remember { booleanArrayOf(false) }
 
     val swipeState = rememberSwipeToDismissBoxState(
         confirmValueChange = { value ->
-            if (value != SwipeToDismissBoxValue.Settled) {
+            if (value != SwipeToDismissBoxValue.Settled && !queuedThisSwipe[0]) {
                 val offset = try { swipeStateHolder.value?.requireOffset() ?: 0f } catch (e: Exception) { 0f }
-                // Only queue if the physical drag reached half the box width, ignoring short accidental flings.
-                if (abs(offset) >= boxWidth * 0.45f) {
+                // Only queue if the physical drag reached the commit line, ignoring short accidental flings.
+                if (abs(offset) >= boxWidth * SWIPE_TO_QUEUE_FRACTION) {
+                    queuedThisSwipe[0] = true
                     haptics.play(Haptic.Select)
                     currentOnSwipeToQueue()
                 }
             }
             false // never actually dismiss; snap back
         },
-        positionalThreshold = { distance -> distance * 0.5f },
+        // The same line as the tick and the check above: a release the tick
+        // promised is a release Material sends on, not one it settles back from.
+        positionalThreshold = { distance -> distance * SWIPE_TO_QUEUE_FRACTION },
     )
     swipeStateHolder.value = swipeState
 
@@ -412,7 +421,7 @@ fun SwipeToQueueBox(
     // let go now and it queues.
     LaunchedEffect(swipeState, boxWidth) {
         if (boxWidth <= 0f) return@LaunchedEffect
-        val armAt = boxWidth * 0.45f
+        val armAt = boxWidth * SWIPE_TO_QUEUE_FRACTION
         var armed = false
         snapshotFlow { try { swipeState.requireOffset() } catch (e: Exception) { 0f } }
             .collect { offset ->
@@ -427,6 +436,8 @@ fun SwipeToQueueBox(
                     // queue, and that must not buzz the same gesture twice.
                     armed && travelled < armAt * 0.8f -> armed = false
                 }
+                // Back at rest: the next swipe may queue again.
+                if (travelled < 1f) queuedThisSwipe[0] = false
             }
     }
 

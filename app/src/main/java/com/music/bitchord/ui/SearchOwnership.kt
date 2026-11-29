@@ -9,7 +9,16 @@ import java.util.concurrent.atomic.AtomicLong
  * answers from the signed-in account — the [Innertube.listenerGeneration] it
  * was asked under.
  */
-internal data class SearchTicket(val id: Long, val credentials: Long?)
+internal data class SearchTicket(
+    val id: Long,
+    val credentials: Long?,
+    /**
+     * The listener a Library search was asked as, read once with
+     * [credentials]: what its cached answer is stamped with, never the
+     * listener at the moment the answer lands.
+     */
+    val stamp: Innertube.ListenerStamp? = null,
+)
 
 /**
  * Decides whether a search answer may still be put on screen.
@@ -23,12 +32,17 @@ internal data class SearchTicket(val id: Long, val credentials: Long?)
  */
 internal class SearchOwnership(
     private val listenerGeneration: () -> Long = { Innertube.listenerGeneration },
+    private val listenerStamp: () -> Innertube.ListenerStamp = { Innertube.listenerStamp() },
 ) {
     private val newest = AtomicLong(0L)
 
     /** A new search: every one before it is superseded. */
-    fun issue(filter: SearchFilter): SearchTicket =
-        SearchTicket(newest.incrementAndGet(), if (filter.requiresAuth) listenerGeneration() else null)
+    fun issue(filter: SearchFilter): SearchTicket {
+        val id = newest.incrementAndGet()
+        if (!filter.requiresAuth) return SearchTicket(id, null)
+        val stamp = listenerStamp()
+        return SearchTicket(id, listenerGeneration(), stamp)
+    }
 
     /** Nothing asked for so far may land any more. */
     fun supersede() {
