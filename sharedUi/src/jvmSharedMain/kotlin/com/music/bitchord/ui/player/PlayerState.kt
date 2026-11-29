@@ -178,8 +178,12 @@ internal class PlayerArtwork(
 
     /** The decoded [cover], and the mix it landed during, if one was under way. */
     internal fun noteDecodedCover(cover: DecodedAutoMixCover?, duringMix: Long?) {
+        // A repeat of the pixels already here (a remounted painter's Success)
+        // keeps their tag: decoded before a mix, they stay that mix's
+        // outgoing cover rather than being taken for a decode during it.
+        val repeat = cover?.cacheKey != null && cover.cacheKey == decodedCover?.cacheKey
         decodedCover = cover
-        decodedDuringMix = duringMix
+        if (!repeat) decodedDuringMix = duringMix
     }
 
     fun decodedCoverBefore(generation: Long): DecodedAutoMixCover? =
