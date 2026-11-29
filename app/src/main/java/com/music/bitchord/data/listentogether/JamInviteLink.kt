@@ -19,7 +19,6 @@ object JamInviteLink {
     const val ORIGIN = "https://bitchord.kushagrasingh.in"
 
     private const val EXTRA_CONSUMED = "bitchord.jamInviteConsumed"
-    private const val HOST = "bitchord.kushagrasingh.in"
     private const val CUSTOM_SCHEME = "bitchord"
     private const val CUSTOM_HOST = "party"
 
@@ -53,29 +52,28 @@ object JamInviteLink {
      * 2. https://bitchord.kushagrasingh.in/invite/<CODE>?server=<SERVER>
      */
     fun parseInvite(value: String?): ParsedJamInvite? {
-        val uri = runCatching { URI(value ?: return null) }.getOrNull() ?: return null
-        val scheme = uri.scheme?.lowercase() ?: return null
-        val host = uri.host?.lowercase() ?: return null
+        if (value == null) return null
+
+        // 1. Official web domain: https://bitchord.kushagrasingh.in/invite/<CODE>
+        // The code is read by the shared parser itself, so a link resolves to the same code here
+        // as on desktop, and a link it refuses is refused here too.
+        JamInvite.parse(value)?.let { code ->
+            val query = value.trim().substringAfter('?', "").substringBefore('#')
+            return ParsedJamInvite(code = code, serverUrl = serverOf(query))
+        }
+
+        // 2. Custom scheme: bitchord://party/<CODE> or bitchord://party?code=<CODE>
+        val uri = runCatching { URI(value) }.getOrNull() ?: return null
+        if (uri.scheme?.lowercase() != CUSTOM_SCHEME || uri.host?.lowercase() != CUSTOM_HOST) return null
         val query = uri.rawQuery
-        val server = extractQueryParam(query, "server")?.let { sanitizeServerUrl(it) }
-
-        // 1. Custom scheme: bitchord://party/<CODE> or bitchord://party?code=<CODE>
-        if (scheme == CUSTOM_SCHEME && host == CUSTOM_HOST) {
-            val pathPart = uri.path.orEmpty().trim('/').takeIf { it.isNotBlank() }
-            val candidate = pathPart ?: extractQueryParam(query, "code") ?: return null
-            val code = cleanCode(candidate) ?: return null
-            return ParsedJamInvite(code = code, serverUrl = server)
-        }
-
-        // 2. Official web domain: https://bitchord.kushagrasingh.in/invite/<CODE>
-        if (scheme == "https" && host == HOST) {
-            val match = INVITE_PATH.matchEntire(uri.path.orEmpty()) ?: return null
-            val code = match.groupValues[1].uppercase()
-            return ParsedJamInvite(code = code, serverUrl = server)
-        }
-
-        return null
+        val pathPart = uri.path.orEmpty().trim('/').takeIf { it.isNotBlank() }
+        val candidate = pathPart ?: extractQueryParam(query, "code") ?: return null
+        val code = cleanCode(candidate) ?: return null
+        return ParsedJamInvite(code = code, serverUrl = serverOf(query))
     }
+
+    private fun serverOf(query: String?): String? =
+        extractQueryParam(query, "server")?.let { sanitizeServerUrl(it) }
 
     fun url(code: String, customServer: String? = null): String {
         val base = customServer?.trim()?.trimEnd('/')
@@ -115,9 +113,13 @@ object JamInviteLink {
         }
     }
 
+    /**
+     * A scheme link's code, ASCII separators ("ABC-123") dropped. Any non-ASCII character refuses
+     * the code rather than being dropped or upper-cased into ASCII, as [JamInvite.code] refuses it.
+     */
     private fun cleanCode(raw: String): String? {
-        val cleaned = raw.filter { it.isLetterOrDigit() }.uppercase()
-        return if (cleaned.length == ListenTogether.CODE_LENGTH) cleaned else null
+        if (raw.any { it.code >= 0x80 }) return null
+        return JamInvite.code(raw.filter { it in 'A'..'Z' || it in 'a'..'z' || it in '0'..'9' })
     }
 
     private fun extractQueryParam(query: String?, paramName: String): String? {
@@ -141,8 +143,4 @@ object JamInviteLink {
         if (uri.host.isNullOrBlank()) return null
         return withScheme
     }
-
-    // Case-insensitive, as the shared JamInvite.parse is: both apps must read a link the same way.
-    private val INVITE_PATH = Regex("""/invite/([A-Za-z0-9]{${ListenTogether.CODE_LENGTH}})""", RegexOption.IGNORE_CASE)
 }
-

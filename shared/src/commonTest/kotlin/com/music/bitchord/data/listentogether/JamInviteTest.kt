@@ -63,11 +63,28 @@ class JamInviteTest {
     }
 
     @Test
-    fun `the code is checked after it is upper-cased, not before`() {
-        // Six characters as typed, seven once "ß" upper-cases to "SS": refused, not returned long.
+    fun `a non-ascii character that upper-cases into ascii is refused, not normalised`() {
+        // "ß" upper-cases to "SS", the "ﬁ" ligature to "FI", the long s "ſ" to "S".
         assertNull(JamInvite.parse("${JamInvite.ORIGIN}/invite/\u00DFabcde"))
-        // Five as typed, six upper-cased: the normalised code is what is judged.
-        assertEquals("SSABCD", JamInvite.parse("${JamInvite.ORIGIN}/invite/\u00DFabcd"))
+        assertNull(JamInvite.parse("${JamInvite.ORIGIN}/invite/\u00DFabcd"))
+        assertNull(JamInvite.parse("${JamInvite.ORIGIN}/invite/\uFB01abcd"))
+        assertNull(JamInvite.parse("${JamInvite.ORIGIN}/invite/\u017Fabcde"))
+    }
+
+    @Test
+    fun `the origin matches case-insensitively in ascii only`() {
+        // Kotlin's ignoreCase alone would match the long s to "s" and the Kelvin sign to "k".
+        assertNull(JamInvite.parse("http\u017F://bitchord.kushagrasingh.in/invite/ABC123"))
+        assertNull(JamInvite.parse("https://bitchord.\u212Aushagrasingh.in/invite/ABC123"))
+    }
+
+    @Test
+    fun `code accepts exactly six ascii letters and digits`() {
+        assertEquals("AB12CD", JamInvite.code("ab12cd"))
+        assertNull(JamInvite.code("AB12C"))
+        assertNull(JamInvite.code("AB12CDE"))
+        assertNull(JamInvite.code("AB-2CD"))
+        assertNull(JamInvite.code("\u212AB12CD"))
     }
 
     @Test
