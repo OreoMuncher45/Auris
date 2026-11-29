@@ -209,6 +209,20 @@ class ReplayBestPartTest {
         assertEquals(40_000L, BestPart.chorusMs(song, durationMs = 180_000))
     }
 
+    /** The same, for combining marks outside the basic plane (two UTF-16 chars each). */
+    @Test
+    fun `lines differing only in a supplementary-plane mark are different lines`() {
+        val song = listOf(
+            LyricLine(10_000, "glagol\uD838\uDC00"),
+            LyricLine(20_000, "glagol\uD838\uDC01"),
+            LyricLine(30_000, "Walking down the empty street"),
+            LyricLine(40_000, "Come back to me"),
+            LyricLine(70_000, "Lights are fading out of view"),
+            LyricLine(90_000, "Come back to me"),
+        )
+        assertEquals(40_000L, BestPart.chorusMs(song, durationMs = 180_000))
+    }
+
     @Test
     fun `a line's head and tail occurrences do not count towards it`() {
         val song = listOf(

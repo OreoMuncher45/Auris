@@ -284,9 +284,16 @@ object BestPart {
      * of Hindi or Telugu script are marks, and without them "तेरा" and "तेरे"
      * would be one line.
      */
-    private fun normalize(text: String) = text.lowercase().filter { it.isLetterOrDigit() || it.isMark() }
+    private fun normalize(text: String): String {
+        val lower = text.lowercase()
+        // By code point, not by UTF-16 char: a letter or mark outside the
+        // basic plane is two chars, neither of which is a letter or a mark.
+        return buildString(lower.length) {
+            lower.codePoints().forEach { cp -> if (Character.isLetterOrDigit(cp) || isMark(cp)) appendCodePoint(cp) }
+        }
+    }
 
-    private fun Char.isMark(): Boolean = when (Character.getType(this).toByte()) {
+    private fun isMark(codePoint: Int): Boolean = when (Character.getType(codePoint).toByte()) {
         Character.NON_SPACING_MARK, Character.COMBINING_SPACING_MARK, Character.ENCLOSING_MARK -> true
         else -> false
     }
