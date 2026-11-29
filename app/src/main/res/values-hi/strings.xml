@@ -1665,6 +1665,7 @@
     <string name="automix_model_download">डाउनलोड करें (%1$d MB)</string>
     <string name="automix_model_ready">डाउनलोड हो गया, इस डिवाइस पर %1$d MB ले रहा है।</string>
     <string name="automix_models_failed">मॉडल डाउनलोड नहीं हो सका। अपना कनेक्शन जांचें और फिर से कोशिश करें।</string>
+    <string name="automix_model_delete_failed">पूरा मॉडल डिलीट नहीं हो सका। उसका कुछ हिस्सा अभी भी जगह ले रहा है; फिर से कोशिश करें।</string>
     <string name="automix_model_delete_title">Automix मॉडल हटाएं?</string>
     <string name="automix_model_delete_warning">इससे %1$d MB खाली होंगे और Automix बंद हो जाएगा। Automix फिर से चालू करने पर मॉडल दोबारा डाउनलोड होगा।</string>
     <string name="song_info">गाने की जानकारी</string>

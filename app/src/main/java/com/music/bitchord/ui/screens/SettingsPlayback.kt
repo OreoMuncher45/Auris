@@ -190,7 +190,8 @@ internal fun PlaybackSettings(
                     title = automixModelTitle,
                     subtitle = stringResource(
                         R.string.automix_models_downloading,
-                        modelMb,
+                        // This transfer's size: a Retry fetches only what is missing.
+                        (model.bytes / 1_000_000).toInt(),
                         (model.fraction * 100).toInt(),
                     ),
                 )
@@ -214,6 +215,21 @@ internal fun PlaybackSettings(
                     subtitleContent = {
                         SubtitleWithAction(
                             stringResource(R.string.automix_model_ready, modelMb),
+                            stringResource(R.string.delete),
+                            actionColor = MaterialTheme.colorScheme.error,
+                        )
+                    },
+                    onClick = { confirmDeleteAutomixModel = true },
+                    trailing = {},
+                )
+                // Part of the model is still on disk: say so, and keep Delete
+                // on offer rather than Download.
+                AutomixModels.State.DeleteFailed -> SettingsRow(
+                    icon = Icons.Rounded.DownloadDone,
+                    title = automixModelTitle,
+                    subtitleContent = {
+                        SubtitleWithAction(
+                            stringResource(R.string.automix_model_delete_failed),
                             stringResource(R.string.delete),
                             actionColor = MaterialTheme.colorScheme.error,
                         )

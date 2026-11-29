@@ -52,6 +52,20 @@ class AdvancedAutomixPlannerTest {
     )
 
     @Test
+    fun aModellessAnalysisPlansAPlainCrossfadeNotAFilterMix() {
+        // A DSP-only estimate, capped under the beat-match bar but above the DJ
+        // floor: it used to reach the filter sweep.
+        val current = track("a", 120.0, "C major", vocal = 0.2).copy(beatConfidence = 0.5, modelless = true)
+        val next = track("b", 122.0, "C major", vocal = 0.2)
+        assertEquals(TransitionTier.PLAIN_CROSSFADE, assessTransitionTier(current, next, advanced = true).tier)
+        assertEquals(TransitionStyle.EQUAL_POWER, plan(current, next, advanced = true).transitionStyle)
+        assertEquals(TransitionStyle.EQUAL_POWER, plan(next, current, advanced = true).transitionStyle)
+        // The same pair measured with the models keeps its planner output.
+        val measured = current.copy(modelless = false)
+        assertNotEquals(TransitionTier.PLAIN_CROSSFADE, assessTransitionTier(measured, next, advanced = true).tier)
+    }
+
+    @Test
     fun offLeavesEveryPlanAsItWas() {
         val current = track("a", 120.0, "C major", vocal = 0.9)
         val next = track("b", 94.0, "F♯ major", vocal = 0.9)
