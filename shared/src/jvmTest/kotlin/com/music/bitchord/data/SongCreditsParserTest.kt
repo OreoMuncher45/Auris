@@ -159,4 +159,25 @@ class SongCreditsParserTest {
         )
         assertEquals("MPTC_a", browseId(SongCreditsRepository.findCreditsEndpoint(next, "aaaaaaaaaaa")))
     }
+
+    @Test
+    fun parsesAShelfWhoseHeaderAndRowsAreWrappedInRenderers() {
+        val page = Json.parseToJsonElement(
+            """
+            {"contents":{"musicCarouselShelfRenderer":{
+              "header":{"musicCarouselShelfBasicHeaderRenderer":{"title":{"runs":[{"text":"Producers"}]}}},
+              "contents":[
+                {"musicResponsiveListItemRenderer":{"flexColumns":[
+                  {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Pritam"}]}}}]}},
+                {"musicResponsiveListItemRenderer":{"flexColumns":[
+                  {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Sachin-Jigar"}]}}}]}}
+              ]
+            }}}
+            """.trimIndent()
+        )
+
+        val credits = SongCreditsRepository.parseCreditsPage(page)
+
+        assertEquals(listOf(SongCredit("Producers", listOf("Pritam", "Sachin-Jigar"))), credits)
+    }
 }

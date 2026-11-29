@@ -218,8 +218,11 @@ private fun splitQueue(queue: List<Song>, currentIndex: Int): QueueTracks {
     // existed) fall back to the song plus how many times it has come up so far
     // — never its position, which changes on every swap and would end the drag.
     val seen = HashMap<String, Int>()
+    // Entry-less copies only: a copy with an entry id is never mistaken for one.
+    val entryless = HashMap<String, Int>()
     val occurrence = IntArray(queue.size) { i ->
         val id = queue[i].videoId
+        if (queue[i].queueEntryId == null) entryless[id] = (entryless[id] ?: 0) + 1
         seen.getOrDefault(id, 0).also { seen[id] = it + 1 }
     }
     fun track(index: Int, prefix: String): QueueTrack {
@@ -227,7 +230,7 @@ private fun splitQueue(queue: List<Song>, currentIndex: Int): QueueTracks {
         val entry = song.queueEntryId
         return QueueTrack(
             index, song, prefix + "_" + (entry ?: "${song.videoId}#${occurrence[index]}"),
-            copies = if (entry == null) seen[song.videoId] ?: 0 else 0,
+            copies = if (entry == null) entryless[song.videoId] ?: 0 else 0,
         )
     }
     val user = ArrayList<QueueTrack>()
@@ -293,6 +296,11 @@ internal fun InlineQueue(
      * able to offer a screen that answers nothing.
      */
     onOpenSearch: (() -> Unit)? = null,
+    /**
+     * Whether the queue is open. A pane that stays composed after it closes
+     * (the portrait one) ends its selection and Undo offer on the close.
+     */
+    open: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val listState = rememberLazyListState()
@@ -335,6 +343,13 @@ internal fun InlineQueue(
         val live = HashSet<String>(queue.size * 2)
         queue.forEach { live += QueueEdits.identity(it) }
         if (!removal.belongsTo(live) && editing?.undo === undoOffer) editing?.undo = null
+    }
+    // Closing the queue ends a selection and the Undo offer, as leaving it does.
+    LaunchedEffect(open) {
+        if (!open) {
+            selection.clear()
+            editing?.undo = null
+        }
     }
     // Leaving the queue ends a selection, and the Undo offer with it.
     DisposableEffect(editing) {
@@ -386,8 +401,12 @@ internal fun InlineQueue(
             when (action) {
                 QueueSwipeAction.REMOVE -> {
                     val host = editing
-                    if (host != null) host.onSwipeRemove(live.timelineIndex, live.song) else onRemove(live.timelineIndex)
-                    true
+                    if (host != null) {
+                        host.onSwipeRemove(live.timelineIndex, live.song)
+                    } else {
+                        onRemove(live.timelineIndex)
+                        true
+                    }
                 }
                 QueueSwipeAction.QUEUE -> editing?.onSwipeToQueue(live.timelineIndex, live.song) == true
             }
@@ -559,7 +578,7 @@ internal fun InlineQueue(
                         .onSizeChanged { footerPx = it.height },
                 ) {
                     QueueUndoBar(editing, reduceAnimation)
-                    QueueSelectionFooter(selection, allRows, reduceAnimation) { targets, action ->
+                    QueueSelectionFooter(selection, allRows, reduceAnimation, controlsLocked) { targets, action ->
                         editing.onBulkAction(targets, action)
                     }
                 }
@@ -589,12 +608,19 @@ private fun QueueSelectionFooter(
     selection: QueueSelectionState,
     rows: List<QueueTrack>,
     reduceAnimation: Boolean,
+    locked: Boolean,
     onAction: (List<QueueEdits.Target>, QueueBulkAction) -> Unit,
 ) {
+    // Worked out only while the bar is up, and once per change of the ticks.
+    val anythingToDownload by remember(selection, rows) {
+        derivedStateOf { selection.active && selection.selected(rows).any { it.song.localUri == null } }
+    }
     QueueSelectionBar(
         visible = selection.active,
         enabled = selection.keys.isNotEmpty(),
         reduceAnimation = reduceAnimation,
+        editsEnabled = !locked,
+        downloadEnabled = anythingToDownload,
     ) { action ->
         // The rows' own songs travel with their indices: an index alone would
         // name whatever sits there by the time the host reads its queue.

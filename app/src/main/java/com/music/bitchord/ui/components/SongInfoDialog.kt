@@ -171,7 +171,8 @@ private fun SongInfoRow(label: String, value: String) {
             color = onSurface.copy(alpha = 0.6f),
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(0.45f, fill = false),
+            // Filled, so every value column starts and ends at the same place.
+            modifier = Modifier.weight(0.45f),
         )
         Spacer(Modifier.width(12.dp))
         Text(
