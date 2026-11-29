@@ -262,7 +262,7 @@ object AutomixModels {
                     // reads false until its combine first runs, and the
                     // install-time request at launch came in before that and
                     // fetched the models with offline mode on.
-                    offline = AppSettings.offlineMode.value || AppSettings.effectiveOffline.value,
+                    offline = offlineNow(),
                     downloadsAllowedNow = { AppSettings.downloadsAllowedNow },
                 )
             ) {
@@ -337,6 +337,11 @@ object AutomixModels {
             synchronized(lock) { failedAt = 0L }
             _state.value = State.Ready
             Log.i(TAG, "Automix models ready")
+        } catch (e: OfflineStop) {
+            // Not a failure: no cooldown and no retry timer. Turning offline
+            // mode off again asks for the models through [install]'s collector.
+            Log.i(TAG, "Automix model download stopped: offline mode on")
+            _state.value = if (ALL.all(::isPresent)) State.Ready else State.Missing
         } catch (e: Exception) {
             Log.w(TAG, "Automix model download failed", e)
             synchronized(lock) {
@@ -353,6 +358,12 @@ object AutomixModels {
             _state.value = State.Failed
         }
     }
+
+    /** Offline mode as [request] reads it: the manual switch, or the effective state once it has caught up. */
+    private fun offlineNow(): Boolean = AppSettings.offlineMode.value || AppSettings.effectiveOffline.value
+
+    /** A transfer stopped because offline mode came on; the partial file goes like any other. */
+    internal class OfflineStop : IOException("offline mode turned on")
 
     private fun fetch(model: Model, progress: (Long) -> Unit) {
         val target = fileFor(model) ?: return
@@ -371,6 +382,10 @@ object AutomixModels {
                         val buffer = ByteArray(64 * 1024)
                         var lastReport = 0L
                         while (true) {
+                            // Offline mode turned on mid-transfer: stop here,
+                            // between reads, rather than finish a download the
+                            // listener has just said not to make.
+                            if (offlineNow()) throw OfflineStop()
                             val n = input.read(buffer)
                             if (n < 0) break
                             output.write(buffer, 0, n)
