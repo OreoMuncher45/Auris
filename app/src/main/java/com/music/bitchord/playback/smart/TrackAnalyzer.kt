@@ -1311,7 +1311,8 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
                 .getOrThrow()
                 .filterIsInstance<SearchResult.Track>()
                 .map { it.song }
-            TrackMatcher.best(candidates, target)?.let { return it }
+            // Another artist's same-title upload would be measured as this track.
+            TrackMatcher.bestSharingArtist(candidates, target)?.let { return it }
         }
         return null
     }
