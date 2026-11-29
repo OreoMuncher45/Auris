@@ -153,4 +153,14 @@ class PlayerSkipMotionTest {
         assertEquals(3f, playerSkipTarget(cycles = 1.2f, target = target), 0f)
         assertEquals(3f, playerSkipTarget(cycles = 2f, target = 2f), 0f)
     }
+
+    @Test
+    fun `a click seen before the release is still answered on release`() {
+        // Click counted while the press flow still says pressed: keep it pending.
+        val whilePressed = pressCircleConsumedTrigger(consumed = 0, trigger = 1, pressed = true)
+        assertEquals(0, whilePressed)
+        // The release frame then sees the click and runs the minimum hold.
+        assertTrue(1 != whilePressed)
+        assertEquals(1, pressCircleConsumedTrigger(consumed = whilePressed, trigger = 1, pressed = false))
+    }
 }
