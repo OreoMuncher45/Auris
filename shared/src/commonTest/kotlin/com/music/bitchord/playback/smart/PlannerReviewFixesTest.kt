@@ -531,12 +531,15 @@ class PlannerReviewFixesTest {
         assertEquals(p.transitionEnd - p.transitionStart, p.fadeSeconds, 1e-9)
         // The incoming song sounds for the whole 6 s fade asked for, before the outgoing content ends.
         assertEquals(6.0, p.transitionEnd - (p.transitionStart + silence), 1e-9)
+        // The covered part is carried apart, so a short-track cap can't cut into it.
+        assertEquals(silence, p.coveredLeadInSeconds, 1e-9)
 
         // No cap, no lead-in to cover: the plain 6 s fade at the content end, cued where it sounds.
         val uncapped = plan(out, track(160.0).copy(audibleStartTime = 20.0, vocalProbability = 0.9))
         assertTrue("unmixable-pair" in uncapped.policyReasons, "reasons ${uncapped.policyReasons}")
         assertEquals(20.0, uncapped.incomingCueTime, 1e-9)
         assertEquals(6.0, uncapped.fadeSeconds, 1e-9)
+        assertEquals(0.0, uncapped.coveredLeadInSeconds, 1e-9)
     }
 
     @Test
@@ -555,6 +558,7 @@ class PlannerReviewFixesTest {
         assertEquals(p.transitionEnd - p.transitionStart, p.fadeSeconds, 1e-9)
         // The incoming song sounds for the whole 6 s fade asked for, before the mix-out anchor.
         assertEquals(6.0, p.transitionEnd - (p.transitionStart + silence), 1e-9)
+        assertEquals(silence, p.coveredLeadInSeconds, 1e-9)
 
         // No cap, no lead-in to cover: the plain 6 s fade, ending on the same anchor, cued where it sounds.
         val uncapped = plan(out, track(120.0).copy(beatConfidence = 0.0, audibleStartTime = 20.0, firstBeat = 20.0))

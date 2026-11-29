@@ -2235,7 +2235,12 @@ class CrossfadeController(
     }
 
     private fun effectiveFadeSpan(player: ExoPlayer): Long =
-        FadeSpan.effective(fadeMs, player.duration, incomingCueTimeMs)
+        FadeSpan.effective(
+            fadeMs,
+            player.duration,
+            incomingCueTimeMs,
+            ((planInFlight?.coveredLeadInSeconds ?: 0.0) * 1000).roundToLong(),
+        )
 
     /**
      * The crossfade proper.

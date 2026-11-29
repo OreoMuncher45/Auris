@@ -192,6 +192,13 @@ data class TransitionPlan(
     /** Where the incoming track's arrangement lands, on its own timeline. */
     val incomingHandoffTime: Double = 0.0,
     /**
+     * How much of the fade, at its start, plays over the incoming track's
+     * lead-in silence: a cue the skip cap moved before the audible start opens
+     * the fade that much earlier. The rest is the audible fade, which is what
+     * a short incoming track's cap may tighten; this part is never cut.
+     */
+    val coveredLeadInSeconds: Double = 0.0,
+    /**
      * The speed the incoming track plays at through the blend, to meet the
      * outgoing tempo: above 1 for a slower incoming song, below 1 for a faster
      * one (a trusted 120 to 130 BPM pair plays the incoming song at about
@@ -1668,7 +1675,8 @@ private fun planTransitionInner(
         val incomingCueTime = cappedIncomingCue(audibleStart, nextAnalysis, plainNextLength)
         // A cue the cap moved into the lead-in silence opens the fade that much
         // earlier, so the whole fade is heard over the incoming audio.
-        val transitionStart = max(0.0, mixAnchor - standardFade - coveredLeadIn(audibleStart, incomingCueTime))
+        val leadIn = coveredLeadIn(audibleStart, incomingCueTime)
+        val transitionStart = max(0.0, mixAnchor - standardFade - leadIn)
         val started = playbackTime >= transitionStart
         return TransitionPlan(
             shouldStart = started,
@@ -1678,6 +1686,7 @@ private fun planTransitionInner(
             fadeSeconds = mixAnchor - transitionStart,
             transitionStyle = TransitionStyle.EQUAL_POWER,
             incomingCueTime = incomingCueTime,
+            coveredLeadInSeconds = min(leadIn, mixAnchor - transitionStart),
             policyReasons = policy.reasons,
             reason = if (started) "smart-plain-crossfade" else "before-plain-crossfade-window",
         )
@@ -1698,7 +1707,8 @@ private fun planTransitionInner(
         // then opens that much earlier, so the incoming song is sounding by the
         // outgoing content end and the fade is heard over the incoming audio,
         // not into silence.
-        val transitionStart = max(0.0, finalMixAnchor - standardFade - coveredLeadIn(audibleStart, incomingCueTime))
+        val leadIn = coveredLeadIn(audibleStart, incomingCueTime)
+        val transitionStart = max(0.0, finalMixAnchor - standardFade - leadIn)
         val started = playbackTime >= transitionStart
         return capIncomingSkip(
             TransitionPlan(
@@ -1710,6 +1720,7 @@ private fun planTransitionInner(
                 transitionStyle = TransitionStyle.EQUAL_POWER,
                 incomingCueTime = incomingCueTime,
                 incomingHandoffTime = incomingCueTime,
+                coveredLeadInSeconds = min(leadIn, finalMixAnchor - transitionStart),
                 vocalOverlap = plannedVocalOverlap(
                     analysis = analysis,
                     nextAnalysis = nextAnalysis,

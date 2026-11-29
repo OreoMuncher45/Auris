@@ -12,6 +12,19 @@ class FadeSpanTest {
     }
 
     @Test
+    fun theShortTrackCapLimitsOnlyTheAudibleFadeNotTheCoveredLeadIn() {
+        // 40 s incoming, cued at 10 s, silent until 20 s: 10 s of covered lead-in
+        // plus the 6 s audible fade. A third of the 20 s heard after the audible
+        // start is 6.67 s, so the whole 16 s plays; capping the whole span to a
+        // third of what follows the cue (10 s) ended it as the audio began.
+        assertEquals(16_000L, FadeSpan.effective(fadeMs = 16_000L, incomingDurationMs = 40_000L, cueMs = 10_000L, coveredLeadInMs = 10_000L))
+        // A tighter track still caps the audible part, with the lead-in kept whole.
+        assertEquals(10_000L + 3_000L, FadeSpan.effective(fadeMs = 16_000L, incomingDurationMs = 29_000L, cueMs = 10_000L, coveredLeadInMs = 10_000L))
+        // No lead-in: the cap is as before.
+        assertEquals(2_000L, FadeSpan.effective(fadeMs = 9_000L, incomingDurationMs = 36_000L, cueMs = 30_000L, coveredLeadInMs = 0L))
+    }
+
+    @Test
     fun anUnknownIncomingDurationLeavesThePlannedSpan() {
         assertEquals(9_000L, FadeSpan.effective(fadeMs = 9_000L, incomingDurationMs = C.TIME_UNSET, cueMs = 0L))
         assertEquals(9_000L, FadeSpan.effective(fadeMs = 9_000L, incomingDurationMs = 0L, cueMs = 0L))
