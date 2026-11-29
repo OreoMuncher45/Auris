@@ -6,6 +6,7 @@ import android.util.Log
 import com.music.bitchord.data.Http
 import com.music.bitchord.data.settings.AppSettings
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -221,8 +222,16 @@ object AutomixModels {
             ALL.any { file.name.startsWith("${it.fileName}.unpack-") || file.name == "${it.fileName}.sha256" }
         }?.toList().orEmpty()
 
-    /** Whether any model file is on disk, whole or not: Delete still has something to free. */
-    fun anyOnDisk(): Boolean = ALL.any { fileFor(it)?.exists() == true }
+    /**
+     * Whether any model file is on disk, whole or not — a finished model, or
+     * the `.part` of one a stopped process was still writing: Delete still
+     * has something to free.
+     */
+    fun anyOnDisk(): Boolean = filesDir?.let(::anyOnDiskIn) ?: false
+
+    internal fun anyOnDiskIn(dir: File): Boolean = ALL.any { model ->
+        File(dir, model.fileName).exists() || File(dir, "${model.fileName}.part").exists()
+    }
 
     /** Where an extracted model records the digest of the weights it was unpacked from. */
     private fun digestFileOf(file: File): File = File(file.parentFile, "${file.name}.sha256")
@@ -301,21 +310,25 @@ object AutomixModels {
                     return
                 }
             }
-            job = scope.launch {
+            // Started only once it is [job], so its `finally` can never run
+            // before the assignment and see a job that is not itself.
+            val transfer = scope.launch(start = CoroutineStart.LAZY) {
                 try {
                     fetchMissing()
                 } finally {
-                    // After this job, not inside it: [request] sees it finished.
-                    val next = synchronized(lock) { pendingRequest.also { pendingRequest = null } }
-                    if (next != null) {
-                        val finished = coroutineContext[Job]
-                        scope.launch {
-                            finished?.join()
-                            request(force = next.first, explicit = next.second)
-                        }
+                    // Under the lock, in one step: the transfer stops counting
+                    // as running and the request kept meanwhile is taken. A
+                    // request after this sees no transfer and starts its own;
+                    // none can land in between and be left behind.
+                    val next = synchronized(lock) {
+                        job = null
+                        pendingRequest.also { pendingRequest = null }
                     }
+                    if (next != null) request(force = next.first, explicit = next.second)
                 }
             }
+            job = transfer
+            transfer.start()
         }
     }
 

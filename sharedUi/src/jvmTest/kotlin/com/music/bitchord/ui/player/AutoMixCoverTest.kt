@@ -173,6 +173,20 @@ class AutoMixCoverTest {
     }
 
     @Test
+    fun aPendingHoldEndsWhenItsMixIsAbandoned() {
+        val state = AutoMixCoverState({ cover() }, { cover() })
+        state.bind(outgoing, null, visual.copy(phase = AutoMixVisualPhase.ARMED))
+        state.bind(incoming, null, visual)
+        assertTrue(state.holdsCover())
+        // Its own ARMED, sent again, keeps it...
+        state.update(visual.copy(phase = AutoMixVisualPhase.ARMED))
+        assertTrue(state.holdsCover())
+        // ...but no mix at all ends it.
+        state.update(null)
+        assertFalse(state.holdsCover())
+    }
+
+    @Test
     fun aGateThatSkipsTheGenerationLeavesTheArtworkAlone() {
         val state = AutoMixCoverState({ cover() }, { cover() })
         val skipped = AutoMixArtworkGate(enabled = true, skipThrough = visual.generation)
