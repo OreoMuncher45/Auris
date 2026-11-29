@@ -166,6 +166,26 @@ class ReplayBestPartTest {
         assertNull(BestPart.chorusMs(verses, durationMs = 180_000))
     }
 
+    /**
+     * A line sung four times in the opening five seconds and the closing
+     * half minute outnumbers a chorus heard twice in between. Only lines a
+     * clip may start on set the count, so the chorus is still found.
+     */
+    @Test
+    fun `a line repeated only at the head and tail does not hide the chorus`() {
+        val song = listOf(
+            LyricLine(500, "Oh oh oh oh"),
+            LyricLine(2_000, "Oh oh oh oh"),
+            LyricLine(10_000, "Walking down the empty street"),
+            LyricLine(40_000, "Here comes the chorus"),
+            LyricLine(70_000, "Lights are fading out of view"),
+            LyricLine(90_000, "Here comes the chorus"),
+            LyricLine(160_000, "Oh oh oh oh"),
+            LyricLine(170_000, "Oh oh oh oh"),
+        )
+        assertEquals(40_000L, BestPart.chorusMs(song, durationMs = 180_000))
+    }
+
     @Test
     fun theStartIsPulledBackToALineBeginning() {
         // The earlier line is preferred over a slightly nearer later one.

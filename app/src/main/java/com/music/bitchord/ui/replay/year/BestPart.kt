@@ -204,12 +204,14 @@ object BestPart {
         if (timed.size < 4) return null
         val keys = timed.map { normalize(it.text) }
         val counts = keys.filter { it.length >= 4 }.groupingBy { it }.eachCount()
-        val most = counts.values.maxOrNull() ?: return null
-        if (most < 2) return null
         val limit = if (durationMs > 0) durationMs - SKIP_TAIL_MS else Long.MAX_VALUE
-        val first = keys.indices.firstOrNull { i ->
-            counts[keys[i]] == most && timed[i].timeMs >= SKIP_HEAD_MS && timed[i].timeMs <= limit
-        } ?: return null
+        fun eligible(i: Int) = timed[i].timeMs >= SKIP_HEAD_MS && timed[i].timeMs <= limit
+        // Only a lyric heard somewhere a clip may start competes: a line
+        // repeated more often but only in the opening or the last half minute
+        // would otherwise set the bar, and no line could reach it.
+        val most = keys.indices.filter(::eligible).mapNotNull { counts[keys[it]] }.maxOrNull() ?: return null
+        if (most < 2) return null
+        val first = keys.indices.firstOrNull { i -> counts[keys[i]] == most && eligible(i) } ?: return null
         // Walk back over lines that repeat about as often: they are the same
         // block, and a chorus is heard from its first line, not its hook line.
         var start = first
