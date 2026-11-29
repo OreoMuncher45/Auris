@@ -2055,6 +2055,14 @@ internal fun BitChordApp(
                 // Cancel any armed crossfade/AutoPlay work and erase the old
                 // cold-start snapshot before the visible queue is replaced.
                 activeController.beginRadioQueue()
+                // beginRadioQueue waits on the service: a play requested
+                // meanwhile owns the queue, and the in-place splice below has
+                // no other generation check. The snapshot is already erased,
+                // so re-commit what still plays, as the superseded path does.
+                if (request != playRequestGeneration) {
+                    activeController.commitRadioQueue()
+                    return@launch
+                }
                 val currentIndex = activeController.currentMediaItemIndex
                 val currentItem = activeController.currentMediaItem
                 if (currentIndex >= 0 && currentItem?.mediaId == seed.videoId) {
