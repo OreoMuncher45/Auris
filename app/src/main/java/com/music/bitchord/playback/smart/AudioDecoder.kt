@@ -335,6 +335,11 @@ object AudioDecoder {
         onBuffer: (ByteBuffer, MediaCodec.BufferInfo, Int, Int) -> Unit,
     ): Pair<Double, Double>? {
         if (endSeconds <= startSeconds) return null
+        // Polled before each of the two expensive opens as well as in the loop:
+        // an extractor's setDataSource reads the container header through
+        // [source] (a cache or network read), and a decoder is a scarce
+        // hardware slot, so a request already abandoned should pay for neither.
+        if (abort()) return null
         val extractor = MediaExtractor()
         var codec: MediaCodec? = null
         try {
@@ -352,6 +357,8 @@ object AudioDecoder {
             // the start, and the returned real start lets them drop the extra.
             extractor.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
 
+            // `finally` releases the extractor opened above.
+            if (abort()) return null
             codec = runCatching { MediaCodec.createDecoderByType(mime) }
                 .onFailure { Log.w(TAG, "No decoder for $mime", it) }
                 .getOrNull() ?: return null
