@@ -131,9 +131,14 @@ internal class LyricClock(startMs: Long) {
             heldDiscontinuity = null
         } else {
             val sameDiscontinuity = (heldDiscontinuity ?: lastDiscontinuity) == reading.discontinuity
-            // Well ahead of the words is the song having moved on while frames
-            // stalled, not sample noise: the words go to it.
-            val caughtUp = reading.positionMs - displayedMs > STOPPED_CATCH_UP_MS
+            // Ahead of the words is the song having moved on while frames
+            // stalled, not sample noise: the words go to it. Far ahead says so
+            // on its own; nearer, it does once frames are known to have stopped
+            // arriving before the reading was taken — a short stall then a
+            // pause left the words up to a second behind for the whole pause.
+            val ahead = reading.positionMs - displayedMs
+            val caughtUp = ahead > STOPPED_CATCH_UP_MS ||
+                (ahead > OUTLIER_MS && missedSinceLastFrameMs(reading.sampledAtMs, nowMs) > OUTLIER_MS)
             // A seek still gliding (or announced and not yet taken) has a
             // display that is neither where the song was nor where it landed:
             // freezing it would keep the wrong line for the whole pause.
@@ -146,6 +151,17 @@ internal class LyricClock(startMs: Long) {
             )
         }
         return displayedMs.toLong()
+    }
+
+    /**
+     * How far the song could have moved between the last frame drawn and a
+     * reading taken at [sampledAtMs] (or seen at [nowMs] when undated): what a
+     * frame stall kept off the words. Zero outside a run of frames.
+     */
+    private fun missedSinceLastFrameMs(sampledAtMs: Double, nowMs: Double): Double {
+        if (lastNowMs.isNaN()) return 0.0
+        val takenAt = if (sampledAtMs.isNaN()) nowMs else minOf(sampledAtMs, nowMs)
+        return (takenAt - lastNowMs).coerceAtLeast(0.0) * rate
     }
 
     /** An obsolete running effect must also stop as soon as a stopped transport sample arrives. */
@@ -394,7 +410,7 @@ private fun smoothstep(fraction: Double): Double {
  */
 private const val OUTLIER_MS = 250.0
 
-/** How far a stopped reading can be ahead of the words and still be read as noise. */
+/** How far a stopped reading can be ahead of the words and still be read as noise, frames stalled or not. */
 private const val STOPPED_CATCH_UP_MS = 1_000.0
 
 /**
