@@ -20,9 +20,12 @@ object JamInvite {
         val prefix = "$ORIGIN/invite/"
         if (!text.startsWith(prefix, ignoreCase = true)) return null
         // Not removePrefix: it is case-sensitive, and the check above is not.
-        val code = text.substring(prefix.length).substringBefore('?').substringBefore('#')
+        // Upper-cased before it is checked, not after: upper-casing can change a code's length
+        // ("ß" becomes "SS"), so only the normalised form is what gets validated and returned.
+        // Kotlin's uppercase() is locale-invariant (Locale.ROOT on the JVM).
+        val code = text.substring(prefix.length).substringBefore('?').substringBefore('#').uppercase()
         if (code.length != CODE_LENGTH || !code.all(Char::isLetterOrDigit)) return null
-        return code.uppercase()
+        return code
     }
 
     fun url(code: String): String = "$ORIGIN/invite/${code.uppercase()}"

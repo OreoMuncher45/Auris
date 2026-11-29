@@ -61,4 +61,12 @@ class JamInviteTest {
     fun `a built url round-trips`() {
         assertEquals("ZZ99QQ", JamInvite.parse(JamInvite.url("zz99qq")))
     }
+
+    @Test
+    fun `the code is checked after it is upper-cased, not before`() {
+        // Six characters as typed, seven once "ß" upper-cases to "SS": refused, not returned long.
+        assertNull(JamInvite.parse("${JamInvite.ORIGIN}/invite/\u00DFabcde"))
+        // Five as typed, six upper-cased: the normalised code is what is judged.
+        assertEquals("SSABCD", JamInvite.parse("${JamInvite.ORIGIN}/invite/\u00DFabcd"))
+    }
 }
