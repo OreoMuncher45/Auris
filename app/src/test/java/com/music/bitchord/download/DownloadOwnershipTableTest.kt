@@ -17,6 +17,8 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowSystemClock
+import java.time.Duration
 
 /**
  * Who owns a download's progress row, over every state a sync pass's rollback
@@ -100,6 +102,12 @@ class DownloadOwnershipTableTest {
         Downloads.onIdle(id, claim.number)
     }
 
+    /** A transfer's progress update, past the publish throttle's interval. */
+    private fun lateProgress(id: String, claim: Downloads.Claim?) {
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(1))
+        Downloads.publishProgress(id, 0.5f, claim)
+    }
+
     /** What the row and the queue should be left as. */
     private enum class Left { GONE, QUEUED, FAILED }
 
@@ -115,7 +123,19 @@ class DownloadOwnershipTableTest {
 
     private class Case(val name: String, val expected: Left, val arrange: (String) -> Unit)
 
-    private fun runTable(prefix: String, cases: List<Case>, step: (String, Downloads.Enqueued) -> Unit) {
+    private fun inManager(id: String) = DownloadSession.state.value.items.any { it.videoId == id }
+
+    /**
+     * [sessionGone]: a GONE row must have left the manager too. The cleanup
+     * table leaves that to the cancel or rollback before it, which it checks
+     * through the row alone.
+     */
+    private fun runTable(
+        prefix: String,
+        cases: List<Case>,
+        sessionGone: Boolean = true,
+        step: (String, Downloads.Enqueued) -> Unit,
+    ) {
         val wrong = cases.mapIndexedNotNull { i, case ->
             val id = "$prefix$i"
             used += id
@@ -123,9 +143,20 @@ class DownloadOwnershipTableTest {
             case.arrange(id)
             step(id, enqueued)
             val left = observe(id)
+            // A kept row is still in the manager; a row taken back is gone from it.
+            val manager = inManager(id)
+            val managerRight = when (case.expected) {
+                Left.GONE -> !sessionGone || !manager
+                Left.QUEUED, Left.FAILED -> manager
+            }
+            val row = Downloads.active.value[id]
             // Off the queue before the next state, which claims the queue's head.
             Downloads.cancel(id)
-            if (left != case.expected) "${case.name}: expected ${case.expected}, was $left (${Downloads.active.value[id]})" else null
+            when {
+                left != case.expected -> "${case.name}: expected ${case.expected}, was $left ($row)"
+                !managerRight -> "${case.name}: manager entry ${if (manager) "left behind" else "missing"}"
+                else -> null
+            }
         }
         assertEquals("every state follows the ownership rule", emptyList<String>(), wrong)
     }
@@ -169,6 +200,9 @@ class DownloadOwnershipTableTest {
             Case("withdrawn, asked again, claimed by another worker", Left.QUEUED, claimed { }),
             Case("withdrawn, then an ask whose start failed", Left.FAILED, claimed { }),
             Case("withdrawn, then a refused ask", Left.FAILED, claimed { }),
+            // A transfer's last progress lands after the cancel: still not its row.
+            Case("cancelled by the listener, then a late progress update", Left.GONE, claimed { }),
+            Case("withdrawn, asked again, then a late progress update", Left.QUEUED, claimed { }),
         )
         val after: Map<String, (String, Downloads.Enqueued) -> Unit> = mapOf(
             "still its claim, nobody asked again" to { _, _ -> },
@@ -179,9 +213,15 @@ class DownloadOwnershipTableTest {
             },
             "withdrawn, then an ask whose start failed" to { id, e -> Downloads.withdraw(e); startFailedAsk(id) },
             "withdrawn, then a refused ask" to { id, e -> Downloads.withdraw(e); refusedAsk(id) },
+            "cancelled by the listener, then a late progress update" to { id, _ ->
+                Downloads.cancel(id); lateProgress(id, claim)
+            },
+            "withdrawn, asked again, then a late progress update" to { id, e ->
+                Downloads.withdraw(e); ask(id); lateProgress(id, claim)
+            },
         )
         var index = 0
-        runTable("ownc", cases) { id, enqueued ->
+        runTable("ownc", cases, sessionGone = false) { id, enqueued ->
             after.getValue(cases[index++].name)(id, enqueued)
             Downloads.clearCancelled(id, claim!!.rowStamp)
             // The worker then reports idle, which only its own current claim acts on.

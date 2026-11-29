@@ -268,4 +268,47 @@ class DownloadClaimsTest {
         assertEquals("the pass's own failure is taken back", null, Downloads.active.value["dc1"])
         assertTrue(DownloadSession.state.value.items.none { it.videoId == "dc1" })
     }
+
+    /**
+     * A withdrawn run held at its lookup, then failing with an ordinary error
+     * (not its cancellation) after the listener asked again: the failure is
+     * not its row to write, and the newer ask's Queued row and manager entry
+     * stay. The hold is a barrier the test releases only once the re-ask is in.
+     */
+    @Test
+    fun `a withdrawn run that fails late leaves the newer ask's row`() = runBlocking {
+        Downloads.preferCachedCopy(listOf("dc2"))
+        val enqueued = Downloads.enqueueBatch(app, listOf(song("dc2")), from = "Liked Music", automatic = true)
+        val claim = Downloads.takeNextClaim()!!
+        val atLookup = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        Downloads.beforePrepareForTest = {
+            withContext(NonCancellable) {
+                atLookup.complete(Unit)
+                release.await()
+                error("no route")
+            }
+        }
+        // Not attached with onRunning: a late failure, not the cancellation, ends it.
+        val job = launch(Dispatchers.IO) { Downloads.run(app, claim.song, claim) }
+        try {
+            withTimeout(5_000) { atLookup.await() }
+            Downloads.withdraw(enqueued)
+            Downloads.preferCachedCopy(listOf("dc2"))
+            Downloads.enqueue(app, song("dc2"))
+            assertEquals(DownloadState.Queued, Downloads.active.value["dc2"])
+
+            release.complete(Unit)
+            withTimeout(5_000) { job.join() }
+
+            assertEquals("the newer ask's row is kept", DownloadState.Queued, Downloads.active.value["dc2"])
+            assertTrue("and its manager entry", DownloadSession.state.value.items.any { it.videoId == "dc2" })
+            assertTrue(DownloadSession.state.value.items.none { it.videoId == "dc2" && it.progress is DownloadProgress.Failed })
+        } finally {
+            withContext(NonCancellable) {
+                release.complete(Unit)
+                job.cancelAndJoin()
+            }
+        }
+    }
 }
