@@ -2861,13 +2861,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             restore?.cancel()
             radioMixesByListener[identity] = fresh
             _radioMixes.value = fresh
-            if (fresh.isNotEmpty()) withContext(Dispatchers.IO) {
-                HomeFeedCache.save(
-                    getApplication(),
-                    RADIO_MIXES_CACHE,
-                    identity,
-                    HomeFeedCache.Snapshot(listOf(HomeShelf(title = RADIO_MIXES_CACHE, items = fresh))),
-                )
+            withContext(Dispatchers.IO) {
+                if (fresh.isNotEmpty()) {
+                    HomeFeedCache.save(
+                        getApplication(),
+                        RADIO_MIXES_CACHE,
+                        identity,
+                        HomeFeedCache.Snapshot(listOf(HomeShelf(title = RADIO_MIXES_CACHE, items = fresh))),
+                    )
+                } else {
+                    // An answer with no mixes is an answer: last launch's cards
+                    // must not come back after a restart.
+                    HomeFeedCache.forget(getApplication(), RADIO_MIXES_CACHE)
+                }
             }
         }
     }

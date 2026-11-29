@@ -2668,7 +2668,9 @@ internal fun BitChordApp(
     val playMix: (ShelfItem) -> Unit = { item ->
         // Anything played while the mix is still being fetched supersedes it:
         // a slow fetch must not replace a song tapped after it.
-        val asked = playRequestGeneration
+        // Claimed now, as every other play path does: of two mixes tapped in
+        // turn, the later one plays whichever fetch finishes first.
+        val asked = ++playRequestGeneration
         withBrowseSongs(
             BrowseTarget(
                 browseId = item.browseId,

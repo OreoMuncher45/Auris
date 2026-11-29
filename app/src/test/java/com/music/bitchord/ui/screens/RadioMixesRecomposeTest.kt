@@ -82,6 +82,9 @@ class RadioMixesRecomposeTest {
     /** Runs of each RadioScreen composable's body, by function name. */
     private class Counter : CompositionObserver {
         val runs = HashMap<String, Int>()
+
+        /** Runs per scope, by function name: one card's scope running twice shows here. */
+        private val byScope = HashMap<String, HashMap<RecomposeScope, Int>>()
         override fun onBeginComposition(composition: ObservableComposition) {}
         override fun onScopeEnter(scope: RecomposeScope) {
             // A scope Compose only re-reads, without running its body, enters
@@ -103,6 +106,8 @@ class RadioMixesRecomposeTest {
             if (function.startsWith(PREFIX)) {
                 val name = function.removePrefix(PREFIX)
                 runs[name] = (runs[name] ?: 0) + 1
+                val scopes = byScope.getOrPut(name) { HashMap() }
+                scopes[scope] = (scopes[scope] ?: 0) + 1
             }
         }
         override fun onReadInScope(scope: RecomposeScope, value: Any) {}
@@ -111,7 +116,13 @@ class RadioMixesRecomposeTest {
         override fun onScopeInvalidated(scope: RecomposeScope, value: Any?) {}
         override fun onScopeDisposed(scope: RecomposeScope) {}
         fun of(name: String) = runs[name] ?: 0
-        fun reset() = runs.clear()
+
+        /** The most times any one scope of [name] ran since the last [reset]. */
+        fun mostPerScope(name: String) = byScope[name]?.values?.maxOrNull() ?: 0
+        fun reset() {
+            runs.clear()
+            byScope.clear()
+        }
 
         private companion object {
             const val PREFIX = "com.music.bitchord.ui.screens.RadioScreenKt."
@@ -186,6 +197,7 @@ class RadioMixesRecomposeTest {
         compose.onNodeWithText("My Mix 1").performTouchInput { swipeLeft() }
         compose.waitForIdle()
         val flingCards = counter.of("MixCard")
+        val flingMostPerCard = counter.mostPerScope("MixCard")
         println("PROBE radio-mixes sideways fling: MixCard=$flingCards all=${counter.runs}")
 
         counter.reset()
@@ -204,7 +216,9 @@ class RadioMixesRecomposeTest {
         // when the stations land), but nothing inside them does.
         assertTrue("Flow's card runs at most once for the mixes ($arriveFeature)", arriveFeature <= 1)
         assertEquals("scrolling the page composes no card again", 0, pageCards)
-        assertTrue("a sideways fling composes each new card once ($flingCards)", flingCards <= MIXES)
+        // Each card the fling brings in composes once, and the fling does bring some in.
+        assertTrue("a sideways fling shows new cards ($flingCards)", flingCards >= 1)
+        assertTrue("no card composes twice in a fling ($flingMostPerCard)", flingMostPerCard <= 1)
     }
 
     private companion object {

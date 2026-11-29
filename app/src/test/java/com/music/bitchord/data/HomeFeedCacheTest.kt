@@ -77,4 +77,12 @@ class HomeFeedCacheTest {
         assertEquals(snapshot, HomeFeedCache.load(context, "SPOTIFY", null, now))
         assertNull(HomeFeedCache.load(context, "YOUTUBE", null, now))
     }
+
+    @Test
+    fun aForgottenPageDoesNotComeBack() {
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        HomeFeedCache.save(context, "RADIO_MIXES_TEST", null, snapshot, now)
+        HomeFeedCache.forget(context, "RADIO_MIXES_TEST")
+        assertNull(HomeFeedCache.load(context, "RADIO_MIXES_TEST", null, now))
+    }
 }
