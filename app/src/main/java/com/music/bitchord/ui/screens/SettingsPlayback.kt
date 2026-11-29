@@ -450,16 +450,14 @@ internal fun PlaybackSettings(
                 (AutomixModels.totalBytes / 1_000_000).toInt(),
             ),
             confirmLabel = stringResource(R.string.delete),
-            onConfirm = onConfirm@{
+            onConfirm = {
                 confirmDeleteAutomixModel = false
-                // A transfer that started since the dialog opened refuses the
-                // delete; leave AutoMix as it was rather than switch it off for
-                // nothing. The row is showing the download.
-                if (AutomixModels.state.value is AutomixModels.State.Downloading) return@onConfirm
-                AppSettings.setSmartFadeEnabled(false)
-                // False with files left behind publishes DeleteFailed, which the
-                // row reports with Delete still on offer.
-                AutomixModels.delete()
+                // AutoMix goes off only for a Delete that is accepted, in the
+                // same step: a transfer that started since the dialog opened
+                // refuses it and leaves AutoMix as it was (the row is showing
+                // the download). Files left behind publish DeleteFailed, which
+                // the row reports with Delete still on offer.
+                AutomixModels.delete(onAccepted = { AppSettings.setSmartFadeEnabled(false) })
             },
             onDismiss = { confirmDeleteAutomixModel = false },
         )

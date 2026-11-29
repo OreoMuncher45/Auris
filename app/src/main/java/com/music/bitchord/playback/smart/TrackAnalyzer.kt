@@ -478,12 +478,13 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
      * Only a grid measured on the same copy is carried over: grids from two
      * renditions are not interchangeable, even at one length.
      */
-    private fun keepHeadGrid(trackId: String, whole: TrackAnalysis, measuredOn: String?): TrackAnalysis {
-        if (whole.headBeats != null || trackId !in provisional) return whole
-        val head = results[trackId]?.headBeats ?: return whole
-        if (measuredOn == null || measuredCopies[trackId] != measuredOn) return whole
-        return whole.copy(headBeats = head)
-    }
+    private fun keepHeadGrid(trackId: String, whole: TrackAnalysis, measuredOn: String?): TrackAnalysis =
+        withCarriedHead(
+            whole,
+            cachedHead = results[trackId],
+            provisional = trackId in provisional,
+            sameCopy = measuredOn != null && measuredCopies[trackId] == measuredOn,
+        )
 
     /**
      * Remembers which copy a restored result was measured on, if it is the
@@ -548,7 +549,7 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
             // Under the publish guard: a replacement published between the
             // removal and the provisional clear would lose its mark.
             synchronized(publishing) {
-                modelless.drop(results, triedRenditions, measuredCopies, provisional, headAttempts)
+                modelless.drop(results, triedRenditions, measuredCopies, provisional, headAttempts, incompleteRetries)
             }
         }
         // A track measured in an earlier session costs nothing to restore, so
@@ -2527,10 +2528,17 @@ internal class ModellessResults {
         measured: MutableMap<String, String>,
         provisional: MutableSet<String>,
         headAttempts: MutableMap<String, Long>,
+        /**
+         * The incomplete-window retries spent: a model-less result's go with it,
+         * so the first pass with the models gets the whole budget. A newer
+         * result the identity check leaves in place keeps its count.
+         */
+        retries: MutableMap<String, Int> = mutableMapOf(),
     ) {
         for ((trackId, entry) in entries) {
             if (!entries.remove(trackId, entry)) continue
             if (!results.remove(trackId, entry.analysis)) continue
+            retries.remove(trackId)
             // Whatever kind of result it was, the provisional mark went with
             // it: a whole-track result can carry one too.
             provisional.remove(trackId)
@@ -2543,6 +2551,19 @@ internal class ModellessResults {
             }
         }
     }
+}
+
+/**
+ * [whole] with the opening grid a provisional head left on the same copy, when
+ * the whole pass found none of its own. Never one from a model-less head: its
+ * grid was measured without the models, and carried into a model-backed result
+ * it would be saved as if it were the models' own.
+ */
+internal fun withCarriedHead(whole: TrackAnalysis, cachedHead: TrackAnalysis?, provisional: Boolean, sameCopy: Boolean): TrackAnalysis {
+    if (whole.headBeats != null || !provisional || !sameCopy) return whole
+    if (cachedHead == null || cachedHead.modelless) return whole
+    val head = cachedHead.headBeats ?: return whole
+    return whole.copy(headBeats = head)
 }
 
 /**

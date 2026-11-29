@@ -1701,8 +1701,10 @@ object AppSettings {
         // exactly where a setter would have: a switch, or AutoMix itself,
         // that the reload turns over.
         val artwork = _autoMixArtwork.value
-        val art = prefs.getBoolean(KEY_AUTOMIX_ART_TRANSITION, false)
-        val mini = prefs.getBoolean(KEY_AUTOMIX_MINI_ART_TRANSITION, false)
+        // Guarded as the offline switch is: a backup can carry any type under
+        // these keys, and an unguarded read would throw at every launch.
+        val art = runCatching { prefs.getBoolean(KEY_AUTOMIX_ART_TRANSITION, false) }.getOrDefault(false)
+        val mini = runCatching { prefs.getBoolean(KEY_AUTOMIX_MINI_ART_TRANSITION, false) }.getOrDefault(false)
         val smartFadeTurned = smartFadeWas != smartFadeEnabled.value
         _autoMixArtwork.value = artwork.copy(
             artTransition = art,

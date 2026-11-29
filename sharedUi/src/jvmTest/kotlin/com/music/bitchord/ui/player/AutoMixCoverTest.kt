@@ -261,6 +261,23 @@ class AutoMixCoverTest {
         assertNull(art.decodedCoverBefore(1L))
     }
 
+    @Test
+    fun aMiniCoverSharedByTheNextTrackPassesToItWithoutANewLoad() {
+        val shared = cover()
+        val mini = DisplayedMiniCovers()
+        // A shows the artwork; a manual skip to B keeps the same URL, so Coil reports nothing new.
+        mini.remember(outgoing, shared, "art-url", visual = null)
+        mini.follow(incoming, "art-url")
+        // At the next mix, B to C, B's pixels are the outgoing cover.
+        val next = visual.copy(generation = 2L, outgoing = AutoMixVisualTrack(incoming, 1, null))
+        assertSame(shared, mini.before(next))
+        // A different artwork waits for its own success.
+        val other = DisplayedMiniCovers()
+        other.remember(outgoing, shared, "art-a", visual = null)
+        other.follow(incoming, "art-b")
+        assertNull(other.before(next))
+    }
+
     private fun cover(key: MemoryCache.Key?) = DecodedAutoMixCover(cover().image, key)
 
     private fun cover() = DecodedAutoMixCover(object : Image {
