@@ -1,5 +1,6 @@
 package com.music.bitchord
 
+import com.music.bitchord.data.LocalArtworkFallback
 import com.music.bitchord.data.LocalMediaRepository
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
@@ -55,5 +56,31 @@ class LocalTrackArtworkTest {
     @Test
     fun aTrackWithNoAlbum_hasNoFallback() {
         assertNull(LocalMediaRepository.albumArtworkUrl("content://media/external/audio/media/2787", 0))
+    }
+
+    @Test
+    fun anAlbumLookup_answersTheAlbumCover() {
+        assertEquals(
+            "content://media/external/audio/albumart/42",
+            LocalArtworkFallback.answerOf("content://media/external/audio/media/2787", Result.success(42L)),
+        )
+    }
+
+    @Test
+    fun aLookupThatFoundNoAlbum_isRememberedAsNone() {
+        val track = "content://media/external/audio/media/2787"
+        assertEquals(LocalArtworkFallback.NONE, LocalArtworkFallback.answerOf(track, Result.success(0L)))
+        assertEquals(LocalArtworkFallback.NONE, LocalArtworkFallback.answerOf(track, Result.success(null)))
+    }
+
+    @Test
+    fun aLookupThatFailed_isNoAnswer() {
+        // Not NONE: a failed query is asked again, not cached as "no album".
+        assertNull(
+            LocalArtworkFallback.answerOf(
+                "content://media/external/audio/media/2787",
+                Result.failure(SecurityException("provider unavailable")),
+            ),
+        )
     }
 }
