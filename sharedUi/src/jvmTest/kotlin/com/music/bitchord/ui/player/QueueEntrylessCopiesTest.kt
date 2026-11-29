@@ -17,7 +17,7 @@ class QueueEntrylessCopiesTest {
         val after = splitQueue(listOf(song("now", "e0"), song("x", "eX"), song("a"), song("a")), 0)
         val sameKey = after.context.firstOrNull { it.key == swiped.key }
         // Either nothing holds the key any more, or what holds it is not the swiped row.
-        assertFalse(sameKey != null && sameKey.timelineIndex != 2 && sameEntrylessRow(swiped, sameKey))
+        assertFalse(sameKey != null && sameEntrylessRow(swiped, sameKey))
         // And bare-A2, now at index 3, is never taken for bare-A1.
         val bareA2 = after.context.first { it.timelineIndex == 3 }
         assertFalse(bareA2.key == swiped.key && sameEntrylessRow(swiped, bareA2))
