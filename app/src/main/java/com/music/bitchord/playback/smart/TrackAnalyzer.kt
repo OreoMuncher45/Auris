@@ -802,7 +802,7 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
                             measuredCopies[trackId] = headRendition.key
                             // The very object published, so the model-less record's
                             // identity check matches what the cache holds.
-                            val withModels = modelsBefore.ready && modelReadiness() == modelsBefore
+                            val withModels = modelsBefore.ready && confirmedModelReadiness() == modelsBefore
                             val published = head.copy(measuredOn = headRendition.key)
                                 .let { if (withModels) it else it.withoutBeatMatch() }
                             // Its claim, so an eviction can hand it back: see [forget].
@@ -1647,7 +1647,7 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
         if (abort.poll()) return interrupted()
         // A delete and a fresh download inside the pass read as ready on both
         // sides; the generation says the windows between ran without them.
-        val withoutModels = !(modelsBefore.ready && modelReadiness() == modelsBefore)
+        val withoutModels = !(modelsBefore.ready && confirmedModelReadiness() == modelsBefore)
 
         val beats = seamBeats(regions)
         val headSide = beatSide(beats, 0.0, headEnd)
@@ -1761,6 +1761,16 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
             withoutModels = withoutModels,
             incomplete = windowOutOfMemory,
         )
+    }
+
+    /**
+     * The reading a finished pass is classified by: the pair checked on disk
+     * first, so a model that went after its tracker's [AutomixModels.path]
+     * counts as a loss here rather than passing for the models' own result.
+     */
+    private fun confirmedModelReadiness(): AutomixModels.Readiness {
+        AutomixModels.install(context)
+        return AutomixModels.confirmedReadiness()
     }
 
     /** Readiness and generation read as one, so a Delete cannot land between them. */

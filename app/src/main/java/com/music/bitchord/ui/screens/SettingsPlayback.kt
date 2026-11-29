@@ -233,19 +233,38 @@ internal fun PlaybackSettings(
                 )
                 // Part of the model is still on disk: say so, and keep Delete
                 // on offer rather than Download.
-                AutomixModels.State.DeleteFailed -> SettingsRow(
-                    icon = Icons.Rounded.DownloadDone,
-                    title = automixModelTitle,
-                    subtitleContent = {
-                        SubtitleWithAction(
-                            stringResource(R.string.automix_model_delete_failed),
-                            stringResource(R.string.delete),
-                            actionColor = MaterialTheme.colorScheme.error,
-                        )
-                    },
-                    onClick = { confirmDeleteAutomixModel = true },
-                    trailing = {},
-                )
+                AutomixModels.State.DeleteFailed -> {
+                    // What a failed Delete left may not be the whole pair: then
+                    // Download is offered beside Delete, as on the missing
+                    // row, so it can be fetched with AutoMix off.
+                    val usable by AutomixModels.usable.collectAsStateWithLifecycle()
+                    SettingsRow(
+                        icon = Icons.Rounded.DownloadDone,
+                        title = automixModelTitle,
+                        subtitleContent = {
+                            if (usable) {
+                                SubtitleWithAction(
+                                    stringResource(R.string.automix_model_delete_failed),
+                                    stringResource(R.string.delete),
+                                    actionColor = MaterialTheme.colorScheme.error,
+                                )
+                            } else {
+                                SubtitleWithAction(
+                                    stringResource(R.string.automix_model_delete_failed),
+                                    stringResource(R.string.automix_model_download, modelMb),
+                                    secondAction = stringResource(R.string.delete),
+                                    onSecondAction = { confirmDeleteAutomixModel = true },
+                                )
+                            }
+                        },
+                        onClick = if (usable) {
+                            { confirmDeleteAutomixModel = true }
+                        } else {
+                            AutomixModels::download
+                        },
+                        trailing = {},
+                    )
+                }
                 AutomixModels.State.Missing -> {
                     // One model kept from an interrupted download still takes
                     // space: Delete beside Download, as on the failed row.
