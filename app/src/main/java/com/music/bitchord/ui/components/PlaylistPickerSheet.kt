@@ -53,6 +53,9 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -249,11 +252,14 @@ private fun PlaylistSearchField(query: String, onQueryChange: (String) -> Unit) 
         )
         Spacer(Modifier.width(8.dp))
         Box(Modifier.weight(1f)) {
+            val label = stringResource(R.string.find_a_playlist)
             if (query.isEmpty()) {
                 Text(
-                    text = stringResource(R.string.find_a_playlist),
+                    text = label,
                     style = MaterialTheme.typography.bodyLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    // The field carries the name, so it is read once.
+                    modifier = Modifier.clearAndSetSemantics {},
                 )
             }
             BasicTextField(
@@ -263,7 +269,8 @@ private fun PlaylistSearchField(query: String, onQueryChange: (String) -> Unit) 
                 textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onBackground),
                 cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                modifier = Modifier.fillMaxWidth(),
+                // Named even once text is typed and the placeholder has gone.
+                modifier = Modifier.fillMaxWidth().semantics { contentDescription = label },
             )
         }
         if (query.isNotEmpty()) {

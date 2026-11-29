@@ -18,6 +18,9 @@ object QueueEdits {
     /** How an [identity] made from an entry id begins; one made from a video id alone does not. */
     private const val ENTRY_PREFIX = "e:"
 
+    /** How many kept rows after a removal witness its queue; see [capture]. */
+    private const val UNDO_WITNESSES = 8
+
     /** One removed row, and the row that followed it, so Undo can put it back in its place. */
     data class Removed(val originalIndex: Int, val song: Song, val anchor: String?)
 
@@ -99,14 +102,23 @@ object QueueEdits {
         val rows = removed.mapIndexed { i, index ->
             Removed(index, timeline[index], anchors[i]?.let { timeline.getOrNull(it) }?.let(::identity))
         }
-        // The rows either side of each removed run that stay, by entry id only:
-        // a bare video id could as well be a copy in a new queue.
+        // The kept rows after the removal, by entry id only (a bare video id
+        // could as well be a copy in a new queue): a few, nearest first. They
+        // are what a replaced queue — or a station replacing its tail — takes
+        // away, and history trimming never reaches them in an Undo's
+        // lifetime. Only a removal at the very end falls back to the row
+        // before it.
         val removedSet = removed.toHashSet()
-        val witnesses = HashSet<String>()
-        for (index in removed) {
-            for (side in intArrayOf(index - 1, index + 1)) {
-                if (side in removedSet) continue
-                timeline.getOrNull(side)?.queueEntryId?.let { witnesses += identity(timeline[side]) }
+        val witnesses = LinkedHashSet<String>()
+        val first = removed.firstOrNull()
+        if (first != null) {
+            var i = first + 1
+            while (i < timeline.size && witnesses.size < UNDO_WITNESSES) {
+                if (i !in removedSet) timeline[i].queueEntryId?.let { witnesses += identity(timeline[i]) }
+                i++
+            }
+            if (witnesses.isEmpty()) {
+                timeline.getOrNull(first - 1)?.queueEntryId?.let { witnesses += identity(timeline[first - 1]) }
             }
         }
         return Removal(rows, witnesses)

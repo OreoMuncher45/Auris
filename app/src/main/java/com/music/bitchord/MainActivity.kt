@@ -3135,8 +3135,10 @@ internal fun BitChordApp(
     val queueEditing = remember { QueueEditing() }
     // Every edit names its rows by entry, not by index alone, so a queue that
     // changed under the screen can't have the wrong rows edited.
+    // A Listen Together host that has locked the transport refuses each edit
+    // ([refusedByHost] says why); the row then reports nothing done.
     queueEditing.onSwipeToQueue = { index, song ->
-        controller?.moveQueueRowsToUser(
+        !refusedByHost() && controller?.moveQueueRowsToUser(
             listOf(QueueEdits.Target(index, song)),
             AppSettings.swipeToPlayNext.value,
             player.queue,
@@ -3162,21 +3164,32 @@ internal fun BitChordApp(
                 removal.rows.size == 1 -> QueueUndoKind.RemovedOne(removal.rows.first().song.title)
                 else -> QueueUndoKind.RemovedMany(removal.rows.size)
             }
-            queueEditing.undo = QueueUndoNotice(System.nanoTime(), kind, removal) {
+            queueEditing.undo = QueueUndoNotice(System.nanoTime(), kind, removal) undo@{
+                // Refused while a party host has the queue locked: the offer stays up.
+                if (refusedByHost()) return@undo false
                 controller?.restoreQueueRows(removal)
+                true
             }
         }
     }
-    queueEditing.onSwipeRemove = { index, song ->
-        offerQueueUndo(controller?.removeQueueRows(listOf(QueueEdits.Target(index, song)), player.queue), false)
+    queueEditing.onSwipeRemove = remove@{ index, song ->
+        if (refusedByHost()) return@remove false
+        val removal = controller?.removeQueueRows(listOf(QueueEdits.Target(index, song)), player.queue)
+        offerQueueUndo(removal, false)
+        // Only a removal that took a row out counts; the row springs back otherwise.
+        removal != null && removal.rows.isNotEmpty()
     }
     queueEditing.onBulkAction = { targets, action ->
         // The songs the user ticked, as the screen showed them — not whatever
         // sits at those indices in the queue by now.
         val songs = targets.map { it.song }
         when (action) {
-            QueueBulkAction.REMOVE -> offerQueueUndo(controller?.removeQueueRows(targets, player.queue), false)
-            QueueBulkAction.PLAY_NEXT -> controller?.moveQueueRowsToUser(targets, toHead = true, known = player.queue)
+            QueueBulkAction.REMOVE -> if (!refusedByHost()) {
+                offerQueueUndo(controller?.removeQueueRows(targets, player.queue), false)
+            }
+            QueueBulkAction.PLAY_NEXT -> if (!refusedByHost()) {
+                controller?.moveQueueRowsToUser(targets, toHead = true, known = player.queue)
+            }
             QueueBulkAction.PLAYLIST -> if (songs.isNotEmpty()) {
                 viewModel.loadPlaylists()
                 sheets.playlistPick.songs = songs
