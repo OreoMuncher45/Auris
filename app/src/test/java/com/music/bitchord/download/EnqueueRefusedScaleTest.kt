@@ -51,8 +51,7 @@ class EnqueueRefusedScaleTest {
     fun tearDown() {
         AppSettings.wifiOnlyDownloads.value = wifiOnly
         AppSettings.meteredConnection.value = metered
-        Downloads.withdraw(ids)
-        ids.forEach(Downloads::cancel)
+        Downloads.cancelAll(ids)
         DownloadSession.clear()
     }
 

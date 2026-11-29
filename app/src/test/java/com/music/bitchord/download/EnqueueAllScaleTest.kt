@@ -38,10 +38,9 @@ class EnqueueAllScaleTest {
 
     @After
     fun tearDown() {
-        // In one go first, so the per-track cancels below have nothing to copy.
-        Downloads.withdraw(ids)
-        // Also drops each id's cache-copy exemption.
-        ids.forEach(Downloads::cancel)
+        // In one go, so tearing down copies the maps once; also drops each
+        // id's cache-copy exemption.
+        Downloads.cancelAll(ids)
         DownloadSession.clear()
     }
 

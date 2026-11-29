@@ -453,13 +453,16 @@ object DownloadedPlaylistSync {
         // anything else it does (see [setKeepLiked]), so one that landed after
         // the first check is read here, and what this call queued is taken
         // back before anything is marked or recorded: nothing it queued
-        // outlives an Off made while it ran. One landing after this read finds
+        // outlives an Off made while it ran. Only what this pass alone asked
+        // for: a track the listener asked for meanwhile, by joining this
+        // pass's ask or by cancelling and asking again, is theirs to keep
+        // (see [Downloads.withdraw]). One landing after this read finds
         // the tracks queued before it, as with a delete; the record switch this
         // step leaves reads the setting under the record's lock, and if it was
         // still On then, the toggle's own follow-up turns it Off once this step
         // lets go of the collections lock.
         if (liked && !keepLikedNow()) {
-            enqueued?.let { Downloads.withdraw(it.queuedHere) }
+            enqueued?.let(Downloads::withdraw)
             return
         }
         var refused = emptySet<String>()

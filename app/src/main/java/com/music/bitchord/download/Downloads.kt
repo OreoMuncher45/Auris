@@ -373,6 +373,28 @@ object Downloads {
      */
     private val takenWhileStarting = HashMap<String, Long>()
 
+    /**
+     * Each id's latest admission: the attempt that put it on the queue afresh
+     * ([waitOnStart] with `fresh`), and whether any other call has asked for
+     * it since. [withdraw] takes a track back only while its admission is
+     * still the withdrawing call's own and no one else has joined it, so a
+     * listener's newer ask for the same track — after a [cancel], or joined
+     * onto the queued one — is never undone by a sync pass's rollback.
+     *
+     * Replaced by the next fresh admission and dropped by [cancel], with the
+     * same lifetime as [confirmed]; one small entry per id. Under [lock].
+     */
+    private val admissions = HashMap<String, Admission>()
+
+    private class Admission(val token: Long) {
+        var adopted = false
+    }
+
+    /** Another call asked for [id] while it was queued, running or starting. Under [lock]. */
+    private fun adopt(id: String) {
+        admissions[id]?.adopted = true
+    }
+
     /** Whether [id] counts as admitted under [generation]. Under [lock]. */
     private fun admittedUnder(id: String, generation: Long): Boolean =
         id in pending || id in running || takenWhileStarting[id] == generation
@@ -382,11 +404,13 @@ object Downloads {
         val attempt = starting[id]
         if (!fresh && attempt != null) {
             attempt.waiters++
+            adopt(id)
             return attempt.generation
         }
         val created = StartAttempt(++startGeneration, 1)
         starting[id] = created
         takenWhileStarting.remove(id)
+        admissions[id] = Admission(created.generation)
         return created.generation
     }
 
@@ -603,7 +627,10 @@ object Downloads {
                     attempt = waitOnStart(id, fresh = false)
                     true
                 }
-                id in pending || id in running -> return
+                id in pending || id in running -> {
+                    adopt(id)
+                    return
+                }
                 else -> {
                     pending[id] = song
                     attempt = waitOnStart(id, fresh = true)
@@ -660,6 +687,8 @@ object Downloads {
         val admitted: Set<String>,
         private val accepted: List<Song>,
         private val kept: Set<String>,
+        /** The attempt each asked id was admitted or waited on under: its [Admission.token]. */
+        internal val tokens: Map<String, Long>,
     ) {
         /** Worked out only when asked for: almost every caller never does. */
         val queuedHere: List<String> get() = accepted.mapNotNull { song -> song.videoId.takeIf { it in kept } }
@@ -667,7 +696,7 @@ object Downloads {
 
     /** [enqueueAll], also saying which tracks this call queued; see [withdraw]. */
     internal fun enqueueBatch(context: Context, songs: List<Song>, from: String? = null, automatic: Boolean = false): Enqueued {
-        if (songs.isEmpty()) return Enqueued(emptySet(), emptyList(), emptySet())
+        if (songs.isEmpty()) return Enqueued(emptySet(), emptyList(), emptySet(), emptyMap())
         val app = context.applicationContext
         val accepted = mutableListOf<Song>()
         val refused = mutableListOf<Song>()
@@ -689,6 +718,7 @@ object Downloads {
                     continue
                 }
                 if (id in pending || id in running) {
+                    adopt(id)
                     already += id
                     continue
                 }
@@ -724,7 +754,7 @@ object Downloads {
             _active.update { it + failures }
             DownloadSession.failedAll(failures.keys, WIFI_ONLY_REFUSAL)
         }
-        if (accepted.isEmpty() && joined.isEmpty()) return Enqueued(already, emptyList(), emptySet())
+        if (accepted.isEmpty() && joined.isEmpty()) return Enqueued(already, emptyList(), emptySet(), emptyMap())
         val started = runCatching {
             ContextCompat.startForegroundService(app, Intent(app, DownloadService::class.java))
         }.onFailure {
@@ -735,7 +765,7 @@ object Downloads {
         // try again, whichever call first queued it.
         val (kept, dropped) = settleStart(attempts, started)
         dropped.forEach { fail(it, "Downloads can't start right now") }
-        return Enqueued(already + kept, accepted, kept)
+        return Enqueued(already + kept, accepted, kept, attempts)
     }
 
     /**
@@ -776,16 +806,9 @@ object Downloads {
      */
     fun cancel(videoId: String) {
         fromCache.remove(videoId)
-        val job = synchronized(lock) {
-            pending.remove(videoId)
-            // Ends its unanswered start too: a retry queues afresh, and the old
-            // start's answer settles nothing.
-            starting.remove(videoId)
-            confirmed.remove(videoId)
-            takenWhileStarting.remove(videoId)
-            if (videoId !in running) return@synchronized null
-            running.remove(videoId)
-        }
+        // Ends its unanswered start too: a retry queues afresh, and the old
+        // start's answer settles nothing.
+        val job = synchronized(lock) { dropUnderLock(videoId) }
         job?.cancel()
         clear(videoId)
         // A download the user called off is not something they need reminding to
@@ -795,25 +818,57 @@ object Downloads {
     }
 
     /**
-     * Take back tracks an [enqueueBatch] call itself queued ([Enqueued.queuedHere])
+     * Take back the tracks an [enqueueBatch] call itself queued ([Enqueued.queuedHere])
      * — for a sync pass that finds, after enqueuing, that an opt-out landed
-     * while it did. [cancel] for each, in one go: one copy of the progress map
-     * and of the session list, however many there are. Unlike [cancel] it
-     * leaves [fromCache] alone, since it undoes this ask and nothing else.
+     * while it did. Unlike [cancel] it undoes this ask and nothing else: it
+     * leaves [fromCache] alone, and takes a track back only while its
+     * [admissions] entry is still the one [enqueued] made and no other call
+     * has joined it. A listener who cancelled and asked again, or asked while
+     * the pass's track was queued or starting, keeps their download. One copy
+     * of the progress map and of the session list, however many there are.
      */
-    internal fun withdraw(videoIds: Collection<String>) {
-        if (videoIds.isEmpty()) return
+    internal fun withdraw(enqueued: Enqueued) {
+        val ours = enqueued.queuedHere
+        if (ours.isEmpty()) return
+        val gone = HashSet<String>(ours.size * 2)
         val jobs = synchronized(lock) {
-            videoIds.mapNotNull { id ->
-                pending.remove(id)
-                starting.remove(id)
-                confirmed.remove(id)
-                takenWhileStarting.remove(id)
-                if (id in running) running.remove(id) else null
+            ours.mapNotNull { id ->
+                val admission = admissions[id]
+                if (admission == null || admission.adopted || admission.token != enqueued.tokens[id]) {
+                    return@mapNotNull null
+                }
+                gone += id
+                dropUnderLock(id)
             }
         }
-        jobs.forEach { it.cancel() }
+        takeBack(gone, jobs)
+    }
+
+    /**
+     * [cancel] for each of [videoIds], whoever asked for them, in one go: one
+     * copy of the progress map and of the session list.
+     */
+    internal fun cancelAll(videoIds: Collection<String>) {
+        if (videoIds.isEmpty()) return
         val gone = videoIds.toHashSet()
+        fromCache.removeAll(gone)
+        val jobs = synchronized(lock) { gone.mapNotNull { dropUnderLock(it) } }
+        takeBack(gone, jobs)
+    }
+
+    /** Takes [id] off the queue and out of every start's books; its job, if one is running. Under [lock]. */
+    private fun dropUnderLock(id: String): Job? {
+        pending.remove(id)
+        starting.remove(id)
+        confirmed.remove(id)
+        takenWhileStarting.remove(id)
+        admissions.remove(id)
+        return if (id in running) running.remove(id) else null
+    }
+
+    private fun takeBack(gone: Set<String>, jobs: List<Job>) {
+        jobs.forEach { it.cancel() }
+        if (gone.isEmpty()) return
         _active.update { it - gone }
         DownloadSession.forgetAll(gone)
     }
