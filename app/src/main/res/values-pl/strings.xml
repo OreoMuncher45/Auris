@@ -1693,6 +1693,8 @@
     <string name="youtube_premium_audio_subtitle">Mam Premium: odtwarzaj Opus wyższej jakości ~256 kb/s zamiast standardowych 160 kb/s</string>
     <string name="download_liked_songs">Pobieraj polubione utwory</string>
     <string name="download_liked_songs_subtitle">Pobiera Twoje polubione utwory i każdy utwór, który polubisz od teraz</string>
+    <string name="show_best_part">Przycisk Best Part</string>
+    <string name="show_best_part_subtitle">Przejdź do najlepszego fragmentu utworu: najczęściej odtwarzanego lub refrenu</string>
     <string name="addon_backup_header">Backup</string>
     <string name="addon_backup_footer">Addons, extensions, their settings and sign-ins, in one file locked with a password you choose. Keep it to restore everything after a reinstall.</string>
     <string name="export_addons">Export add-ons</string>

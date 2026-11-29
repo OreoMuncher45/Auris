@@ -31,6 +31,7 @@ import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -67,6 +68,9 @@ class AutoSearchBrowserSwitchTest {
     /** Unique per test, so a request for any other search is never mistaken for ours. */
     private val query = "autoswitch-${System.nanoTime()}"
     private val answers = SearchAnswers(query)
+
+    /** Lets a handoff held at [SessionAnswerTestHooks.beforeHandoff] go. */
+    private val handoffRelease = CountDownLatch(1)
     private var cookieBefore: String? = null
 
     /** Whether [setUp] got far enough to change anything [tearDown] puts back. */
@@ -94,6 +98,8 @@ class AutoSearchBrowserSwitchTest {
     @After
     fun tearDown() {
         if (!arranged) return
+        SessionAnswerTestHooks.beforeHandoff = null
+        handoffRelease.countDown()
         answers.releaseAll()
         browser?.let { instrumentation.runOnMainSync { it.disconnect() } }
         answerInnertubeRequests(null)
@@ -154,6 +160,37 @@ class AutoSearchBrowserSwitchTest {
         assertEquals(false, page.cancelledAtRelease)
         assertEquals("a page read for a session that has ended is handed over empty", Outcome.Rows(emptyList()), result)
         assertEquals(2, answers.searches.get())
+        assertEquals(0, answers.unscripted.get())
+    }
+
+    /**
+     * The narrower interval: the page is read under A's session and the
+     * switch lands after that read returns but before the rows are handed to
+     * Media3. Held at the service's own seam between the two, with a real
+     * connected browser on the other end.
+     */
+    @Test
+    fun aSwitchAwayAndBackAfterThePageReadBeforeTheHandoffHandsTheBrowserNothing() {
+        answers.script += Reply(listOf("staleA1", "staleA2"))
+        val atHandoff = CountDownLatch(1)
+        val held = AtomicBoolean(false)
+        // Only the first answer to reach its handoff is held: the page this search asks for.
+        SessionAnswerTestHooks.beforeHandoff = {
+            if (held.compareAndSet(false, true)) {
+                atHandoff.countDown()
+                handoffRelease.await(TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            }
+        }
+
+        val outcome = search()
+        assertTrue("the page's answer reached its handoff", atHandoff.await(TIMEOUT_MS, TimeUnit.MILLISECONDS))
+        switchAwayAndBack()
+        handoffRelease.countDown()
+        val result = outcome.poll(TIMEOUT_MS, TimeUnit.MILLISECONDS)
+
+        assertNotNull("the browser got an answer", result)
+        assertEquals("rows read before the switch are handed over empty", Outcome.Rows(emptyList()), result)
+        assertEquals("the rows were read once, for A's first session", 1, answers.searches.get())
         assertEquals(0, answers.unscripted.get())
     }
 
