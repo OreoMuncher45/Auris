@@ -3608,6 +3608,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (libraryNeedsSignIn()) {
             _suggestions.value = emptyList()
             _typeaheadResults.value = emptyList()
+            // The same message a submitted Library search shows, while typing too.
+            _results.value = librarySignInState()
             return
         }
         // While typing, surface text completions — the pipeline already feeds
@@ -3770,6 +3772,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun onSearchListenerChanged() = reissueSearch(reissues = 0)
 
+    /** What the Library filter shows while signed out: why there is nothing to search. */
+    private fun librarySignInState(): UiState<List<SearchResult>> = UiState.Error(text(R.string.library_sign_in_description))
+
     /** The YouTube Music Library filter while signed out: only its sign-in message is shown. */
     private fun libraryNeedsSignIn(): Boolean = _filter.value.requiresAuth && !_signedIn.value
 
@@ -3779,8 +3784,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * moved; a real listener change starts again from zero.
      */
     private fun reissueSearch(reissues: Int) {
-        // The typeahead's cards were answered for the account that left.
+        // The typeahead's cards and the completions were answered for the
+        // account that left; left up, they would cover the sign-in message.
         _typeaheadResults.value = emptyList()
+        if (_filter.value.requiresAuth) _suggestions.value = emptyList()
         searchCache.snapshot().keys
             .filter(::isAccountPrivateSearchKey)
             .forEach { searchCache.remove(it) }
@@ -3851,7 +3858,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 // of the cache, so a signed-out page can't show an earlier
                 // account's library.
                 if (request.filter.requiresAuth && !_signedIn.value) {
-                    _results.value = UiState.Error(text(R.string.library_sign_in_description))
+                    _results.value = librarySignInState()
                     return@collectLatest
                 }
                 val key = cacheKey(request.query, request.filter, request.source)
