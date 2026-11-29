@@ -2035,8 +2035,19 @@ object Downloads {
         // comes from is the long part of a download, and leaving the row on
         // "Queued" for all of it reads as a queue that has stopped rather than
         // one that is working.
-        _active.update { it + (id to DownloadState.Running(0f)) }
-        DownloadSession.running(id, 0f)
+        // Published only while the worker's claim still holds, checked under
+        // the lock with the publication: a claim withdrawn before [onRunning]
+        // attached this job would otherwise paint "Running" over a newer ask's
+        // row, which nothing then clears. [onRunning] stops such a job.
+        val ours = synchronized(lock) {
+            (claim == null || holds(id, claim.number)).also { ours ->
+                if (ours) {
+                    _active.update { it + (id to DownloadState.Running(0f)) }
+                    DownloadSession.running(id, 0f)
+                }
+            }
+        }
+        if (!ours) return@withContext
 
         try {
             beforePrepareForTest?.invoke(id)

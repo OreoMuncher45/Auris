@@ -168,18 +168,50 @@ class DownloadClaimsTest {
         // cleanup only after the newer ask has failed.
         Downloads.beforePrepareForTest = { withContext(NonCancellable) { atLookup.complete(Unit); release.await() } }
         val job = launch(Dispatchers.IO) { Downloads.run(app, claim.song, claim) }
-        Downloads.onRunning("dc3", job, claim.number)
-        withTimeout(5_000) { atLookup.await() }
+        try {
+            Downloads.onRunning("dc3", job, claim.number)
+            withTimeout(5_000) { atLookup.await() }
 
+            Downloads.withdraw(enqueued)
+            Downloads.preferCachedCopy(listOf("dc3"))
+            Downloads.enqueue(StartRefused(app), song("dc3"))
+            val failed = Downloads.active.value["dc3"]
+            assertTrue("the newer ask failed to start: $failed", failed is DownloadState.Failed)
+
+            release.complete(Unit)
+            withTimeout(5_000) { job.cancelAndJoin() }
+
+            assertEquals("the newer ask's failure is kept", failed, Downloads.active.value["dc3"])
+        } finally {
+            // A failed assertion must not leave the held job waiting forever:
+            // runBlocking would wait on it rather than report the failure.
+            withContext(NonCancellable) {
+                release.complete(Unit)
+                job.cancelAndJoin()
+            }
+        }
+    }
+
+    /**
+     * A claim withdrawn before its job publishes: the late run must not paint
+     * "Running" over the newer ask's failure, and stops without looking up.
+     */
+    @Test
+    fun `a run whose claim was withdrawn publishes nothing`() = runBlocking {
+        Downloads.preferCachedCopy(listOf("dc3"))
+        val enqueued = Downloads.enqueueBatch(app, listOf(song("dc3")), from = "Liked Music", automatic = true)
+        val claim = Downloads.takeNextClaim()!!
         Downloads.withdraw(enqueued)
         Downloads.preferCachedCopy(listOf("dc3"))
         Downloads.enqueue(StartRefused(app), song("dc3"))
         val failed = Downloads.active.value["dc3"]
         assertTrue("the newer ask failed to start: $failed", failed is DownloadState.Failed)
+        var looked = false
+        Downloads.beforePrepareForTest = { looked = true }
 
-        release.complete(Unit)
-        withTimeout(5_000) { job.cancelAndJoin() }
+        withTimeout(5_000) { Downloads.run(app, claim.song, claim) }
 
         assertEquals("the newer ask's failure is kept", failed, Downloads.active.value["dc3"])
+        assertFalse("the stale run went on to look the track up", looked)
     }
 }
