@@ -99,9 +99,12 @@ internal object SpotifyToken {
     @Volatile private var anonymous: CachedToken? = null
     @Volatile private var anonymousClientId: String? = null
 
+    private data class CachedClientToken(val token: String, val expiresAtMs: Long) {
+        fun usableAt(now: Long): Boolean = now < expiresAtMs - 30_000
+    }
+
     @Volatile private var cachedSession: SessionInfo? = null
-    @Volatile private var cachedClientToken: String? = null
-    @Volatile private var clientTokenExpiresAtMs = 0L
+    @Volatile private var cachedClientToken: CachedClientToken? = null
 
     private data class SessionInfo(val clientVersion: String, val deviceId: String)
     private data class HarvestedToken(val token: String, val expiresAt: Long, val clientId: String?)
@@ -116,7 +119,6 @@ internal object SpotifyToken {
         anonymous = null
         anonymousClientId = null
         cachedClientToken = null
-        clientTokenExpiresAtMs = 0L
         cachedSession = null
         epoch++
         // The kept copies go too: a refusal is the backend saying these are
@@ -136,9 +138,16 @@ internal object SpotifyToken {
      * stopped accepting would otherwise be sent for the rest of its 12 hours.
      * Costs one page read after an error, at most. The device id stays.
      */
-    fun forgetClientVersion() = synchronized(stateLock) {
+    fun forgetClientVersion(expectedVersion: String? = null) = synchronized(stateLock) {
+        val prefs = store()
+        if (expectedVersion != null) {
+            val currentVersion = cachedSession?.clientVersion ?: prefs?.getString(K_CLIENT_VERSION, null)
+            if (currentVersion != expectedVersion) {
+                return@synchronized
+            }
+        }
         cachedSession = null
-        store()?.edit()?.remove(K_CLIENT_VERSION)?.remove(K_CLIENT_VERSION_AT)?.apply()
+        prefs?.edit()?.remove(K_CLIENT_VERSION)?.remove(K_CLIENT_VERSION_AT)?.apply()
         Unit
     }
 
@@ -213,8 +222,7 @@ internal object SpotifyToken {
             val clientExpires = live(K_CLIENT_EXPIRES)
             val client = prefs.getString(K_CLIENT, null)
             if (clientExpires != null && client != null) {
-                cachedClientToken = client
-                clientTokenExpiresAtMs = clientExpires
+                cachedClientToken = CachedClientToken(client, clientExpires)
             }
             restored = true
         }
@@ -594,7 +602,7 @@ internal object SpotifyToken {
         restore()
         val startEpoch = epoch
         val now = System.currentTimeMillis()
-        cachedClientToken?.let { if (now < clientTokenExpiresAtMs - 30_000) return it }
+        cachedClientToken?.takeIf { it.usableAt(now) }?.let { return it.token }
 
         val clientId = cachedClientId ?: anonymousClientId
         if (clientId == null) {
@@ -664,11 +672,11 @@ internal object SpotifyToken {
         synchronized(stateLock) {
             // Minted for a session that has since been invalidated: not this one's.
             if (epoch != startEpoch) return null
-            cachedClientToken = token
-            clientTokenExpiresAtMs = now + ttlSeconds * 1000
+            val expiresAtMs = now + ttlSeconds * 1000
+            cachedClientToken = CachedClientToken(token, expiresAtMs)
             store()?.edit()
                 ?.putString(K_CLIENT, token)
-                ?.putLong(K_CLIENT_EXPIRES, clientTokenExpiresAtMs)
+                ?.putLong(K_CLIENT_EXPIRES, expiresAtMs)
                 ?.apply()
         }
         Log.d(TAG, "minted client token, good for ${ttlSeconds}s")
@@ -684,7 +692,7 @@ internal object SpotifyToken {
         restore()
         val startEpoch = epoch
         val now = System.currentTimeMillis()
-        cachedClientToken?.let { if (now < clientTokenExpiresAtMs - 30_000) return it }
+        cachedClientToken?.takeIf { it.usableAt(now) }?.let { return it.token }
         if (timeoutMs != null && timeoutMs <= 0L) return null
         val deadlineNanos = timeoutMs?.let { System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(it) }
         fun remainingBudgetMs(): Long? =
@@ -693,9 +701,10 @@ internal object SpotifyToken {
         val mintBlock: suspend () -> String? = {
             withContext(Dispatchers.IO) {
                 clientTokenMutex.withLock {
+                    if (epoch != startEpoch) return@withLock null
                     restore()
                     val lockNow = System.currentTimeMillis()
-                    cachedClientToken?.let { if (lockNow < clientTokenExpiresAtMs - 30_000) return@withLock it }
+                    cachedClientToken?.takeIf { it.usableAt(lockNow) }?.let { return@withLock it.token }
                     val remBeforeSession = remainingBudgetMs()
                     if (remBeforeSession != null && remBeforeSession <= 0L) return@withLock null
                     val clientId = cachedClientId ?: anonymousClientId
@@ -795,11 +804,11 @@ internal object SpotifyToken {
 
                     synchronized(stateLock) {
                         if (epoch != startEpoch) return@withLock null
-                        cachedClientToken = token
-                        clientTokenExpiresAtMs = System.currentTimeMillis() + ttlSeconds * 1000
+                        val expiresAtMs = System.currentTimeMillis() + ttlSeconds * 1000
+                        cachedClientToken = CachedClientToken(token, expiresAtMs)
                         store()?.edit()
                             ?.putString(K_CLIENT, token)
-                            ?.putLong(K_CLIENT_EXPIRES, clientTokenExpiresAtMs)
+                            ?.putLong(K_CLIENT_EXPIRES, expiresAtMs)
                             ?.apply()
                     }
                     Log.d(TAG, "minted client token, good for ${ttlSeconds}s")

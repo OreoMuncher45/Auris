@@ -410,8 +410,8 @@ internal object SpotifyGraphQL {
                 throw SpotifyGraphQLException("Spotify refused $operation (HTTP 401)", unauthorised = true)
             code !in 200..299 -> {
                 // Possibly the build named in spotify-app-version, which is kept
-                // across starts; read it afresh for the next request.
-                SpotifyToken.forgetClientVersion()
+                // across starts; forget it only if it still matches what this request sent.
+                requestHeaders["spotify-app-version"]?.let(SpotifyToken::forgetClientVersion)
                 throw SpotifyGraphQLException("Spotify refused $operation (HTTP $code)")
             }
         }
@@ -422,8 +422,10 @@ internal object SpotifyGraphQL {
             val message = error["message"]?.jsonPrimitive?.contentOrNull
             throw SpotifyGraphQLException(message ?: "Spotify's answer to $operation carried an error")
         }
-        root["data"]?.jsonObject
+        val data = root["data"]?.jsonObject
             ?: throw SpotifyGraphQLException("Spotify's answer to $operation carried no data")
+        ensureSessionCurrent()
+        data
     }
 
     /**
