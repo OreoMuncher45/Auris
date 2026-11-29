@@ -60,6 +60,12 @@ class BeatTracker(
     private val modelPath: () -> String,
     /** How many threads inference may use; the beat and downbeat pass is the expensive one. */
     private val inferenceThreads: () -> Int,
+    /**
+     * Told when a session could not be opened: the model was unreadable at the
+     * moment it mattered, even if it is back by the time anyone looks. Lets the
+     * caller keep a pass from being taken for a model-backed one.
+     */
+    private val onUnavailable: (Throwable) -> Unit = {},
 ) {
 
     /** A tracked grid on the analysed audio's own timeline, in seconds. */
@@ -114,7 +120,10 @@ class BeatTracker(
                         session = it
                         sessionThreads = threads
                     }
-            }.onFailure { AnalysisLog.warn("Beat model unavailable; falling back to no grid", it) }
+            }.onFailure {
+                AnalysisLog.warn("Beat model unavailable; falling back to no grid", it)
+                onUnavailable(it)
+            }
                 .getOrNull()
         }
     }
