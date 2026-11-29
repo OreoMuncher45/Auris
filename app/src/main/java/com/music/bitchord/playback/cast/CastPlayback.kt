@@ -112,11 +112,8 @@ class CastPlayback(
     /** Counts every change to [wantsPlay], so a failed pause can tell whether anything newer spoke since. */
     private var intentChanges = 0
 
-    /**
-     * A stream volume the sleep timer could not put back, with the client it
-     * belongs to: applied on the next [play] on that same session only.
-     */
-    private var pendingRestore: Pair<RemoteMediaClient, Double>? = null
+    /** A stream volume the sleep timer could not put back; see [DeferredVolumeRestore]. */
+    private val pendingRestore = DeferredVolumeRestore<RemoteMediaClient>()
 
     /** A track is on its way to the receiver and nothing has come back yet. */
     private var loading = false
@@ -180,9 +177,14 @@ class CastPlayback(
         if (!active) return
         wantsPlay = true
         finished = false
-        pendingRestore?.let { (owner, level) ->
-            pendingRestore = null
-            if (owner === client) owner.setStreamVolume(level.coerceIn(0.0, 1.0))
+        pendingRestore.dueFor(client)?.let { record ->
+            val (owner, level) = record
+            try {
+                owner.setStreamVolume(level.coerceIn(0.0, 1.0))
+                    .setResultCallback { pendingRestore.settled(record, it.status.isSuccess) }
+            } catch (_: IllegalArgumentException) {
+                // Kept for the next play.
+            }
         }
         client?.play()
         sink?.onRemotePlaybackChanged()
@@ -211,21 +213,38 @@ class CastPlayback(
         } catch (_: IllegalArgumentException) {
             false
         }
-        if (confirmed) {
-            // A track still on its way to the receiver was asked for with
-            // autoplay: dropped here, so it cannot start after the pause the
-            // timer was promised. A load already handed over is paused again.
-            if (loading) {
+        val aftermath = sleepPauseAftermath(
+            sameClient = this.client === client,
+            confirmed = confirmed,
+            // Not only `loading`: a receiver PAUSED status clears that while
+            // the load is still resolving, and its autoplay request would
+            // still go out after the pause.
+            loadPending = loading || loadJob?.isActive == true,
+            intentUnchanged = intentChanges == asked,
+        )
+        when (aftermath) {
+            // The answer is for a client that is gone: the new session's load
+            // and intent are its own, and the timer must pause the current
+            // output itself.
+            SleepPauseAftermath.REPLACED -> {
+                sink?.onRemotePlaybackChanged()
+                return false
+            }
+            // A track still on its way to this receiver was asked for with
+            // autoplay: invalidated here, so it cannot start after the pause
+            // the timer was promised. A load already handed over is paused again.
+            SleepPauseAftermath.CONFIRMED_DROPPING_LOAD -> {
                 loadJob?.cancel()
                 loadGeneration++
                 loading = false
-                if (this.client === client) client.pause()
+                client.pause()
             }
-        } else if (this.client === client && intentChanges == asked) {
+            SleepPauseAftermath.CONFIRMED -> Unit
             // Refused, and nothing newer since: the receiver is still playing,
             // so the phone must not report it paused (a move back to the phone
             // would then not resume).
-            wantsPlay = before
+            SleepPauseAftermath.REFUSED_RESTORING_INTENT -> wantsPlay = before
+            SleepPauseAftermath.REFUSED -> Unit
         }
         sink?.onRemotePlaybackChanged()
         return confirmed
@@ -241,7 +260,11 @@ class CastPlayback(
         val client = client ?: return null
         val status = client.mediaStatus ?: return null
         if (!status.isMediaCommandSupported(MediaStatus.COMMAND_SET_VOLUME)) return null
-        val start = status.streamVolume
+        // An earlier fade's restore may still be outstanding: then the receiver
+        // is already turned down, and the level to fade from and put back is
+        // the one waiting, or a second failed restore would replace it with
+        // a silent one.
+        val start = pendingRestore.originalFor(client) ?: status.streamVolume
         return object : StreamVolume {
             override val level = start
 
@@ -258,7 +281,11 @@ class CastPlayback(
             }
 
             override fun restoreLater(level: Double) {
-                if (this@CastPlayback.client === client) pendingRestore = client to level
+                if (this@CastPlayback.client === client) pendingRestore.keep(client, level)
+            }
+
+            override fun restoreAccepted() {
+                if (this@CastPlayback.client === client) pendingRestore.acceptedFor(client)
             }
         }
     }
@@ -362,7 +389,7 @@ class CastPlayback(
 
     /** Lets go of the receiver without touching the phone's player. */
     fun release() {
-        pendingRestore = null
+        pendingRestore.clear()
         loadJob?.cancel()
         reconcileJob?.cancel()
         client?.unregisterCallback(callback)

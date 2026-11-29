@@ -305,7 +305,15 @@ object DownloadedPlaylistSync {
             // record — one the queue refused on an earlier pass and that
             // arrived by another path since. Not fetched, but filed, so the
             // record says what the release really holds.
-            val unrecorded = onDiskNotRecorded(remote, onDisk, deleted, recorded)
+            // `onDisk` was read before the playlist request, which can take
+            // seconds: a file deleted meanwhile must not be filed as here, or
+            // no later pass would fetch it. Checked afresh, track by track,
+            // and only for the few this would record without downloading.
+            val candidates = onDiskNotRecorded(remote, onDisk, deleted, recorded)
+            val unrecorded = stillOnDisk(candidates) { Downloads.stillOnDisk(context, it) }
+            // Read as on disk, but gone by now: filed by no path, the first
+            // fill included, so a later pass fetches them.
+            val vanished = candidates.mapTo(HashSet()) { it.videoId } - unrecorded.mapTo(HashSet()) { it.videoId }
             // Liked Music kept by the setting, with no record yet: the first
             // fill. Filed whole, like a tap on the page's download button, so
             // the liked songs already on the device are in it too.
@@ -328,7 +336,7 @@ object DownloadedPlaylistSync {
             // account switch can't land between them (see [admitForListener]).
             val admitted = admitForListener(liked, readFor, Innertube::whileListener) {
                 Downloads.withCollectionsHeld {
-                    admit(context, collection.id, collection.title, liked, target, remote, missing, unrecorded)
+                    admit(context, collection.id, collection.title, liked, target, remote, missing, unrecorded, vanished)
                 }
             }
             if (!admitted) Log.w(TAG, "Liked Music was read for another listener; not admitted")
@@ -350,6 +358,7 @@ object DownloadedPlaylistSync {
         remote: List<Song>,
         missing: List<Song>,
         unrecorded: List<Song>,
+        vanished: Set<String>,
     ) {
         val firstFill = liked && id !in Downloads.collections.value
         val keepLiked = { liked && AppSettings.downloadLikedSongs.value }
@@ -378,13 +387,15 @@ object DownloadedPlaylistSync {
             recordOrder(
                 remote = remote,
                 recorded = Downloads.collections.value[id]?.videoIds.orEmpty(),
-                added = if (firstFill) remote else missing + unrecorded,
+                added = filedThisPass(firstFill, remote, missing, unrecorded, vanished),
                 refused = refused,
             ),
             // Grow the record only if it is still there; the first fill is
             // what creates it, with the switch the setting has right now.
             keepSwitch = !firstFill,
             switchOn = keepLiked,
+            // The pass's own fill never writes the keep-liked setting.
+            askedByListener = false,
         )
     }
 
@@ -550,4 +561,27 @@ internal fun likedSwitchReconciliation(recordOn: Boolean, settingOn: Boolean, se
         settingChosen -> LikedSwitchFix.RECORD_OFF
         else -> LikedSwitchFix.SETTING_ON
     }
+
+/**
+ * The tracks of [candidates] whose files [exists] still finds. A track whose
+ * file is gone is left out, so it stays unrecorded and a later pass can
+ * download it again.
+ */
+internal suspend fun stillOnDisk(candidates: List<Song>, exists: suspend (String) -> Boolean): List<Song> =
+    if (candidates.isEmpty()) candidates else candidates.filter { exists(it.videoId) }
+
+/**
+ * The tracks a pass files in the record. A first fill files the whole
+ * playlist, like a tap on the page's download button, except tracks read as
+ * on disk whose files are gone by now ([vanished]): those stay out, so a
+ * later pass sees them as missing and fetches them. Any other pass files what
+ * it asked for and what it found still on disk.
+ */
+internal fun filedThisPass(
+    firstFill: Boolean,
+    remote: List<Song>,
+    missing: List<Song>,
+    unrecorded: List<Song>,
+    vanished: Set<String>,
+): List<Song> = if (firstFill) remote.filter { it.videoId !in vanished } else missing + unrecorded
 

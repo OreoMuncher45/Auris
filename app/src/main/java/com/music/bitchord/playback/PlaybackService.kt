@@ -1547,6 +1547,8 @@ class PlaybackService : MediaLibraryService() {
             // The player this fired on, which is by definition the one the
             // session is currently pointed at.
             val exoPlayer = player ?: return
+            // Emptied while paused fires no isPlaying change: clear the widgets here.
+            if (timeline.isEmpty) publishWidgetState()
             if (exoPlayer.isPlaying) prefetchAround(exoPlayer)
             // A queue edit can change what follows gaplessly, and the loudness
             // stage switches to that track on its own at the boundary.
@@ -7741,7 +7743,19 @@ class PlaybackService : MediaLibraryService() {
      */
     private fun publishWidgetState(playing: Boolean? = null) {
         val exoPlayer = player ?: return
-        val song = exoPlayer.currentMediaItem?.toSong() ?: return
+        val current = exoPlayer.currentMediaItem
+        if (current == null) {
+            // The queue is empty: the tile and widgets must stop showing the
+            // last track as playing. A null with items still queued is a
+            // playlist being swapped in, and keeps what is shown.
+            val shown = MediaWidgetSnapshot.load(this)
+            if (MediaWidgetSnapshot.shouldClear(hasCurrentItem = false, queuedItems = exoPlayer.mediaItemCount, shownHasTrack = shown.hasTrack)) {
+                MediaWidgetSnapshot.save(this, MediaWidgetSnapshot.EMPTY)
+                MediaWidget.refresh(this)
+            }
+            return
+        }
+        val song = current.toSong()
         // LikeState only knows ratings this process has seen: a fresh service
         // started from the widget or a restart has none until something seeds
         // it. Unknown is not "not liked", so keep what was last published for
@@ -8107,15 +8121,18 @@ class PlaybackService : MediaLibraryService() {
 
     private fun watchSleepTimer() {
         scope.launch {
-            SleepTimer.deadline.collectLatest { deadline ->
-                if (deadline == null) return@collectLatest
+            // Re-armed when the fade switch changes too, so it applies to the
+            // countdown already running: the same deadline, faded or not.
+            SleepTimer.schedule(AppSettings.sleepTimerFadeOut).collectLatest { schedule ->
+                if (schedule == null) return@collectLatest
+                val deadline = schedule.deadline
                 // The player this timer turned down, if it did. Only that one
                 // is turned back up: the crossfade owns both players' volume
                 // the rest of the time, and resetting it whenever a timer is
                 // cancelled would cut into a blend it is running.
                 var faded: ExoPlayer? = null
                 try {
-                    val fadeMs = if (AppSettings.sleepTimerFadeOut.value) SleepTimer.FADE_OUT_DURATION_MS else 0L
+                    val fadeMs = schedule.fadeMs
                     val wait = deadline - SystemClock.elapsedRealtime() - fadeMs
                     if (wait > 0) delay(wait)
                     // Fades the receiver over what is left before [deadline] and
