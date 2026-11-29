@@ -141,7 +141,18 @@ object QueueEdits {
      * entry is already back in the queue is not added twice.
      */
     fun restorePlan(removal: Removal, timeline: List<Song>, currentIndex: Int): List<Pair<Int, Song>> =
-        restorePlanByIdentity(removal, timeline.map(::identity), currentIndex)
+        restorePlanByIdentity(removal, timeline.map(::identity), currentIndex, userQueueEnd(timeline.map { it.queueTier }, currentIndex))
+
+    /**
+     * Where the upcoming Next in queue block ends in a queue with these
+     * [tiers]: the first upcoming row that is not queued by hand. Only the
+     * block is walked.
+     */
+    fun userQueueEnd(tiers: List<QueueTier?>, currentIndex: Int): Int {
+        var end = (currentIndex + 1).coerceIn(0, tiers.size)
+        while (end < tiers.size && tiers[end] == QueueTier.USER_QUEUE) end++
+        return end
+    }
 
     /**
      * [restorePlan] against the live queue's identities alone, so the player
@@ -150,26 +161,51 @@ object QueueEdits {
      * Linear: the live queue is indexed once, and each row's slot is worked
      * out against it rather than against a list grown one insert at a time.
      */
-    fun restorePlanByIdentity(removal: Removal, live: List<String>, currentIndex: Int): List<Pair<Int, Song>> {
+    fun restorePlanByIdentity(
+        removal: Removal,
+        live: List<String>,
+        currentIndex: Int,
+        /** [userQueueEnd] of the live queue: Next in queue rows go back inside that block, other rows after it. */
+        userEnd: Int = (currentIndex + 1).coerceIn(0, live.size),
+    ): List<Pair<Int, Song>> {
         val floor = (currentIndex + 1).coerceIn(0, live.size)
         val firstAt = HashMap<String, Int>(live.size * 2)
         // Anchors only count when upcoming, so only upcoming rows are indexed;
         // the first occurrence wins, as a scan from the playhead would find.
         for (i in live.size - 1 downTo floor) firstAt[live[i]] = i
         val present = live.toHashSet()
+        // A removed row that is already back (its entry id in the queue again)
+        // stays where it is, and still bounds the rows around it: the ones
+        // before it in the removal go in front of it, the ones after behind.
+        val backAt = arrayOfNulls<Int>(removal.rows.size)
+        removal.rows.forEachIndexed { i, row ->
+            if (row.song.queueEntryId != null) backAt[i] = firstAt[identity(row.song)]
+        }
+        val ceilingFrom = IntArray(removal.rows.size + 1) { live.size }
+        for (i in removal.rows.indices.reversed()) {
+            ceilingFrom[i] = minOf(ceilingFrom[i + 1], backAt[i] ?: live.size)
+        }
+        val boundary = userEnd.coerceIn(floor, live.size)
         val plan = ArrayList<Pair<Int, Song>>(removal.rows.size)
         var lastSlot = floor
-        for (row in removal.rows) {
+        for ((i, row) in removal.rows.withIndex()) {
             val key = identity(row.song)
-            if (row.song.queueEntryId != null && key in present) continue
+            if (row.song.queueEntryId != null && key in present) {
+                backAt[i]?.let { lastSlot = maxOf(lastSlot, it + 1) }
+                continue
+            }
             val restored = plan.size
             // A slot is a position in [live]; the rows already restored sit
             // in front of it, which is what turns it into an insert index.
             // Only an entry id names one row: an anchor known by its video id
             // alone may be another copy of the track, so the old position is
             // the better guess.
-            val slot = (row.anchor?.takeIf { it.startsWith(ENTRY_PREFIX) }?.let(firstAt::get) ?: (row.originalIndex - restored))
+            val wanted = (row.anchor?.takeIf { it.startsWith(ENTRY_PREFIX) }?.let(firstAt::get) ?: (row.originalIndex - restored))
                 .coerceIn(floor, live.size)
+                .coerceAtMost(ceilingFrom[i + 1])
+            // Next in queue plays before the rest: a row queued by hand goes
+            // back inside that block, any other row after it.
+            val slot = (if (row.song.queueTier == QueueTier.USER_QUEUE) wanted.coerceAtMost(boundary) else wanted.coerceAtLeast(boundary))
                 .coerceAtLeast(lastSlot)
             lastSlot = slot
             plan += (slot + restored) to row.song

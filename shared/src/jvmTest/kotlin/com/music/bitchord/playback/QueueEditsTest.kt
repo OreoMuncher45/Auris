@@ -273,4 +273,32 @@ class QueueEditsTest {
         val bareRemoval = QueueEdits.capture(listOf(bare("now"), bare("a")), listOf(1))
         assertEquals(true, bareRemoval.belongsTo(emptyList()))
     }
+
+    @Test
+    fun aRowAlreadyBackStillBoundsTheRowsRemovedBeforeIt() {
+        val timeline = listOf("now", "a", "b", "c").map { song(it) }
+        val removal = QueueEdits.capture(timeline, listOf(1, 2))
+        // b came back on its own before Undo.
+        val after = listOf("now", "b", "c").map { song(it) }
+        assertEquals(listOf("now", "a", "b", "c"), ids(apply(after, QueueEdits.restorePlan(removal, after, 0))))
+    }
+
+    @Test
+    fun aNextInQueueRowGoesBackAheadOfTheContextRows() {
+        val u = song("u", QueueTier.USER_QUEUE)
+        val timeline = listOf(song("now"), u, song("c1"), song("c2"))
+        val removal = QueueEdits.capture(timeline, listOf(1))
+        // c2 was dragged ahead of c1 since: u's anchor c1 now sits behind c2.
+        val after = listOf(song("now"), song("c2"), song("c1"))
+        assertEquals(listOf("now", "u", "c2", "c1"), ids(apply(after, QueueEdits.restorePlan(removal, after, 0))))
+    }
+
+    @Test
+    fun aContextRowGoesBackBehindTheNextInQueueBlock() {
+        val timeline = listOf(song("now"), song("c1"), song("c2"))
+        val removal = QueueEdits.capture(timeline, listOf(1))
+        // A row was queued by hand since; c1 must not jump ahead of it.
+        val after = listOf(song("now"), song("u", QueueTier.USER_QUEUE), song("c2"))
+        assertEquals(listOf("now", "u", "c1", "c2"), ids(apply(after, QueueEdits.restorePlan(removal, after, 0))))
+    }
 }

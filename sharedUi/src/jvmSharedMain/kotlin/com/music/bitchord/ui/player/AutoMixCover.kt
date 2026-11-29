@@ -157,13 +157,22 @@ internal class AutoMixCoverState(
     private var progress by mutableFloatStateOf(0f)
     private var latest: AutoMixVisualState? = null
 
+    /**
+     * The mix whose track change the metadata announced before the collector
+     * took up its MIXING state: the reveal is about to hold the cover, so the
+     * sleeve must not start its slide in between ([holdsCover]).
+     */
+    private var pendingHold: Long? = null
+
     fun bind(occurrence: QueueEntryIdentity?, art: PlayerArtwork?, visual: AutoMixVisualState?) {
         if (current != occurrence) {
+            pendingHold = null
             // Session metadata can move before the collector consumes the mix.
             // Retain this exact outgoing occurrence, not a general previous track.
             if (visual?.mixActive == true && visual.outgoing.identity == current && visual.incoming.identity == occurrence &&
                 seenMix != visual.generation
             ) {
+                pendingHold = visual.generation
                 armedGeneration = visual.generation
                 armedArt = currentArt
                 armedCover = promoted?.takeIf { it.first == current }?.second?.base
@@ -282,7 +291,7 @@ internal class AutoMixCoverState(
      * Whether the playing track's cover is the reveal's to draw right now, so
      * the track change it spans is not also announced by the sleeve's slide.
      */
-    fun holdsCover(): Boolean = framesFor(current) != null
+    fun holdsCover(): Boolean = framesFor(current) != null || pendingHold.let { it != null && it != seenMix }
 
     fun promotedFor(occurrence: QueueEntryIdentity?): DecodedAutoMixCover? =
         promoted?.takeIf { it.first == occurrence }?.second?.base
