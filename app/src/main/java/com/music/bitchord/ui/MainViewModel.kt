@@ -4015,8 +4015,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 get() = _searchLoadingMore.value
                 set(value) { _searchLoadingMore.value = value }
 
+            // Sent as the listener the search was asked as, or not at all: a
+            // Library page is that account's, and its token is too.
             override suspend fun fetch(session: SearchSession, token: String) =
-                YtMusicRepository.searchContinuation(token, session.filter)
+                ticketOf(session).bound { YtMusicRepository.searchContinuation(token, session.filter) }
                     .map { SearchLoadMore.Page(it.rows, it.continuation) }
 
             override fun currentRows() = (_results.value as? UiState.Success)?.data.orEmpty()

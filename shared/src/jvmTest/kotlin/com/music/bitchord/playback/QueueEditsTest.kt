@@ -313,4 +313,33 @@ class QueueEditsTest {
             listOf("r1", "r2").map { QueueEdits.identity(it, "new-$it") }
         assertEquals(false, removal.belongsTo(station))
     }
+
+    @Test
+    fun anUndoOfEverythingUpcomingEndsWhenAStationRefillsTheTailButNotForHandQueuedOrAutoplayRows() {
+        val timeline = listOf("h1", "now", "a", "b").map { song(it) }
+        val removal = QueueEdits.capture(timeline, listOf(2, 3))
+        val kept = listOf("h1", "now").map { QueueEdits.identity(song(it)) }
+        // A station keeps what is playing and its history; only its new Context rows tell it apart.
+        val station = listOf("r1", "r2").map { QueueEdits.identity(it, "new-$it") }
+        assertEquals(false, removal.belongsTo(kept + station) { station })
+        // The same queue with a row queued by hand, or autoplay's, since: no new Context row.
+        val queued = QueueEdits.identity("u", "new-u")
+        assertEquals(true, removal.belongsTo(kept + queued) { emptyList() })
+        // Undo's own rows coming back are not new.
+        val back = listOf("a", "b").map { QueueEdits.identity(song(it)) }
+        assertEquals(true, removal.belongsTo(kept + back) { back })
+    }
+
+    @Test
+    fun anUndoInAQueueWithoutEntryIdsEndsWhenTheQueueIsReplaced() {
+        fun bare(id: String) = Song(videoId = id, title = id, artist = "", thumbnailUrl = null, queueTier = QueueTier.CONTEXT, queueEntryId = null)
+        val timeline = listOf("now", "a", "b", "c").map(::bare)
+        val removal = QueueEdits.capture(timeline, listOf(1))
+        val same = listOf("now", "b", "c").map { QueueEdits.identity(bare(it)) }
+        // Another edit to the same queue: c removed too.
+        assertEquals(true, removal.belongsTo(same.dropLast(1)) { listOf(QueueEdits.identity(bare("b"))) })
+        // A new queue in its place.
+        val replaced = listOf("x", "y", "z").map { QueueEdits.identity(bare(it)) }
+        assertEquals(false, removal.belongsTo(replaced) { replaced.drop(1) })
+    }
 }

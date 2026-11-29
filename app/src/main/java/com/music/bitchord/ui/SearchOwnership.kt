@@ -21,6 +21,21 @@ internal data class SearchTicket(
 )
 
 /**
+ * Runs a request for this search's pages bound to the listener the search was
+ * asked as ([SearchTicket.stamp]): one that would go out as anyone else fails
+ * instead of being sent, as [Innertube.asListener] does. A catalogue search
+ * has no stamp and answers the same for anyone, so it runs as it is.
+ */
+internal suspend fun <T> SearchTicket.bound(block: suspend () -> Result<T>): Result<T> {
+    val stamp = stamp ?: return block()
+    return try {
+        Innertube.asListener(stamp, block)
+    } catch (e: Innertube.ListenerChangedException) {
+        Result.failure(e)
+    }
+}
+
+/**
  * Decides whether a search answer may still be put on screen.
  *
  * An answer belongs to the newest search asked for, and nothing older. A

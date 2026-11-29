@@ -29,15 +29,35 @@ object QueueEdits {
      * identities of the rows around it that stayed: a queue still holding one
      * of them is the queue the rows came from ([belongsTo]).
      */
-    data class Removal(val rows: List<Removed>, val witnesses: Set<String> = emptySet()) {
+    data class Removal(
+        val rows: List<Removed>,
+        val witnesses: Set<String> = emptySet(),
+        /**
+         * Set when no kept row after the removal could witness it: the
+         * witness is the row before it (what is playing, after a removal of
+         * everything upcoming) or there is none (rows without entry ids). A
+         * station keeps that row and its history, so then the rows that came
+         * after the removal are what tell the queues apart: these, and
+         * nothing else, from the same context.
+         */
+        val upcomingAtCapture: Set<String>? = null,
+    ) {
         /**
          * Whether [live] (identities of the rows now in the queue) is still
          * the queue this came out of. A replaced queue's rows carry new entry
          * ids, so none of the witnesses is there; an edit to the same queue
-         * leaves at least one. With nothing to witness by (rows without entry
-         * ids), the queue is taken to be the same.
+         * leaves at least one.
+         *
+         * Without a witness after the removal ([upcomingAtCapture]), a Context
+         * row that was not there then — a station or a new queue — ends it as
+         * well; [upcomingContext] gives the identities of the upcoming Context
+         * rows, asked for only then. Rows queued by hand and autoplay's keep it.
          */
-        fun belongsTo(live: Collection<String>): Boolean = witnesses.isEmpty() || witnesses.any { it in live }
+        fun belongsTo(live: Collection<String>, upcomingContext: () -> Collection<String> = { emptyList() }): Boolean {
+            if (witnesses.isNotEmpty() && witnesses.none { it in live }) return false
+            val seen = upcomingAtCapture ?: return true
+            return upcomingContext().all { it in seen }
+        }
     }
 
     /** How a row is found again after the timeline has moved on. */
@@ -119,6 +139,11 @@ object QueueEdits {
             }
             if (witnesses.isEmpty()) {
                 timeline.getOrNull(first - 1)?.queueEntryId?.let { witnesses += identity(timeline[first - 1]) }
+                // Only reached when no row after the removal has an entry id,
+                // so its rows are walked once more at most.
+                val upcoming = HashSet<String>()
+                for (k in first until timeline.size) upcoming += identity(timeline[k])
+                return Removal(rows, witnesses, upcoming)
             }
         }
         return Removal(rows, witnesses)

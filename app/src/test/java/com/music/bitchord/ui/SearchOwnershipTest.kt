@@ -176,4 +176,28 @@ class SearchOwnershipTest {
         // A 403 every recovery answers with another generation: it stops.
         assertFalse(mayReissueForCredentials(MAX_CREDENTIAL_REISSUES))
     }
+
+    @Test
+    fun `a library search's pages go out bound to the listener it was asked as`() {
+        val asked = Innertube.ListenerStamp("listener-a", 7L)
+        val ticket = SearchTicket(1L, 7L, asked)
+        val bound = kotlinx.coroutines.runBlocking { ticket.bound { Result.success(Innertube.boundStamp()) } }
+        assertEquals(asked, bound.getOrNull())
+    }
+
+    @Test
+    fun `a catalogue search's pages go out unbound`() {
+        val ticket = SearchTicket(1L, null)
+        val bound = kotlinx.coroutines.runBlocking { ticket.bound { Result.success(Innertube.boundStamp()) } }
+        assertNull(bound.getOrNull())
+    }
+
+    @Test
+    fun `a page refused for another listener fails rather than throws`() {
+        val ticket = SearchTicket(1L, 7L, Innertube.ListenerStamp("listener-a", 7L))
+        val result = kotlinx.coroutines.runBlocking {
+            ticket.bound<Unit> { throw Innertube.ListenerChangedException() }
+        }
+        assertTrue(result.exceptionOrNull() is Innertube.ListenerChangedException)
+    }
 }

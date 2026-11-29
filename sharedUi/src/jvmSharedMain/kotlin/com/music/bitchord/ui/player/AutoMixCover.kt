@@ -278,6 +278,11 @@ internal class AutoMixCoverState(
         promoted = pair.incoming to AutoMixCoverFrames(incoming)
         active = null
         frozen = null
+        // The reveal's cover is on screen now. The artwork in its place —
+        // the incoming track's, or the outgoing one's when the metadata has
+        // not moved yet — must hand it on, not the cover it covered: a skip
+        // before the next composition would stand the next track on that.
+        if (current == pair.incoming || current == pair.outgoing) currentArt?.noteDisplayedCover(incoming)
     }
 
     private fun PairFrames.selectedFrames(occurrence: QueueEntryIdentity?): AutoMixCoverFrames? =

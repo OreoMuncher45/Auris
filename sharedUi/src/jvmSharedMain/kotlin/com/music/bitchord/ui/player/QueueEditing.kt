@@ -66,6 +66,19 @@ class QueueEditing {
 
     /** The Undo offer under the queue, if one is up. */
     var undo by mutableStateOf<QueueUndoNotice?>(null)
+
+    /**
+     * [onSwipeRemove] for a swipe released while the queue was open. When it
+     * lands after the queue has closed ([stillOpen] false), the edit stands
+     * but the Undo it offered is withdrawn: it belongs to the opening that
+     * took the gesture, not the next one.
+     */
+    fun removeBySwipe(index: Int, song: Song, stillOpen: Boolean): Boolean {
+        val before = undo
+        val removed = onSwipeRemove(index, song)
+        if (!stillOpen && undo !== before) undo = null
+        return removed
+    }
 }
 
 val LocalQueueEditing = staticCompositionLocalOf<QueueEditing?> { null }
