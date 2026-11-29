@@ -211,19 +211,20 @@ internal class QueueTracks(
     }
 }
 
-private fun splitQueue(queue: List<Song>, currentIndex: Int): QueueTracks {
+internal fun splitQueue(queue: List<Song>, currentIndex: Int): QueueTracks {
     if (currentIndex !in queue.indices) return QueueTracks.EMPTY
     // Keyed by the entry's own id, so a row keeps its identity through a reorder.
     // Entries without one (a party's tracks, a queue restored from before ids
     // existed) fall back to the song plus how many times it has come up so far
     // — never its position, which changes on every swap and would end the drag.
-    val seen = HashMap<String, Int>()
-    // Entry-less copies only: a copy with an entry id is never mistaken for one.
+    // Entry-less copies only, for both the fallback key's occurrence and the
+    // copy count: a copy with an entry id is never mistaken for one, and the
+    // two numbers [sameEntrylessRow] compares count the same rows.
     val entryless = HashMap<String, Int>()
     val occurrence = IntArray(queue.size) { i ->
+        if (queue[i].queueEntryId != null) return@IntArray 0
         val id = queue[i].videoId
-        if (queue[i].queueEntryId == null) entryless[id] = (entryless[id] ?: 0) + 1
-        seen.getOrDefault(id, 0).also { seen[id] = it + 1 }
+        (entryless[id] ?: 0).also { entryless[id] = it + 1 }
     }
     fun track(index: Int, prefix: String): QueueTrack {
         val song = queue[index]
