@@ -3,7 +3,10 @@ package com.music.bitchord.playback
 import android.os.SystemClock
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.withContext
 
 /**
@@ -78,6 +81,19 @@ object SleepTimer {
     /** How long is left, or null when no timer is running. */
     fun remainingMs(): Long? =
         deadline.value?.let { (it - SystemClock.elapsedRealtime()).coerceAtLeast(0L) }
+
+    /** A running timer: when it pauses, and how long it fades out before that. */
+    data class Schedule(val deadline: Long, val fadeMs: Long)
+
+    /**
+     * The running timer as the fade switch says it should run now, or null
+     * when none is set. The switch applies to a countdown already running:
+     * turning it on or off re-arms the same deadline with or without the
+     * fade, so the picker never shows one thing while the timer does another.
+     */
+    fun schedule(fadeOut: Flow<Boolean>): Flow<Schedule?> =
+        combine(deadline, fadeOut) { at, fade -> at?.let { Schedule(it, if (fade) FADE_OUT_DURATION_MS else 0L) } }
+            .distinctUntilChanged()
 
     /** How long the fade-out before a timed pause lasts, when it is on. */
     const val FADE_OUT_DURATION_MS = 30_000L

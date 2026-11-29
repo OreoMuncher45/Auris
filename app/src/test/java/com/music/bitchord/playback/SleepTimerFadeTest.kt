@@ -407,4 +407,31 @@ class SleepTimerFadeTest {
         assertFalse("same index, another entry", versionSwapStillCurrent(true, 3, 3, "a", "b"))
         assertFalse("the players were rebuilt", versionSwapStillCurrent(false, 3, 3, "a", "a"))
     }
+
+    @Test
+    fun theFadeSwitchAppliesToATimerAlreadyRunning() = runTest {
+        val fade = kotlinx.coroutines.flow.MutableStateFlow(false)
+        val seen = mutableListOf<SleepTimer.Schedule?>()
+        val job = launch { SleepTimer.schedule(fade).collect { seen += it } }
+        try {
+            SleepTimer.deadline.value = 900_000L
+            runCurrent()
+            fade.value = true
+            runCurrent()
+            fade.value = false
+            runCurrent()
+            assertEquals(
+                listOf(
+                    null,
+                    SleepTimer.Schedule(900_000L, 0L),
+                    SleepTimer.Schedule(900_000L, SleepTimer.FADE_OUT_DURATION_MS),
+                    SleepTimer.Schedule(900_000L, 0L),
+                ),
+                seen,
+            )
+        } finally {
+            job.cancel()
+            SleepTimer.deadline.value = null
+        }
+    }
 }
