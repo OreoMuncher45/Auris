@@ -26,6 +26,13 @@ internal class DeferredVolumeRestore<C : Any> {
         return record
     }
 
+    /**
+     * The level a new fade on [current] must treat as the original: the one
+     * still waiting to be restored, not the receiver's level, which an earlier
+     * fade left turned down. Null when nothing is pending for this client.
+     */
+    fun originalFor(current: C?): Double? = pending?.takeIf { it.first === current }?.second
+
     /** The receiver answered [record]'s restore; kept unless it was accepted. */
     fun settled(record: Pair<C, Double>, accepted: Boolean) {
         if (accepted && pending === record) pending = null

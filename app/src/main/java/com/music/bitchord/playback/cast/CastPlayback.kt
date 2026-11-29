@@ -260,7 +260,11 @@ class CastPlayback(
         val client = client ?: return null
         val status = client.mediaStatus ?: return null
         if (!status.isMediaCommandSupported(MediaStatus.COMMAND_SET_VOLUME)) return null
-        val start = status.streamVolume
+        // An earlier fade's restore may still be outstanding: then the receiver
+        // is already turned down, and the level to fade from and put back is
+        // the one waiting, or a second failed restore would replace it with
+        // a silent one.
+        val start = pendingRestore.originalFor(client) ?: status.streamVolume
         return object : StreamVolume {
             override val level = start
 

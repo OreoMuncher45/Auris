@@ -76,4 +76,19 @@ class CastSleepRulesTest {
             sleepPauseAftermath(sameClient = true, confirmed = false, loadPending = false, intentUnchanged = false),
         )
     }
+
+    @Test
+    fun `a second fade on the same session starts from the level still waiting to be restored`() {
+        val a = Client()
+        val restore = DeferredVolumeRestore<Client>()
+        restore.keep(a, 0.8)
+        // The first restore was refused; the receiver still reads the faded 0.0.
+        restore.settled(restore.dueFor(a)!!, accepted = false)
+        val start = restore.originalFor(a) ?: 0.0
+        assertEquals(0.8, start, 0.0)
+        // The second fade's restore is refused too: what it keeps is still 0.8.
+        restore.keep(a, start)
+        assertEquals(0.8, restore.dueFor(a)!!.second, 0.0)
+        assertNull("nothing pending for another session", restore.originalFor(Client()))
+    }
 }
