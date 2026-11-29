@@ -186,6 +186,27 @@ class ReplayBestPartTest {
         assertEquals(40_000L, BestPart.chorusMs(song, durationMs = 180_000))
     }
 
+    /**
+     * The same line once more at 10 s makes it eligible, five times in all,
+     * but its head and tail occurrences don't count: once where a clip may
+     * start is fewer than the chorus's twice.
+     */
+    @Test
+    fun `a line's head and tail occurrences do not count towards it`() {
+        val song = listOf(
+            LyricLine(500, "Oh oh oh oh"),
+            LyricLine(2_000, "Oh oh oh oh"),
+            LyricLine(10_000, "Oh oh oh oh"),
+            LyricLine(20_000, "Walking down the empty street"),
+            LyricLine(40_000, "Here comes the chorus"),
+            LyricLine(70_000, "Lights are fading out of view"),
+            LyricLine(90_000, "Here comes the chorus"),
+            LyricLine(160_000, "Oh oh oh oh"),
+            LyricLine(170_000, "Oh oh oh oh"),
+        )
+        assertEquals(40_000L, BestPart.chorusMs(song, durationMs = 180_000))
+    }
+
     @Test
     fun theStartIsPulledBackToALineBeginning() {
         // The earlier line is preferred over a slightly nearer later one.
