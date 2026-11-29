@@ -327,7 +327,7 @@ class AnalysisStore(
                 mixOutCandidates = analysis.mixOutCandidates.map(StoredCue::of),
                 energyCurve = analysis.energyCurve.map(StoredEnergy::of),
                 lowEnergyCurve = analysis.lowEnergyCurve.map(StoredEnergy::of),
-                vocalActivityMask = analysis.vocalActivityMask.map(::round),
+                vocalActivityMask = analysis.vocalActivityMask.map { roundKeepingSide(it, VOCAL_ACTIVE_THRESHOLD) },
                 vocalProbability = analysis.vocalProbability,
                 headBeats = analysis.headBeats?.let(StoredBeats::of),
                 tailBeats = analysis.tailBeats?.let(StoredBeats::of),
@@ -447,5 +447,15 @@ class AnalysisStore(
         /** Milliseconds is finer than anything downstream distinguishes. */
         fun round(value: Double): Double =
             if (value.isFinite()) Math.round(value * 1000.0) / 1000.0 else 0.0
+
+        /**
+         * [round], but never across [threshold]: the planner compares the vocal
+         * mask against it, and 0.2496 rounding to 0.25 would turn a clear sample
+         * sung. A value below it stays a step below.
+         */
+        fun roundKeepingSide(value: Double, threshold: Double): Double {
+            val rounded = round(value)
+            return if (value.isFinite() && value < threshold && rounded >= threshold) threshold - 0.001 else rounded
+        }
     }
 }
