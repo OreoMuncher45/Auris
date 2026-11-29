@@ -161,6 +161,18 @@ class AutoMixCoverTest {
     }
 
     @Test
+    fun aTrackChangeAnnouncedBeforeTheMixIsTakenUpStillHoldsTheSleeve() {
+        val state = AutoMixCoverState({ cover() }, { cover() })
+        state.bind(outgoing, null, visual.copy(phase = AutoMixVisualPhase.ARMED))
+        // The metadata moves to the incoming track before the collector sees MIXING.
+        state.bind(incoming, null, visual)
+        assertTrue(state.holdsCover())
+        // A mix that is then cancelled lets the next change slide again.
+        state.update(visual.copy(phase = AutoMixVisualPhase.CANCELLED))
+        assertFalse(state.holdsCover())
+    }
+
+    @Test
     fun aGateThatSkipsTheGenerationLeavesTheArtworkAlone() {
         val state = AutoMixCoverState({ cover() }, { cover() })
         val skipped = AutoMixArtworkGate(enabled = true, skipThrough = visual.generation)

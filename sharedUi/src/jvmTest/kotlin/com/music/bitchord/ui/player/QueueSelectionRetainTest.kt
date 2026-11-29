@@ -32,4 +32,19 @@ class QueueSelectionRetainTest {
         selection.retain(listOf(QueueTrack(2, song("x", "e1"), "c_e1")))
         assertEquals(setOf("c_e1"), selection.keys.toSet())
     }
+
+    @Test
+    fun aTickDoesNotPassToALaterCopyThatTakesBothItsKeyAndItsPlace() {
+        // [Now, A1, A2, A3], no entry ids; A2 ticked.
+        val selection = QueueSelectionState()
+        selection.start()
+        selection.toggle(QueueTrack(2, song("a"), "c_a#1", copies = 3))
+        // A1 leaves: A3 is now a#1 at index 2, the ticked row's key and place.
+        val after = listOf(QueueTrack(1, song("a"), "c_a#0", copies = 2), QueueTrack(2, song("a"), "c_a#1", copies = 2))
+        // Bulk actions see no tick even before retain has run...
+        assertTrue(selection.selected(after).isEmpty())
+        // ...and retain drops it.
+        selection.retain(after)
+        assertTrue(selection.keys.isEmpty())
+    }
 }
