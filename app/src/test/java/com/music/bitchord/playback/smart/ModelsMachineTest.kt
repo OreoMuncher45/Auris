@@ -285,4 +285,37 @@ class ModelsMachineTest {
         val (ok, _) = ModelsMachine.reduce(idle, env(offline = true, verified = true), Event.Launched)
         assertEquals(Phase.READY, ok.phase)
     }
+
+    @Test
+    fun `a Delete during re-verification drops the end that was waiting for it`() {
+        val (waiting, _) = ModelsMachine.reduce(runningTap, env(on = false, unknown = true), Event.Ended(1, Outcome.OFFLINE_STOP))
+        val (deleted, _) = run(waiting, env() to Event.DeleteAsked, env() to Event.Deleted(anyLeft = false))
+        // The re-verification answers after the Delete: missing. Nothing resumes.
+        val (after, fx) = ModelsMachine.reduce(deleted, env(on = false), Event.Launched)
+        assertEquals(emptyList<Effect>(), fx)
+        assertEquals(false, after.transfer)
+        assertEquals(false, after.resumeExplicit)
+    }
+
+    @Test
+    fun `nothing starts while an end waits for its answer, and what was asked runs once it is finished`() {
+        val (waiting, _) = ModelsMachine.reduce(running, env(unknown = true), Event.Ended(1, Outcome.FAILED))
+        // A tap meanwhile: kept, no second transfer.
+        val (kept, fx) = ModelsMachine.reduce(waiting, env(), Event.Ask(true, true))
+        assertEquals(emptyList<Effect>(), fx)
+        assertEquals(false, kept.transfer)
+        // The answer: missing. The failure is finished (retry armed), then the tap runs.
+        val (_, fx2) = ModelsMachine.reduce(kept, env(), Event.Launched)
+        assert(fx2.any { it is Effect.ArmRetry })
+        assert(fx2.any { it is Effect.StartTransfer && it.explicit })
+    }
+
+    @Test
+    fun `a pass during which a model failed to open is not taken for a model-backed one`() {
+        val ready0 = AutomixModels.Readiness(ready = true, generation = 0)
+        // Gone between path() and the session open, back before the pass ended: readings agree.
+        assertEquals(false, passRanWithModels(ready0, ready0, opensBefore = 3, opensAfter = 4))
+        assertEquals(true, passRanWithModels(ready0, ready0, opensBefore = 3, opensAfter = 3))
+        assertEquals(false, passRanWithModels(ready0, ready0.copy(generation = 1), opensBefore = 3, opensAfter = 3))
+    }
 }
