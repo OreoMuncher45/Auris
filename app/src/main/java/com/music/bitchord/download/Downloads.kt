@@ -2096,7 +2096,7 @@ object Downloads {
             // video is the wrong title and the wrong cover for the file actually
             // being written. Corrected here rather than left to disagree with
             // the notification and with the Downloads page afterwards.
-            DownloadSession.retitle(id, plan.track)
+            retitleIfClaimed(id, plan.track, claim)
             transfer(context, song, plan, claim)
         } catch (e: CancellationException) {
             clearCancelled(id, claim?.rowStamp)
@@ -2664,6 +2664,15 @@ object Downloads {
      */
     private inline fun publishIfClaimed(videoId: String, claim: Claim?, publish: () -> Unit) {
         synchronized(lock) { if (claim == null || holds(videoId, claim.number)) publish() }
+    }
+
+    /**
+     * A run's correction of its manager entry's title and cover, written only
+     * while its claim holds, as every row write is: a cancelled run's late
+     * lookup must not retitle a newer ask's entry.
+     */
+    internal fun retitleIfClaimed(videoId: String, track: Song, claim: Claim?) {
+        publishIfClaimed(videoId, claim) { DownloadSession.retitle(videoId, track) }
     }
 
     internal fun clearCancelled(videoId: String, rowStamp: Long?) {

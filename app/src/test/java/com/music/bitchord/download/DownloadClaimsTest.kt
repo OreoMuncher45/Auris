@@ -311,4 +311,31 @@ class DownloadClaimsTest {
             }
         }
     }
+
+    /**
+     * A withdrawn run's lookup comes back after the listener asked again with
+     * other metadata: its retitle is not its entry to write, and the newer
+     * ask's song stays in the manager.
+     */
+    @Test
+    fun `a withdrawn run's late retitle leaves the newer ask's entry`() {
+        Downloads.preferCachedCopy(listOf("dc3"))
+        val enqueued = Downloads.enqueueBatch(app, listOf(song("dc3")), from = "Liked Music", automatic = true)
+        val claim = Downloads.takeNextClaim()!!
+        Downloads.withdraw(enqueued)
+        Downloads.preferCachedCopy(listOf("dc3"))
+        val newer = song("dc3").copy(title = "Newer title")
+        Downloads.enqueue(app, newer)
+
+        // The old run's lookup returns now, with its own track.
+        Downloads.retitleIfClaimed("dc3", song("dc3").copy(title = "Old lookup"), claim)
+
+        val entry = DownloadSession.state.value.items.single { it.videoId == "dc3" }
+        assertEquals("Newer title", entry.song.title)
+
+        // Its own current claim still retitles.
+        val current = Downloads.takeNextClaim()!!
+        Downloads.retitleIfClaimed("dc3", song("dc3").copy(title = "Looked up"), current)
+        assertEquals("Looked up", DownloadSession.state.value.items.single { it.videoId == "dc3" }.song.title)
+    }
 }
