@@ -53,4 +53,32 @@ class CollectionScanAndPublishTest {
         val result = stillOnDisk(candidates) { it == "kept" }
         assertEquals(listOf("kept"), result.map { it.videoId })
     }
+
+    /**
+     * The record is reordered during the scan and put back before publishing.
+     * The scan must have walked the captured order, so the entry stored under
+     * that order is a scan of it.
+     */
+    @Test
+    fun `a scan walks the captured track list, not a second read of the record`() = runTest {
+        val cache = CollectionListingCache()
+        var record = listOf("a", "b")
+        val captured = record
+        val result = cache.scanAndCache("c", 1, captured, currentIds = { record }) { scanned ->
+            record = listOf("b", "a")
+            val songs = scanned.map { song(it) }
+            record = listOf("a", "b")
+            songs
+        }
+        assertEquals(listOf("a", "b"), result.map { it.videoId })
+        assertEquals(listOf("a", "b"), cache.get("c", 1, listOf("a", "b"))!!.map { it.videoId })
+    }
+
+    @Test
+    fun `a collection with no record scans nothing`() = runTest {
+        var scanned = false
+        val result = CollectionListingCache().scanAndCache("c", 1, null, currentIds = { null }) { scanned = true; emptyList() }
+        assertTrue(result.isEmpty())
+        assertFalse(scanned)
+    }
 }

@@ -1674,24 +1674,24 @@ object Downloads {
             // The record this scan is for: a cached list is good only for the
             // same files (generation) and the same tracks (the record's list).
             val ids = _collections.value[collectionId]?.videoIds
-            collectionSongsCache.get(collectionId, gen, ids)?.let { return@withContext it }
-            verifiedCollectionSongs(context, collectionId).also {
-                // Published only while the record still lists what was
-                // scanned, so a scan outlived by a record update cannot
-                // bring the earlier list back.
-                collectionSongsCache.put(collectionId, gen, ids, it, currentIds = { _collections.value[collectionId]?.videoIds })
-            }
+            // The scan walks exactly the list captured here, never a second
+            // read of the record, so what is cached is what was scanned.
+            collectionSongsCache.scanAndCache(
+                id = collectionId,
+                generation = gen,
+                ids = ids,
+                currentIds = { _collections.value[collectionId]?.videoIds },
+            ) { scanned -> verifiedCollectionSongs(context, scanned) }
         }
 
-    private suspend fun verifiedCollectionSongs(context: Context, collectionId: String): List<Song> =
+    private suspend fun verifiedCollectionSongs(context: Context, videoIds: List<String>): List<Song> =
         withContext(Dispatchers.IO) {
-            val record = _collections.value[collectionId] ?: return@withContext emptyList()
             val metadata = _savedMetadata.value
             val saved = _saved.value
             val metadataByUri = metadata.values.associateBy { it.uri }
             val seenUris = HashSet<String>()
 
-            record.videoIds.mapNotNull { videoId ->
+            videoIds.mapNotNull { videoId ->
                 val uriString = saved[videoId] ?: metadata[videoId]?.uri ?: return@mapNotNull null
                 if (!seenUris.add(uriString)) return@mapNotNull null
                 val uri = uriString.toUri()
@@ -2727,6 +2727,22 @@ internal class CollectionListingCache {
 
     fun get(id: String, generation: Int, ids: List<String>?): List<Song>? =
         entries[id]?.takeIf { it.generation == generation && !Downloads.collectionListingChanged(it.ids, ids) }?.songs
+
+    /**
+     * The cached list for [ids], or a scan of exactly [ids] (published only
+     * while [currentIds] still lists them). An empty record scans nothing.
+     */
+    suspend fun scanAndCache(
+        id: String,
+        generation: Int,
+        ids: List<String>?,
+        currentIds: () -> List<String>?,
+        scan: suspend (List<String>) -> List<Song>,
+    ): List<Song> {
+        get(id, generation, ids)?.let { return it }
+        if (ids == null) return emptyList()
+        return scan(ids).also { put(id, generation, ids, it, currentIds) }
+    }
 
     /** Stores [songs] only while [currentIds] still lists what was scanned. */
     fun put(id: String, generation: Int, ids: List<String>?, songs: List<Song>, currentIds: () -> List<String>?) {
