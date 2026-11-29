@@ -18,8 +18,17 @@ sealed interface QueueUndoKind {
     data object Cleared : QueueUndoKind
 }
 
-/** One Undo offer; a new [id] restarts its lifetime even for the same words. */
-class QueueUndoNotice(val id: Long, val kind: QueueUndoKind, val onUndo: () -> Unit)
+/**
+ * One Undo offer; a new [id] restarts its lifetime even for the same words.
+ * [removal] scopes it to the queue it came from: the queue screen withdraws it
+ * once that queue has been replaced.
+ */
+class QueueUndoNotice(
+    val id: Long,
+    val kind: QueueUndoKind,
+    val removal: QueueEdits.Removal? = null,
+    val onUndo: () -> Unit,
+)
 
 /**
  * The queue screen's edits beyond the basics — swiping a row into Next in
