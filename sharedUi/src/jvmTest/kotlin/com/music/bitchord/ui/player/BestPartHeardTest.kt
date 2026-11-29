@@ -169,4 +169,19 @@ class BestPartHeardTest {
         assertFalse(portraitPillTakesTaps(chromeAlpha = 1f, panelUp = true, collapsing = false), "panel up")
         assertFalse(portraitPillTakesTaps(chromeAlpha = 1f, panelUp = false, collapsing = true), "collapsing")
     }
+
+    @Test
+    fun aTapWhileLockedDoesNothingAndATapWhileShownSeeks() {
+        bestPartTrackChanged("best-t")
+        val seeks = mutableListOf<Long>()
+        val shown = bestPartOffered(found = true, ahead = true, heard = false, mixing = false, locked = false)
+        // Locked: the pill takes no tap, and a tap that got through would neither seek nor mark it heard.
+        assertFalse(bestPartTappable(interactive = shown, locked = true))
+        assertFalse(bestPartTapped("best-t", 60_000L, locked = true, onSeek = { seeks += it }))
+        assertTrue(seeks.isEmpty())
+        // Shown and unlocked: it takes the tap, which seeks.
+        assertTrue(bestPartTappable(interactive = shown, locked = false))
+        assertTrue(bestPartTapped("best-t", 60_000L, locked = false, onSeek = { seeks += it }))
+        assertEquals(listOf(60_000L), seeks)
+    }
 }
