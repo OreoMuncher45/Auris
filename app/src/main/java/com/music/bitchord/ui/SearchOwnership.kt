@@ -56,8 +56,11 @@ internal class SearchOwnership(
     fun issue(filter: SearchFilter): SearchTicket {
         val id = newest.incrementAndGet()
         if (!filter.requiresAuth) return SearchTicket(id, null)
+        // One read: the generation is the stamp's own, never one published
+        // after it. A stamp already stale is then not owned, and the
+        // newest-search reissue asks again.
         val stamp = listenerStamp()
-        return SearchTicket(id, listenerGeneration(), stamp)
+        return SearchTicket(id, stamp.generation, stamp)
     }
 
     /** Nothing asked for so far may land any more. */

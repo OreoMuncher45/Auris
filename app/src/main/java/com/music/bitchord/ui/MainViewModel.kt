@@ -3932,7 +3932,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         ) {
             typingSignInShown = false
             _results.value = null
+            // The words now are not the ones last submitted: that search is
+            // over, not asked again under them.
+            searchOwnership.supersede()
+            lastSearchRequest = null
+            searchSession = null
+            _searchLoadingMore.value = false
             suggestRequests.tryEmit(_query.value)
+            return
         }
         val last = lastSearchRequest ?: return
         if (!last.filter.requiresAuth) return
