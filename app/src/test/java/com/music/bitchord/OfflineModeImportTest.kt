@@ -70,6 +70,20 @@ class OfflineModeImportTest {
     }
 
     @Test
+    fun `the collector's late turn never reopens what an import closed`() {
+        // The collector may wake with a verdict captured before the import
+        // ("online"); its turn recomputes from the sources rather than
+        // applying that, so the import's "offline" stands.
+        AppSettings.importPrefs(mapOf("offline_mode" to true))
+        AppSettings.publishOffline()
+        assertTrue(NetworkPolicy.offline)
+        // And an import that turns it off is published just as directly.
+        AppSettings.importPrefs(emptyMap())
+        AppSettings.publishOffline()
+        assertEquals(!AppSettings.streamingAvailable.value, NetworkPolicy.offline)
+    }
+
+    @Test
     fun `an import without offline mode turns it off`() {
         AppSettings.setOfflineMode(true)
         AppSettings.importPrefs(emptyMap())
