@@ -2287,7 +2287,8 @@ class CrossfadeController(
         // From the audible start: through a covered lead-in the elapsed time
         // stays at zero, so the outgoing track holds full level over the
         // incoming silence and the handoff comes over incoming audio.
-        val elapsed = (inClock.read(player) - audibleCueMs).coerceAtLeast(0.0).toFloat()
+        val sinceAudible = (inClock.read(player) - audibleCueMs).toFloat()
+        val elapsed = sinceAudible.coerceAtLeast(0f)
         // Advanced: [fadeMs] is outgoing time, and a stretched incoming track
         // covers `rate` times as much of its own timeline in it — unscaled, a
         // 4% stretch finished the blend 4% early and left the incoming drop
@@ -2319,15 +2320,20 @@ class CrossfadeController(
         // and the headroom trim — acts where each sink is writing, its lead
         // ahead of that. So those are aimed at the blend as it will be when the
         // audio they touch is played, each side by its own lead.
-        val incomingAt = ((elapsed + tracks.incomingLeadMs()) / wallSpan).coerceIn(0f, 1f)
-        val outgoingAt = (progress + tracks.outgoingLeadMs() / span.toFloat()).coerceIn(0f, 1f)
+        // Through a covered lead-in a sink's lead reaches into the fade only
+        // by what it runs past the audible start: audio still written over
+        // the incoming silence gets no filter and no headroom trim.
+        val incomingAhead = FadeSpan.leadPastStart(tracks.incomingLeadMs().toFloat(), sinceAudible)
+        val outgoingAhead = FadeSpan.leadPastStart(tracks.outgoingLeadMs().toFloat(), sinceAudible)
+        val incomingAt = ((elapsed + incomingAhead) / wallSpan).coerceIn(0f, 1f)
+        val outgoingAt = (progress + outgoingAhead / span.toFloat()).coerceIn(0f, 1f)
 
         val rise = mixRise(progress)
         val fall = mixFall(progress)
         player.volume = rise
         out.volume = if (ranOn(out)) 0f else fall
         onBlendHeadroom(
-            headroomFor(mixRise(outgoingAt), outgoingLevel(elapsed / wallSpan + tracks.outgoingLeadMs() / span.toFloat(), wallSpan)),
+            headroomFor(mixRise(outgoingAt), outgoingLevel(elapsed / wallSpan + outgoingAhead / span.toFloat(), wallSpan)),
         )
         if (render.phaseLock) holdPhase(out, player, progress)
 
@@ -5154,6 +5160,15 @@ internal object FadeSpan {
      * ends on the mix anchor with the whole of it over incoming audio. At
      * least a millisecond is left audible; no lead-in leaves both unchanged.
      */
+    /**
+     * How far a sink's [leadMs] reaches into the fade, [sinceStartMs] after
+     * its audible start: all of it once the fade is under way, and before
+     * that only what it runs past the start, so audio still written over a
+     * covered lead-in isn't treated as fading. Never negative.
+     */
+    fun leadPastStart(leadMs: Float, sinceStartMs: Float): Float =
+        (leadMs + minOf(0f, sinceStartMs)).coerceAtLeast(0f)
+
     fun audible(fadeMs: Long, cueMs: Long, coveredLeadInMs: Long): Pair<Long, Long> {
         val leadIn = coveredLeadInMs.coerceIn(0L, (fadeMs - 1L).coerceAtLeast(0L))
         return (fadeMs - leadIn) to (cueMs + leadIn)

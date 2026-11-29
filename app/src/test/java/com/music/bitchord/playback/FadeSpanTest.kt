@@ -26,6 +26,18 @@ class FadeSpanTest {
     }
 
     @Test
+    fun aSinkLeadReachesIntoTheFadeOnlyPastTheAudibleStart() {
+        // 2 s still to go over the lead-in silence with a 300 ms sink lead:
+        // the audio being written is silence on the incoming side, nothing fades.
+        assertEquals(0f, FadeSpan.leadPastStart(leadMs = 300f, sinceStartMs = -2_000f), 0f)
+        // 100 ms before the audible start, 200 ms of that lead is past it.
+        assertEquals(200f, FadeSpan.leadPastStart(leadMs = 300f, sinceStartMs = -100f), 1e-3f)
+        // Under way, the whole lead counts, as it always has.
+        assertEquals(300f, FadeSpan.leadPastStart(leadMs = 300f, sinceStartMs = 0f), 0f)
+        assertEquals(300f, FadeSpan.leadPastStart(leadMs = 300f, sinceStartMs = 4_000f), 0f)
+    }
+
+    @Test
     fun noLeadInLeavesTheFadeAsPlanned() {
         assertEquals(9_000L to 30_000L, FadeSpan.audible(fadeMs = 9_000L, cueMs = 30_000L, coveredLeadInMs = 0L))
         // A lead-in the whole fade long still leaves a millisecond to fade.
