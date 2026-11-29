@@ -108,6 +108,42 @@ internal object SpotifyGraphQL {
             TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime()).coerceAtLeast(0L)
     }
 
+    /** Remaining milliseconds on the active [withCallTimeout] budget, or null when unbounded. */
+    suspend fun remainingCallTimeoutMs(): Long? =
+        currentCoroutineContext()[CallDeadline]?.remainingMs()
+
+    private class ExpectedSession(val stamp: AppSettings.SpotifySessionStamp) :
+        AbstractCoroutineContextElement(Key) {
+        companion object Key : CoroutineContext.Key<ExpectedSession>
+    }
+
+    /** Thrown when a Spotify request bound to a session would run after that session ended. */
+    class SessionChangedException :
+        IllegalStateException("the Spotify session changed before the request completed")
+
+    suspend fun hasBoundSession(): Boolean =
+        currentCoroutineContext()[ExpectedSession] != null
+
+    /**
+     * Runs [block] with every [SpotifyGraphQL] page/query bound to [stamp].
+     * Requests are rejected with [SessionChangedException] if the active Spotify
+     * session changes (including A -> B -> A) before or during the request.
+     */
+    suspend fun <T> withSession(
+        stamp: AppSettings.SpotifySessionStamp,
+        block: suspend () -> T,
+    ): T = withContext(ExpectedSession(stamp)) {
+        ensureSessionCurrent()
+        block()
+    }
+
+    private suspend fun ensureSessionCurrent() {
+        val expected = currentCoroutineContext()[ExpectedSession]?.stamp ?: return
+        if (AppSettings.spotifySessionStamp() != expected) {
+            throw SessionChangedException()
+        }
+    }
+
     /**
      * Runs [block] under an overall [timeoutMs] deadline enforced on both
      * token/header acquisition and every OkHttp call in [SpotifyGraphQL].
@@ -151,19 +187,23 @@ internal object SpotifyGraphQL {
             // never heard of must not reach the network at all, and going after a
             // token first would spend a session — and, on a phone with no web view
             // yet, a wait — on a request that was never going to be made.
+            ensureSessionCurrent()
             if (SpotifyOps.hash(operation) == null) {
                 throw SpotifyGraphQLException("this build of Spotify no longer offers the '$operation' operation")
             }
             val token = tokenWithinDeadline()
                 ?: throw SpotifyGraphQLException("could not get a Spotify token for this session")
+            ensureSessionCurrent()
             try {
                 queryWithToken(operation, variables, token)
             } catch (error: SpotifyGraphQLException) {
                 // A stale token is worth one more try with a fresh one; a second
                 // refusal is a refusal.
                 if (!error.unauthorised) throw error
+                ensureSessionCurrent()
                 SpotifyToken.invalidate()
                 val fresh = tokenWithinDeadline() ?: throw error
+                ensureSessionCurrent()
                 queryWithToken(operation, variables, fresh)
             }
         }
@@ -303,7 +343,9 @@ internal object SpotifyGraphQL {
             )
         }
 
+        ensureSessionCurrent()
         val requestHeaders = headersWithinDeadline(token)
+        ensureSessionCurrent()
         val remainingMs = currentCoroutineContext()[CallDeadline]?.remainingMs()
         if (remainingMs != null && remainingMs <= 0L) {
             throw SpotifyGraphQLException("Spotify request timed out before $operation")
@@ -341,6 +383,7 @@ internal object SpotifyGraphQL {
             currentCoroutineContext().ensureActive()
             throw SpotifyGraphQLException("the request failed: ${error.message}")
         }
+        ensureSessionCurrent()
 
         when {
             code == 429 -> {
@@ -382,12 +425,24 @@ internal object SpotifyGraphQL {
      * public catalogue answers the visitor's, and a listener who has not
      * signed in still gets a home page.
      */
-    private suspend fun token(): String? =
-        if (AppSettings.spotifySpdcToken.value.isNotBlank()) {
+    private suspend fun token(): String? {
+        val expected = currentCoroutineContext()[ExpectedSession]?.stamp
+        if (expected != null) {
+            if (AppSettings.spotifySessionStamp() != expected) {
+                throw SessionChangedException()
+            }
+            return if (expected.token != null) {
+                SpotifyToken.accessToken()
+            } else {
+                SpotifyToken.anonymousToken()
+            }
+        }
+        return if (AppSettings.spotifySpdcToken.value.isNotBlank()) {
             SpotifyToken.accessToken() ?: SpotifyToken.anonymousToken()
         } else {
             SpotifyToken.anonymousToken()
         }
+    }
 
     /** The headers the web player sends with its own requests. */
     private suspend fun headers(token: String): Map<String, String> = buildMap {
@@ -398,7 +453,8 @@ internal object SpotifyGraphQL {
         put("Referer", "https://open.spotify.com/")
         put("User-Agent", CANVAS_UA)
         put("accept-language", languageTag())
-        SpotifyToken.clientVersion()?.let { put("spotify-app-version", it) }
+        val remainingMs = currentCoroutineContext()[CallDeadline]?.remainingMs()
+        SpotifyToken.clientVersion(remainingMs)?.let { put("spotify-app-version", it) }
         SpotifyToken.clientToken()?.let { put("Client-Token", it) }
     }
 

@@ -1,5 +1,6 @@
 package com.music.bitchord.data.spotify
 
+import com.music.bitchord.data.settings.AppSettings
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
@@ -70,20 +71,27 @@ object SpotifyLibrary {
      *   reason this parameter exists.
      */
     suspend fun playlists(maxPages: Int = 0): List<SpotifyPlaylist> = withContext(Dispatchers.IO) {
-        val collected = mutableListOf<SpotifyPlaylist>()
-        var offset = 0
-        var pages = 0
-        while (true) {
-            val (items, total, raw) = playlistPage(offset)
-            collected += items
-            offset += raw
-            pages++
-            if (raw == 0 || offset >= total) break
-            if (maxPages > 0 && pages >= maxPages) break
+        val run: suspend () -> List<SpotifyPlaylist> = {
+            val collected = mutableListOf<SpotifyPlaylist>()
+            var offset = 0
+            var pages = 0
+            while (true) {
+                val (items, total, raw) = playlistPage(offset)
+                collected += items
+                offset += raw
+                pages++
+                if (raw == 0 || offset >= total) break
+                if (maxPages > 0 && pages >= maxPages) break
+            }
+            // Liked Songs is not a playlist to Spotify's library query, so it is
+            // always offered first rather than depending on it turning up there.
+            listOf(SpotifyPlaylist(id = LIKED_ID, name = "Liked Songs", owner = null, imageUrl = LIKED_COVER)) + collected
         }
-        // Liked Songs is not a playlist to Spotify's library query, so it is
-        // always offered first rather than depending on it turning up there.
-        listOf(SpotifyPlaylist(id = LIKED_ID, name = "Liked Songs", owner = null, imageUrl = LIKED_COVER)) + collected
+        if (SpotifyGraphQL.hasBoundSession()) {
+            run()
+        } else {
+            SpotifyGraphQL.withSession(AppSettings.spotifySessionStamp()) { run() }
+        }
     }
 
     /**
@@ -95,36 +103,43 @@ object SpotifyLibrary {
         playlistId: String,
         onPage: (List<SpotifyTrack>) -> Unit = {},
     ): List<SpotifyTrack> = withContext(Dispatchers.IO) {
-        val collected = mutableListOf<SpotifyTrack>()
-        var offset = 0
-        var pages = 0
-        while (pages < MAX_PAGES) {
-            val page = if (playlistId == LIKED_ID) {
-                likedPage(offset)
-            } else {
-                trackPage(playlistId, offset)
+        val run: suspend () -> List<SpotifyTrack> = {
+            val collected = mutableListOf<SpotifyTrack>()
+            var offset = 0
+            var pages = 0
+            while (pages < MAX_PAGES) {
+                val page = if (playlistId == LIKED_ID) {
+                    likedPage(offset)
+                } else {
+                    trackPage(playlistId, offset)
+                }
+                collected += page.items
+                offset += page.raw
+                onPage(collected.toList())
+                pages++
+                if (page.raw == 0) break
+                val total = page.total
+                if (total != null) {
+                    if (offset >= total) break
+                } else {
+                    // The playlist never said how long it is, and that is not a
+                    // licence to stop after the first page. A page that came
+                    // back with eight entries is eight entries of a longer
+                    // playlist: treating the page's own size as the playlist's
+                    // total is what made a daily mix stop at eight songs with
+                    // nothing more to come. So the next page is asked, and the
+                    // one after that, until Spotify answers with an empty page
+                    // — a short page is not the end, because the server caps
+                    // its pages and a capped page is always short.
+                }
             }
-            collected += page.items
-            offset += page.raw
-            onPage(collected.toList())
-            pages++
-            if (page.raw == 0) break
-            val total = page.total
-            if (total != null) {
-                if (offset >= total) break
-            } else {
-                // The playlist never said how long it is, and that is not a
-                // licence to stop after the first page. A page that came
-                // back with eight entries is eight entries of a longer
-                // playlist: treating the page's own size as the playlist's
-                // total is what made a daily mix stop at eight songs with
-                // nothing more to come. So the next page is asked, and the
-                // one after that, until Spotify answers with an empty page
-                // — a short page is not the end, because the server caps
-                // its pages and a capped page is always short.
-            }
+            collected
         }
-        collected
+        if (SpotifyGraphQL.hasBoundSession()) {
+            run()
+        } else {
+            SpotifyGraphQL.withSession(AppSettings.spotifySessionStamp()) { run() }
+        }
     }
 
     /**
@@ -353,4 +368,3 @@ private fun coverUrl(images: JsonObject?): String? = largestSource(images)
 
 private fun JsonArray.lastUrl(): String? =
     mapNotNull { it.objOrNull()?.str("url") }.lastOrNull()
-
