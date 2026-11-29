@@ -956,12 +956,15 @@ object Downloads {
         songs: List<Song>,
         keepSwitch: Boolean = false,
         switchOn: () -> Boolean = { true },
+        askedByListener: Boolean = true,
     ) {
         if (songs.isEmpty()) return
         val ids = songs.map { it.videoId }.distinct()
         // Liked Music downloaded with the page's own button: the listener
-        // asked for it kept, which the sync reads from the setting.
-        if (!keepSwitch && switchOn() && samePlaylist(target.id, YtMusicRepository.LIKED_MUSIC) &&
+        // asked for it kept, which the sync reads from the setting. Only a
+        // listener's ask writes it: the sync's own fill never does, or an
+        // Off made while it ran could be turned back On.
+        if (askedByListener && !keepSwitch && switchOn() && samePlaylist(target.id, YtMusicRepository.LIKED_MUSIC) &&
             !AppSettings.downloadLikedSongs.value
         ) {
             AppSettings.setDownloadLikedSongs(true)

@@ -150,4 +150,29 @@ class CollectionScanAndPublishTest {
             Downloads.forgetCollection(id)
         }
     }
+
+    /**
+     * The sync's own first fill of Liked Music must never write the
+     * keep-liked setting: an Off made while it ran would come back On.
+     * Only a download the listener asked for turns it on.
+     */
+    @Test
+    fun `the automatic Liked Music fill never writes the keep-liked setting`() {
+        val liked = "LM"
+        val before = com.music.bitchord.data.settings.AppSettings.downloadLikedSongs.value
+        try {
+            com.music.bitchord.data.settings.AppSettings.downloadLikedSongs.value = false
+            Downloads.rememberCollection(
+                DownloadTarget(id = liked, title = "Liked Music", playlist = true),
+                listOf(song("a")),
+                keepSwitch = false,
+                switchOn = { true },
+                askedByListener = false,
+            )
+            assertFalse(com.music.bitchord.data.settings.AppSettings.downloadLikedSongs.value)
+        } finally {
+            Downloads.forgetCollection(liked)
+            com.music.bitchord.data.settings.AppSettings.downloadLikedSongs.value = before
+        }
+    }
 }

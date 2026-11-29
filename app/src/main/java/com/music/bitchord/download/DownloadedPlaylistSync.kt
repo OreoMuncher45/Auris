@@ -394,6 +394,8 @@ object DownloadedPlaylistSync {
             // what creates it, with the switch the setting has right now.
             keepSwitch = !firstFill,
             switchOn = keepLiked,
+            // The pass's own fill never writes the keep-liked setting.
+            askedByListener = false,
         )
     }
 
