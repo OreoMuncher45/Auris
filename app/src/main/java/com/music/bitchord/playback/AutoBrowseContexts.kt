@@ -121,10 +121,17 @@ internal class AutoBrowseContexts(
          * Which of the items a controller handed over is the one it wants
          * played: the one at [startIndex], else the only one, else the first
          * browse row among them.
+         *
+         * An unset [startIndex] ([C.INDEX_UNSET][androidx.media3.common.C.INDEX_UNSET])
+         * means Media3's default, the first item — the one the queue would
+         * start on — not "any browse row", which could pick a later row.
          */
         fun <T> pickSelected(items: List<T>, startIndex: Int, idOf: (T) -> String?): T? =
-            items.getOrNull(startIndex)
+            items.getOrNull(if (startIndex == INDEX_UNSET) 0 else startIndex)
                 ?: items.singleOrNull()
                 ?: items.firstOrNull { isAutoBrowseId(idOf(it)) }
+
+        /** Media3's `C.INDEX_UNSET`, kept here so this class needs no Media3 import. */
+        private const val INDEX_UNSET = -1
     }
 }

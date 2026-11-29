@@ -156,7 +156,7 @@ class AddonClient(rawBaseUrl: String) {
             // the same query at a different quality is a different question,
             // and an addon whose catalogue differs by tier would otherwise
             // answer the second one with the first one's rows.
-            key = keyOf(trimmed, params.toString()),
+            key = cacheKey(trimmed, params),
             describe = { "▶ addon search(${redact(baseUrl)}) q=\"$trimmed\" tier=$tier" },
         ) {
             fetch<AddonSearchResponse>(endpoint(listOf("search"), params + ("q" to trimmed)))
@@ -182,7 +182,7 @@ class AddonClient(rawBaseUrl: String) {
         val atmos = atmosHint(tier == TIER_ATMOS)
         val params = settingsFor(tier, atmos = atmos)
         return streams.get(
-            key = keyOf(trackId, params.toString()),
+            key = cacheKey(trackId, params),
             describe = { "▶ addon stream(${redact(baseUrl)}) id=$trackId tier=$tier" },
         ) {
             fetch<AddonStream>(endpoint(listOf("stream", trackId), params))
@@ -429,10 +429,27 @@ class AddonClient(rawBaseUrl: String) {
         streams.clearCompleted()
     }
 
-    /** Parts joined length-prefixed, so no byte a part may contain can act as a delimiter. */
-    private fun keyOf(vararg parts: String) = parts.joinToString("|") { "${it.length}:$it" }
-
     companion object {
+        /**
+         * [subject] and every name and value of [params], each length-prefixed,
+         * so no character a part may hold can act as a delimiter: `{a=b, c=d}`
+         * from `Map.toString()` could not tell one value holding `", c=d"`
+         * from two parameters.
+         */
+        internal fun cacheKey(subject: String, params: Map<String, String>): String {
+            val out = StringBuilder(subject.length + 16 + params.size * 24)
+            fun part(text: String) {
+                out.append(text.length).append(':').append(text).append('|')
+            }
+            part(subject)
+            out.append(params.size).append('#')
+            params.forEach { (name, value) ->
+                part(name)
+                part(value)
+            }
+            return out.toString()
+        }
+
         private const val TAG = "BitChord"
 
         /** The tiers [AddonSource][com.music.bitchord.data.sources.AddonSource] asks in. */

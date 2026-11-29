@@ -203,13 +203,18 @@ object BestPart {
         val timed = kept.map { lines[it] }
         if (timed.size < 4) return null
         val keys = timed.map { normalize(it.text) }
-        val counts = keys.filter { it.length >= 4 }.groupingBy { it }.eachCount()
+        val limit = if (durationMs > 0) durationMs - SKIP_TAIL_MS else Long.MAX_VALUE
+        fun eligible(i: Int) = timed[i].timeMs >= SKIP_HEAD_MS && timed[i].timeMs <= limit
+        // Only the times a lyric is heard where a clip may start count: a line
+        // sung over and over in the opening or the last half minute would
+        // otherwise outrank the chorus, or set a bar no line could reach.
+        val counts = keys.indices
+            .filter { eligible(it) && keys[it].length >= 4 }
+            .groupingBy { keys[it] }
+            .eachCount()
         val most = counts.values.maxOrNull() ?: return null
         if (most < 2) return null
-        val limit = if (durationMs > 0) durationMs - SKIP_TAIL_MS else Long.MAX_VALUE
-        val first = keys.indices.firstOrNull { i ->
-            counts[keys[i]] == most && timed[i].timeMs >= SKIP_HEAD_MS && timed[i].timeMs <= limit
-        } ?: return null
+        val first = keys.indices.firstOrNull { i -> counts[keys[i]] == most && eligible(i) } ?: return null
         // Walk back over lines that repeat about as often: they are the same
         // block, and a chorus is heard from its first line, not its hook line.
         var start = first
@@ -241,13 +246,18 @@ object BestPart {
 
     /**
      * [targetMs] snapped to a natural start ([snap]), then kept out of the
-     * last [SKIP_TAIL_MS]: a snap can move it up to 1.5 s later, onto a lyric
-     * line inside the reserved tail. Starts outside the tail are unchanged,
-     * as is everything when the length is unknown or shorter than the tail.
+     * first [SKIP_HEAD_MS] and the last [SKIP_TAIL_MS]: a snap can move it
+     * back onto a lyric line inside the opening, or up to 1.5 s later onto
+     * one inside the reserved tail. Starts inside the window are unchanged;
+     * the tail bound is skipped when the length is unknown or shorter than it.
      */
     fun place(targetMs: Long, lineStarts: List<Long>, durationMs: Long): Long {
         val snapped = snap(targetMs, lineStarts)
-        return if (durationMs > SKIP_TAIL_MS) snapped.coerceAtMost(durationMs - SKIP_TAIL_MS) else snapped
+        // A snap can also move it earlier, onto a lyric line inside the
+        // excluded opening: held at [SKIP_HEAD_MS] as well, but never past
+        // the target it was snapped from.
+        val opened = snapped.coerceAtLeast(minOf(SKIP_HEAD_MS, targetMs))
+        return if (durationMs > SKIP_TAIL_MS) opened.coerceAtMost(durationMs - SKIP_TAIL_MS) else opened
     }
 
     /** Somewhere past the intro for a song nothing else could place. */
@@ -273,7 +283,25 @@ object BestPart {
         return BestPartStart(fallbackMs(durationMs), BestPartStart.Source.FALLBACK)
     }
 
-    private fun normalize(text: String) = text.lowercase().filter { it.isLetterOrDigit() }
+    /**
+     * A lyric line as a key: lower case, with punctuation and spaces gone.
+     * Combining marks stay, since they are part of the word: the vowel signs
+     * of Hindi or Telugu script are marks, and without them "तेरा" and "तेरे"
+     * would be one line.
+     */
+    private fun normalize(text: String): String {
+        val lower = text.lowercase()
+        // By code point, not by UTF-16 char: a letter or mark outside the
+        // basic plane is two chars, neither of which is a letter or a mark.
+        return buildString(lower.length) {
+            lower.codePoints().forEach { cp -> if (Character.isLetterOrDigit(cp) || isMark(cp)) appendCodePoint(cp) }
+        }
+    }
+
+    private fun isMark(codePoint: Int): Boolean = when (Character.getType(codePoint).toByte()) {
+        Character.NON_SPACING_MARK, Character.COMBINING_SPACING_MARK, Character.ENCLOSING_MARK -> true
+        else -> false
+    }
 
     // ── JSON ────────────────────────────────────────────────────────────────
 

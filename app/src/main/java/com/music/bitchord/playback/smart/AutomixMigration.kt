@@ -81,6 +81,7 @@ object AutomixMigration {
         filesDir.listFiles { file -> RETIRED_DIRECTORIES.any { file.name.startsWith("$it$RETIRED_SUFFIX") } }
             ?.forEach(deleteLater)
         if (prefs.getBoolean(KEY_DONE, false)) return false
+        // Deleted, not kept for a rollback: no build that reads them will ship again.
         for (name in RETIRED_DIRECTORIES) {
             val directory = File(filesDir, name)
             if (!directory.exists()) continue
