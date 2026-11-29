@@ -566,33 +566,6 @@ class PlannerReviewFixesTest {
     }
 
     @Test
-    fun anAdvancedFilterRideNeverStretchesAnUntrustedIncomingGrid() {
-        // 130 against 120 is inside the stretch window, but the incoming grid is a guess.
-        val untrusted = track(130.0).copy(beatConfidence = 0.4)
-        val p = plan(track(120.0), untrusted)
-        assertEquals(TransitionStyle.DJ_FILTER, p.transitionStyle, p.reason)
-        assertEquals(1.0, p.incomingPlaybackRate, "an untrusted incoming tempo is not stretched to")
-        // A trusted opening on another tempo than the song-wide one vouches for neither.
-        val drifting = track(130.0).let { it.copy(headBeats = BeatSide(it.downbeats, it.downbeats, 140.0, 0.9)) }
-        val q = plan(track(120.0), drifting)
-        assertNotEquals(TransitionStyle.DJ_BLEND, q.transitionStyle, q.reason)
-        assertEquals(1.0, q.incomingPlaybackRate)
-        // Trusted: still stretched.
-        val trusted = plan(track(120.0), track(130.0))
-        assertEquals(120.0 / 130.0, trusted.incomingPlaybackRate, 1e-3)
-    }
-
-    @Test
-    fun aFixedPhraseNeverStretchesAnUntrustedIncomingGrid() {
-        val p = plan(track(120.0), track(130.0).copy(beatConfidence = 0.4), phraseBars = PHRASE_BARS_SHORT)
-        assertTrue(p.reason.contains("phrase-8-bar"), "reason ${p.reason}")
-        assertEquals(1.0, p.incomingPlaybackRate, "an untrusted incoming tempo is not stretched to")
-        val trusted = plan(track(120.0), track(130.0), phraseBars = PHRASE_BARS_SHORT)
-        assertTrue(trusted.reason.contains("phrase-8-bar"), "reason ${trusted.reason}")
-        assertEquals(120.0 / 130.0, trusted.incomingPlaybackRate, 1e-3)
-    }
-
-    @Test
     fun anUnmatchedMixNeverHandsOffBeforeItsCue() {
         // Tempi too far apart to blend, so the filter mix cues the audible start at 20 s;
         // the drop is ranked at the very start, which put the handoff at 0.0, before the cue.

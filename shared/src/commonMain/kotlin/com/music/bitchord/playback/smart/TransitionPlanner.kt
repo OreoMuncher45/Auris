@@ -648,11 +648,8 @@ private fun phraseBarPlan(
     val nextBpm = nextAnalysis.bpm.orZero()
     val alignedIncomingBpm = alignTempoOctave(outgoingBpm, nextBpm)
     val tempoFar = nextBpm > 0 && !stretchReachable(outgoingBpm, nextBpm)
-    // Stretched only to an incoming tempo its grid vouches for: an untrusted
-    // grid's BPM is a guess, and a filter mix gains nothing from meeting it.
-    val stretchable = nextBpm > 0 && !tempoFar && incomingGridTrusted(nextAnalysis)
     val mediaRatio =
-        if (stretchable) roundRate(1.0 / normalizedTempoRatio(outgoingBpm, nextBpm)) else 1.0
+        if (nextBpm > 0 && !tempoFar) roundRate(1.0 / normalizedTempoRatio(outgoingBpm, nextBpm)) else 1.0
     val incomingPlaybackRate = incomingRateFor(mediaRatio, advanced)
     val outgoingPlaybackRate = outgoingRateFor(mediaRatio, advanced)
     val incomingBeatSeconds = if (alignedIncomingBpm > 0) 60.0 / alignedIncomingBpm else beatSeconds
@@ -1362,26 +1359,13 @@ private class PairTraits(analysis: TrackAnalysis, nextAnalysis: TrackAnalysis) {
         // at the exit barely moves the whole window's score, and a blend
         // phase-locked across it would land off the beat.
         (analysis.tailBeats?.confidence ?: analysis.beatConfidence.orZero()) >= MIN_BEATMATCH_CONFIDENCE &&
-        incomingGridTrusted(nextAnalysis)
-
-    /** The stretch window meets the tempi and the incoming grid vouches for its tempo. */
-    val incomingStretchable = !tempoFar && incomingGridTrusted(nextAnalysis)
+        (nextAnalysis.headBeats?.confidence ?: nextAnalysis.beatConfidence.orZero()) >= MIN_BEATMATCH_CONFIDENCE
 
     /** Whether the outgoing grid is trusted enough to place a transition's edges on. */
     val outgoingGrid = currentBpm > 0 && analysis.beatConfidence.orZero() >= MIN_DJ_CONFIDENCE
     val outgoingMeanEnergy = meanEnergy(analysis.energyCurve)
     val incomingMeanEnergy = meanEnergy(nextAnalysis.energyCurve)
 }
-
-/**
- * Whether the incoming song's grid is trusted enough to stretch or phase-align
- * against ([MIN_BEATMATCH_CONFIDENCE]): judged on its opening, where it is
- * mixed in, when the model measured one, and only while that opening keeps the
- * song-wide tempo the stretch is computed from.
- */
-private fun incomingGridTrusted(nextAnalysis: TrackAnalysis): Boolean =
-    (nextAnalysis.headBeats?.confidence ?: nextAnalysis.beatConfidence.orZero()) >= MIN_BEATMATCH_CONFIDENCE &&
-        !openingTempoDisagrees(nextAnalysis)
 
 private fun meanEnergy(curve: List<EnergySample>): Double {
     var sum = 0.0
@@ -1489,11 +1473,9 @@ private fun adaptiveOverlap(
         overlap = if (traits != null) wholeBars(overlap, beatSeconds, maximumOverlap) else overlap,
         transitionBeats = transitionBeats,
         // The timeline ratio the blend runs at; [mixPlan] splits it between
-        // the two players. Advanced stretches anything a speed-up can meet,
-        // onto an incoming grid trusted to beat-match on: a filter ride into
-        // an untrusted one keeps the incoming song at its own speed.
+        // the two players. Advanced stretches anything a speed-up can meet.
         incomingPlaybackRate = when {
-            traits != null -> if (traits.incomingStretchable) roundRate(1 / ratio) else 1.0
+            traits != null -> if (traits.tempoFar) 1.0 else roundRate(1 / ratio)
             1 / ratio in MIN_INCOMING_RATE..MAX_INCOMING_RATE -> roundRate(1 / ratio)
             else -> 1.0
         },
