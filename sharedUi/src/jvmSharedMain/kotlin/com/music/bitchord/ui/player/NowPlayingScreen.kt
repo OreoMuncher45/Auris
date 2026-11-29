@@ -2573,6 +2573,8 @@ fun NowPlayingScreen(
                         lyrics = { lyrics },
                         lyricsUnavailable = { lyricsUnavailable },
                         onSeek = onSeek,
+                        // Faded out with the stats while docking: no taps then.
+                        interactive = { dockedPillTakesTaps(dockFade()) },
                         locked = { controlsLocked },
                         modifier = pillModifier,
                     )

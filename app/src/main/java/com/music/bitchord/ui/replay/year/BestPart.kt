@@ -164,8 +164,13 @@ object BestPart {
         val head = maxOf(SKIP_HEAD_MS, 2 * seg)
         val candidates = (0 until n).filter { i -> i * seg >= head && i * seg <= duration - SKIP_TAIL_MS }
         if (candidates.isEmpty()) return null
-        val peak = candidates.maxBy { rise(it) }
-        if (rise(peak) < MIN_RISE || smooth[peak] - trend[peak] < MIN_LIFT) return null
+        // Only segments that clear both bars compete: ranked on rise alone, a
+        // taller bump too small in absolute terms (a quiet stretch where any
+        // wiggle is a big ratio) hid an earlier one that qualified, and the
+        // whole curve was thrown away.
+        val peak = candidates
+            .filter { rise(it) >= MIN_RISE && smooth[it] - trend[it] >= MIN_LIFT }
+            .maxByOrNull { rise(it) } ?: return null
 
         // Back from the peak to where the heat starts climbing towards it: half
         // the peak's rise. That is where the chorus starts, not where it's hottest.

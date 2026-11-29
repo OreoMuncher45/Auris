@@ -287,6 +287,13 @@ internal suspend fun watchBestPartHeard(videoId: String, targetMs: Long, positio
         .collect { crossing -> if (crossing) markBestPartHeard(videoId) }
 }
 
+/**
+ * Whether the landscape pill takes taps at [dockFade]: it fades out with the
+ * stats layer while the player docks, and a pill faded to nothing must not
+ * seek, as portrait's does with its faded chrome.
+ */
+internal fun dockedPillTakesTaps(dockFade: Float): Boolean = dockFade > 0f
+
 internal fun isBestPartHeard(videoId: String): Boolean = heardBestPartOf == videoId
 
 internal fun markBestPartHeard(videoId: String) {

@@ -3187,7 +3187,7 @@ internal fun BitChordApp(
                 removal.rows.size == 1 -> QueueUndoKind.RemovedOne(removal.rows.first().song.title)
                 else -> QueueUndoKind.RemovedMany(removal.rows.size)
             }
-            queueEditing.undo = QueueUndoNotice(System.nanoTime(), kind) {
+            queueEditing.undo = QueueUndoNotice(System.nanoTime(), kind, removal) {
                 controller?.restoreQueueRows(removal)
             }
         }

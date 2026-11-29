@@ -144,4 +144,11 @@ class BestPartHeardTest {
     private suspend fun awaitHeard(id: String, heard: Boolean) {
         withTimeout(2_000) { while (isBestPartHeard(id) != heard) delay(10) }
     }
+
+    @Test
+    fun theLandscapePillTakesNoTapsOnceDockingHasFadedItOut() {
+        assertFalse(dockedPillTakesTaps(0f), "faded out with the stats layer")
+        assertTrue(dockedPillTakesTaps(0.4f), "still visible while fading")
+        assertTrue(dockedPillTakesTaps(1f))
+    }
 }
