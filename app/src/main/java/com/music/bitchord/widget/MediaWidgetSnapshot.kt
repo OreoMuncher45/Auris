@@ -54,6 +54,14 @@ internal data class MediaWidgetSnapshot(
             hasNext = false,
         )
 
+        /**
+         * Whether the saved snapshot must be emptied: there is no current
+         * item and nothing queued, and a track is still shown. A missing
+         * current item with tracks queued is a playlist mid-replacement.
+         */
+        fun shouldClear(hasCurrentItem: Boolean, queuedItems: Int, shownHasTrack: Boolean): Boolean =
+            !hasCurrentItem && queuedItems == 0 && shownHasTrack
+
         fun save(context: Context, snapshot: MediaWidgetSnapshot) {
             prefs(context).edit()
                 .putString(KEY_MEDIA_ID, snapshot.mediaId)
