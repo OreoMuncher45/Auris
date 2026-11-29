@@ -2735,7 +2735,13 @@ class CrossfadeController(
      */
     private fun publishMixView(out: ExoPlayer, into: ExoPlayer) {
         val plan = planInFlight ?: return
-        val outItem = out.currentMediaItem ?: return
+        // The item armed when the fade began, not the outgoing player's
+        // position now: after the handoff an unheld outgoing player can move
+        // on into the incoming track, and its deck must keep the outgoing
+        // track's card beside the outgoing analysis.
+        val armed = outgoingItemIndex.takeIf { it in 0 until out.mediaItemCount }
+        val outItem = armed?.let(out::getMediaItemAt) ?: out.currentMediaItem ?: return
+        val outMoved = armed != null && out.currentMediaItemIndex != armed
         val inItem = into.currentMediaItem ?: return
         val span = effectiveFadeSpan(into)
         mixViewSpanMs = span
@@ -2751,13 +2757,13 @@ class CrossfadeController(
         val fadeOut = FloatArray(samples) { outgoingLevel(it / (samples - 1f), wallSpan).coerceIn(0f, 1f) }
         val fadeIn = FloatArray(samples) { mixRise(it / (samples - 1f)).coerceIn(0f, 1f) }
 
-        fun deck(item: MediaItem, player: ExoPlayer, analysis: TrackAnalysis, from: Double, to: Double) = MixDeck(
+        fun deck(item: MediaItem, player: ExoPlayer?, analysis: TrackAnalysis, from: Double, to: Double) = MixDeck(
             title = item.mediaMetadata.title?.toString().orEmpty(),
             artist = item.mediaMetadata.artist?.toString().orEmpty(),
             artworkUrl = item.mediaMetadata.artworkUri?.toString(),
             bpm = analysis.bpm,
             key = analysis.key,
-            durationMs = player.duration.takeIf { it != C.TIME_UNSET && it > 0L }
+            durationMs = player?.duration?.takeIf { it != C.TIME_UNSET && it > 0L }
                 ?: (analysis.duration * 1000).roundToLong(),
             waveStart = from,
             waveEnd = to,
@@ -2770,7 +2776,9 @@ class CrossfadeController(
         mixPreviewIds = null
         mixPreviewKey = ""
         AppSettings.smartMixView.value = MixTransitionView(
-            outgoing = deck(outItem, out, outgoingAnalysis, geometry.outFrom, geometry.outTo),
+            // A player that moved on reports the next item's length, so the
+            // outgoing deck then takes its length from its analysis.
+            outgoing = deck(outItem, out.takeUnless { outMoved }, outgoingAnalysis, geometry.outFrom, geometry.outTo),
             incoming = deck(inItem, into, incomingAnalysis, geometry.inFrom, geometry.inTo),
             outStart = outStart,
             outEnd = outEnd,
@@ -5112,9 +5120,14 @@ internal object FadeSpan {
      * left after its cue, so a long fade into a short track does not swallow it.
      * An unknown duration (zero or [C.TIME_UNSET]) leaves the plan as it is.
      */
-    fun effective(fadeMs: Long, incomingDurationMs: Long, cueMs: Long): Long {
-        val incomingCap = if (incomingDurationMs > 0L) (incomingDurationMs - cueMs).coerceAtLeast(0L) / 3 else Long.MAX_VALUE
-        return minOf(fadeMs, incomingCap).coerceAtLeast(1L)
+    fun effective(fadeMs: Long, incomingDurationMs: Long, cueMs: Long, coveredLeadInMs: Long = 0L): Long {
+        // A lead-in the fade opens early to cover is silence on the incoming
+        // side: the cap is on the audible part, measured from where the
+        // incoming audio starts, and the lead-in is added back whole.
+        val leadIn = coveredLeadInMs.coerceIn(0L, fadeMs.coerceAtLeast(0L))
+        val audibleFrom = cueMs + leadIn
+        val incomingCap = if (incomingDurationMs > 0L) (incomingDurationMs - audibleFrom).coerceAtLeast(0L) / 3 else Long.MAX_VALUE
+        return (leadIn + minOf(fadeMs - leadIn, incomingCap)).coerceAtLeast(1L)
     }
 
     /**
