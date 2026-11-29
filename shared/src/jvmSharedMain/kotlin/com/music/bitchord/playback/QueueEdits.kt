@@ -15,18 +15,34 @@ import com.music.bitchord.data.model.Song
  */
 object QueueEdits {
 
+    /** How an [identity] made from an entry id begins; one made from a video id alone does not. */
+    private const val ENTRY_PREFIX = "e:"
+
     /** One removed row, and the row that followed it, so Undo can put it back in its place. */
     data class Removed(val originalIndex: Int, val song: Song, val anchor: String?)
 
-    /** What a removal took out, oldest position first. */
-    data class Removal(val rows: List<Removed>)
+    /**
+     * What a removal took out, oldest position first. [witnesses] are entry
+     * identities of the rows around it that stayed: a queue still holding one
+     * of them is the queue the rows came from ([belongsTo]).
+     */
+    data class Removal(val rows: List<Removed>, val witnesses: Set<String> = emptySet()) {
+        /**
+         * Whether [live] (identities of the rows now in the queue) is still
+         * the queue this came out of. A replaced queue's rows carry new entry
+         * ids, so none of the witnesses is there; an edit to the same queue
+         * leaves at least one. With nothing to witness by (rows without entry
+         * ids), the queue is taken to be the same.
+         */
+        fun belongsTo(live: Collection<String>): Boolean = witnesses.isEmpty() || witnesses.any { it in live }
+    }
 
     /** How a row is found again after the timeline has moved on. */
     fun identity(song: Song): String = identity(song.videoId, song.queueEntryId)
 
     /** [identity] from a row's raw ids, for callers that have not built a [Song]. */
     fun identity(videoId: String, queueEntryId: String?): String =
-        queueEntryId?.let { "e:$it" } ?: "v:$videoId"
+        queueEntryId?.let { "$ENTRY_PREFIX$it" } ?: "v:$videoId"
 
     /** A row as the screen saw it: where it was, and which entry it was. */
     data class Target(val index: Int, val song: Song)
@@ -83,7 +99,17 @@ object QueueEdits {
         val rows = removed.mapIndexed { i, index ->
             Removed(index, timeline[index], anchors[i]?.let { timeline.getOrNull(it) }?.let(::identity))
         }
-        return Removal(rows)
+        // The rows either side of each removed run that stay, by entry id only:
+        // a bare video id could as well be a copy in a new queue.
+        val removedSet = removed.toHashSet()
+        val witnesses = HashSet<String>()
+        for (index in removed) {
+            for (side in intArrayOf(index - 1, index + 1)) {
+                if (side in removedSet) continue
+                timeline.getOrNull(side)?.queueEntryId?.let { witnesses += identity(timeline[side]) }
+            }
+        }
+        return Removal(rows, witnesses)
     }
 
     /**
@@ -139,7 +165,10 @@ object QueueEdits {
             val restored = plan.size
             // A slot is a position in [live]; the rows already restored sit
             // in front of it, which is what turns it into an insert index.
-            val slot = (row.anchor?.let(firstAt::get) ?: (row.originalIndex - restored))
+            // Only an entry id names one row: an anchor known by its video id
+            // alone may be another copy of the track, so the old position is
+            // the better guess.
+            val slot = (row.anchor?.takeIf { it.startsWith(ENTRY_PREFIX) }?.let(firstAt::get) ?: (row.originalIndex - restored))
                 .coerceIn(floor, live.size)
                 .coerceAtLeast(lastSlot)
             lastSlot = slot

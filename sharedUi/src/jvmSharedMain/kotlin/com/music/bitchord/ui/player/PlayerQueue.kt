@@ -301,6 +301,17 @@ internal fun InlineQueue(
         if (selection.active) drag.held?.let { drag.end(it.key) }
     }
     LaunchedEffect(controlsLocked) { if (controlsLocked) selection.clear() }
+    // A replaced queue withdraws the Undo offer: its rows would go back into a
+    // queue they never belonged to. Edits to the same queue keep it. Checked
+    // only while an offer is up, once per change of the queue.
+    val undoOffer = editing?.undo
+    LaunchedEffect(undoOffer, allRows, nowPlaying?.song) {
+        val removal = undoOffer?.removal ?: return@LaunchedEffect
+        val live = HashSet<String>(allRows.size * 2 + 1)
+        allRows.forEach { live += QueueEdits.identity(it.song) }
+        nowPlaying?.song?.let { live += QueueEdits.identity(it) }
+        if (!removal.belongsTo(live) && editing?.undo === undoOffer) editing?.undo = null
+    }
     // Leaving the queue ends a selection, and the Undo offer with it.
     DisposableEffect(editing) {
         onDispose {
@@ -464,7 +475,9 @@ internal fun InlineQueue(
                             ) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     selectChip()
-                                    if (!selection.active) {
+                                    // A host without the extended editing keeps
+                                    // Clear in the title instead: one, not two.
+                                    if (!selection.active && editing != null) {
                                         QueueClearButton(MaterialTheme.typography.labelLarge, controlsLocked, onClear)
                                     }
                                 }
@@ -969,23 +982,24 @@ private fun InlineQueueRow(
                 if (lifted || selectionChecked == true) Color.White.copy(alpha = 0.06f) else Color.Transparent,
             )
             // Disabled rather than ignored: a tap that ripples and then does
-            // nothing reads as the app having missed it.
+            // nothing reads as the app having missed it. A row the swipe owns
+            // ([controlsVisible] false) offers no tap or hold either.
             .then(
                 when {
                     // In multi-select the whole row is the one checkbox, so
                     // accessibility reads the song and its tick together.
                     selectionChecked != null -> Modifier.toggleable(
                         value = selectionChecked,
-                        enabled = !locked,
+                        enabled = !locked && controlsVisible,
                         role = Role.Checkbox,
                         onValueChange = { onClick() },
                     )
                     onLongPress != null -> Modifier.longPressMenuClickable(
-                        enabled = !locked,
+                        enabled = !locked && controlsVisible,
                         onClick = onClick,
                         onLongClick = onLongPress,
                     )
-                    else -> Modifier.clickable(enabled = !locked, onClick = onClick)
+                    else -> Modifier.clickable(enabled = !locked && controlsVisible, onClick = onClick)
                 },
             )
             .padding(vertical = 6.dp),

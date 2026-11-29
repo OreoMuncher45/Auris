@@ -241,4 +241,36 @@ class QueueEditsTest {
         val e = QueueEdits.identity(timeline[4])
         assertEquals(listOf(e, e, e, null), removal.rows.map { it.anchor })
     }
+
+    @Test
+    fun undoBetweenTwoCopiesWithoutEntryIdsKeepsTheOrder() {
+        // [now, X, A1, B, A2]: B's anchor is "an A", which could be either copy.
+        val timeline = listOf(bare("now"), bare("x"), bare("a"), bare("b"), bare("a"))
+        val removal = QueueEdits.capture(timeline, listOf(3))
+        val after = remove(timeline, listOf(3))
+        assertEquals(listOf("now", "x", "a", "b", "a"), ids(apply(after, QueueEdits.restorePlan(removal, after, 0))))
+    }
+
+    @Test
+    fun anAnchorWithAnEntryIdStillFollowsItsRowAfterItMoved() {
+        val timeline = listOf("now", "a", "b", "c").map { song(it) }
+        val removal = QueueEdits.capture(timeline, listOf(2))
+        // c moved to the front of the upcoming rows since.
+        val after = listOf("now", "c", "a").map { song(it) }
+        assertEquals(listOf("now", "b", "c", "a"), ids(apply(after, QueueEdits.restorePlan(removal, after, 0))))
+    }
+
+    @Test
+    fun anUndoBelongsToItsQueueUntilThatQueueIsReplaced() {
+        val timeline = listOf("now", "a", "b", "c").map { song(it) }
+        val removal = QueueEdits.capture(timeline, listOf(2))
+        // An ordinary edit to the same queue: one witness is gone, one stays.
+        assertEquals(true, removal.belongsTo(listOf("now", "a").map { QueueEdits.identity(song(it)) }))
+        // A new queue: fresh entries throughout, even for the same tracks.
+        val replaced = listOf("now", "a", "c").map { QueueEdits.identity(it, "new-$it") }
+        assertEquals(false, removal.belongsTo(replaced))
+        // Rows without entry ids give nothing to tell by: the offer stands.
+        val bareRemoval = QueueEdits.capture(listOf(bare("now"), bare("a")), listOf(1))
+        assertEquals(true, bareRemoval.belongsTo(emptyList()))
+    }
 }
