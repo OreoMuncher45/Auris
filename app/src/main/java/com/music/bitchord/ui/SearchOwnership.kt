@@ -129,16 +129,12 @@ internal fun isAccountPrivateSearchKey(key: String): Boolean {
 }
 
 /**
- * Whether the sign-in message that typing into the Library filter put up
- * ([shown]) comes down on a change of listener: once one can search again,
- * with words still in the field and nothing submitted (a submitted search is
- * asked again instead). Signed out still, it stays.
+ * Whether a change of listener finds the listener mid-edit in the account
+ * filter ([accountFilter]: YouTube Music's Library): words typed since the
+ * last search was submitted, none submitted. The search last submitted is then
+ * over — its words are not the ones in the field — and typing carries on as
+ * the new listener instead of that search being asked again. A submitted
+ * search, with no typing since, is asked again as before.
  */
-internal fun typingSignInEnds(
-    shown: Boolean,
-    needsSignIn: Boolean,
-    query: String,
-    submitted: Boolean,
-    /** YouTube Music is the source: only its typeahead may be restarted. */
-    youTubeSource: Boolean = true,
-): Boolean = shown && youTubeSource && !needsSignIn && query.isNotBlank() && !submitted
+internal fun editEndsOnListenerChange(accountFilter: Boolean, submitted: Boolean, query: String): Boolean =
+    accountFilter && !submitted && query.isNotBlank()
