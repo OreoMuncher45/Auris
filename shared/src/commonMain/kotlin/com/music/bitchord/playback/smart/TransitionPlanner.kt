@@ -104,13 +104,13 @@ private val SPOKEN_TEXT = Regex(
  */
 private val LIVE_TEXT = Regex(
     // A bracketed tag: "(Live)", "(Acoustic Live)", "(Live Acoustic)", "[Live at Wembley]", "(Live Version)",
-    // "(Live 2016)", "(Live, 2016)", "(Live and Acoustic)", "(Live Remaster)". "And" only before a
+    // "(Live 2016)", "(Live, 2016)", "(Live and Acoustic)", "(Live & Acoustic)", "(Live Remaster)". "And" or "&" only before a
     // recognised modifier: "Live and Let Die" is a song title, not a label.
     // "(Live: Wembley)" too: a colon after the word is a label, never a title.
-    """[(\[]\s*(?:(?:acoustic|unplugged|stripped|solo|piano|radio|remastered|remaster|full\s+band)\s+)?live(?:\s*,?\s+(?:(?:at|from|in|on|version|session|recording|performance|edit|acoustic|remaster|remastered|and\s+(?:acoustic|unplugged|stripped|remaster|remastered|orchestral))|\d{4})\b[^)\]]*|\s*:[^)\]]*)?\s*[)\]]""" +
+    """[(\[]\s*(?:(?:acoustic|unplugged|stripped|solo|piano|radio|remastered|remaster|full\s+band)\s+)?live(?:\s*,?\s+(?:(?:at|from|in|on|version|session|recording|performance|edit|acoustic|remaster|remastered|(?:and|&)\s+(?:acoustic|unplugged|stripped|remaster|remastered|orchestral))|\d{4})\b[^)\]]*|\s*:[^)\]]*)?\s*[)\]]""" +
         // A dash suffix: "Song - Live", "Song – Live from the Garden", "Song - Live 2016", "Song - Live Remaster",
         // "Song - Live: Wembley".
-        """|[-–—]\s*live(?:\s*,?\s+(?:(?:at|from|in|on|version|session|recording|performance|edit|acoustic|remaster|remastered|and\s+(?:acoustic|unplugged|stripped|remaster|remastered|orchestral))|\d{4})\b.*|\s*:.*)?\s*$""",
+        """|[-–—]\s*live(?:\s*,?\s+(?:(?:at|from|in|on|version|session|recording|performance|edit|acoustic|remaster|remastered|(?:and|&)\s+(?:acoustic|unplugged|stripped|remaster|remastered|orchestral))|\d{4})\b.*|\s*:.*)?\s*$""",
     RegexOption.IGNORE_CASE,
 )
 
