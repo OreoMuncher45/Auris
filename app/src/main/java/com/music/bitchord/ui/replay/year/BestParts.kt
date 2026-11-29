@@ -52,6 +52,13 @@ object BestParts {
         lengthKnown && heatAnswered &&
             (source == BestPartStart.Source.HEATMAP || source == BestPartStart.Source.LYRICS)
 
+    /**
+     * Whether a kept [start] still serves a call that knows the track is
+     * [durationMs] long: the start was settled against the length known then,
+     * and a shorter one would put it inside the last [BestPart.SKIP_TAIL_MS].
+     */
+    internal fun fits(start: BestPartStart, durationMs: Long): Boolean =
+        durationMs <= 0 || start.startMs <= durationMs - BestPart.SKIP_TAIL_MS
 
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
@@ -91,7 +98,7 @@ object BestParts {
         durationMs: Long = 0L,
         lyrics: (suspend () -> List<LyricLine>?)? = null,
     ): BestPartStart = withContext(Dispatchers.Default) {
-        starts[song.videoId]?.let { return@withContext it }
+        starts[song.videoId]?.takeIf { fits(it, durationMs) }?.let { return@withContext it }
         ensureLoaded(context)
         // The Replay's songs come off the listening files, which keep no
         // length, and a lyrics lookup can't match without one. The curve covers
