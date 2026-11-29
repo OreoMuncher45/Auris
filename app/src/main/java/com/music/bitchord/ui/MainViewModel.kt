@@ -3750,9 +3750,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * signed out, is the pipeline saying why there is nothing to search.
      * A catalogue search is nobody's in particular and is left alone.
      */
-    /** Who an answer under [key] is being cached for: the listener, for an account-private one. */
-    private fun answeredFor(key: String): Innertube.ListenerStamp? =
-        if (isAccountPrivateSearchKey(key)) Innertube.listenerStamp() else null
+    /**
+     * Who an answer under [key] is being cached for: for an account-private
+     * one, the listener [ticket]'s search was asked as — never the listener
+     * read now, which a session-scope install can have moved since the
+     * ownership check.
+     */
+    private fun answeredFor(key: String, ticket: SearchTicket): Innertube.ListenerStamp? =
+        if (isAccountPrivateSearchKey(key)) ticket.stamp else null
 
     private fun onSearchListenerChanged() {
         // The typeahead's cards were answered for the account that left.
@@ -3762,9 +3767,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             .forEach { searchCache.remove(it) }
         val last = lastSearchRequest ?: return
         if (!last.filter.requiresAuth) return
-        if (_results.value == null) {
+        if (_query.value.isBlank()) {
             // Cleared since it was asked: nothing to answer again, only
-            // something still in flight to stop.
+            // something still in flight to stop. A first search still pending
+            // has no results yet either, but its words are still in the field,
+            // so it is asked again below.
             searchOwnership.supersede()
             lastSearchRequest = null
             return
@@ -3989,7 +3996,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 }
 
             override fun publish(session: SearchSession, merged: List<SearchResult>, continuation: String?) {
-                searchCache.put(session.key, SearchCacheEntry(merged, continuation, answeredFor = answeredFor(session.key)))
+                searchCache.put(session.key, SearchCacheEntry(merged, continuation, answeredFor = answeredFor(session.key, session.ticket)))
                 searchSession = session.copy(continuation = continuation)
                 _results.value = UiState.Success(merged)
             }
@@ -4033,7 +4040,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     // The merge suspended; a search started meanwhile owns the list now.
                     owns = searchSession == session && searchOwnership.owns(session.ticket)
                     if (owns) {
-                        searchCache.put(session.key, SearchCacheEntry(merged, null, page.nextOffset, answeredFor(session.key)))
+                        searchCache.put(session.key, SearchCacheEntry(merged, null, page.nextOffset, answeredFor(session.key, session.ticket)))
                         searchSession = session.copy(nextOffset = page.nextOffset)
                         _results.value = UiState.Success(merged)
                     }
@@ -4155,7 +4162,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     ): UiState<List<SearchResult>> {
         val clean = rows.withoutBlockedArtists()
         if (clean.isEmpty()) return UiState.Error(text(R.string.no_results))
-        searchCache.put(key, SearchCacheEntry(clean, continuation, nextOffset, answeredFor(key)))
+        searchCache.put(key, SearchCacheEntry(clean, continuation, nextOffset, answeredFor(key, ticket)))
         searchSession = SearchSession(
             key = key,
             ticket = ticket,

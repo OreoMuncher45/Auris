@@ -38,11 +38,14 @@ object SongCreditsRepository {
     /** Null when the lookup failed; empty when the track has no credits to show. */
     suspend fun load(song: Song): List<SongCredit>? {
         if (song.localUri != null || !videoIdPattern.matches(song.videoId)) return emptyList()
-        synchronized(cache) { cache[song.videoId] }?.let { return it }
+        // The role labels come back in the request's language, which follows
+        // the app's: a language change must not be answered from the old one.
+        val key = "${Innertube.currentLanguage}:${song.videoId}"
+        synchronized(cache) { cache[key] }?.let { return it }
         return withContext(Dispatchers.IO) {
             try {
                 fetchCredits(song.videoId).also { credits ->
-                    synchronized(cache) { cache[song.videoId] = credits }
+                    synchronized(cache) { cache[key] = credits }
                 }
             } catch (e: CancellationException) {
                 throw e

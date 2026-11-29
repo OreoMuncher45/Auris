@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.dp
 import com.music.bitchord.ui.haptics.Haptic
 import com.music.bitchord.ui.haptics.Haptics
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -166,7 +167,10 @@ internal fun QueueSwipeRow(
         val generation = ++holder.generation
         val quick = (holder.env ?: env).reduceAnimation
         holder.job?.cancel()
-        holder.job = scope.launch {
+        // Undispatched: the body (and its `finally`, which hands over a
+        // released edit) is entered before anything can cancel the job — a
+        // row leaving composition, or a new drag, before its first frame.
+        holder.job = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
                 val slide = Animatable(motion.offset)
                 if (commit) {

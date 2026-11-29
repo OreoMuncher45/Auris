@@ -1,7 +1,10 @@
 package com.music.bitchord.ui
 
+import com.music.bitchord.data.innertube.Innertube
 import com.music.bitchord.data.model.SearchFilter
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -151,5 +154,17 @@ class SearchOwnershipTest {
         val older = ownership.issue(SearchFilter.LIBRARY)
         ownership.issue(SearchFilter.LIBRARY)
         assertFalse(shouldReissueSearch(ownership.owns(older), ownership.isNewest(older)))
+    }
+
+    @Test
+    fun `a library answer is stamped with the listener it was asked as, not the one at publication`() {
+        var listener = Innertube.ListenerStamp("a", 0L)
+        val stamped = SearchOwnership({ generation }, { listener })
+        val ticket = stamped.issue(SearchFilter.LIBRARY)
+        // A session-scope install moves the listener after the request went out.
+        listener = Innertube.ListenerStamp("a2", 1L)
+        assertEquals(Innertube.ListenerStamp("a", 0L), ticket.stamp)
+        // A catalogue search carries none: its answer is anyone's.
+        assertNull(stamped.issue(SearchFilter.SONGS).stamp)
     }
 }

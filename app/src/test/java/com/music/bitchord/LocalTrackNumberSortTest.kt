@@ -83,4 +83,14 @@ class LocalTrackNumberSortTest {
             songs.sortedForLibrary(LocalMusicSort.TRACK_NUMBER).map { it.videoId },
         )
     }
+
+    @Test
+    fun anUntaggedTrackGoesAfterTaggedOnesAcrossDiscs() {
+        // MediaStore 1000 and 2001: (disc 1, no track) and (disc 2, track 1).
+        val songs = listOf(song("untagged", "U", disc = 1), song("d2t1", "T", track = 1, disc = 2))
+        assertEquals(
+            listOf("d2t1", "untagged"),
+            songs.sortedForLibrary(LocalMusicSort.TRACK_NUMBER).map { it.videoId },
+        )
+    }
 }

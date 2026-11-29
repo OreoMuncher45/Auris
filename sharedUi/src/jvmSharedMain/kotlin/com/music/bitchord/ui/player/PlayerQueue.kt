@@ -168,7 +168,27 @@ internal fun Modifier.fadingEdges(bottomClear: () -> Dp = { 0.dp }): Modifier = 
     }
 
 /** One track in [InlineQueue], and where it sits in the player's timeline. */
-internal data class QueueTrack(val timelineIndex: Int, val song: Song, val key: String)
+internal data class QueueTrack(
+    val timelineIndex: Int,
+    val song: Song,
+    val key: String,
+    /**
+     * For a row without an entry id: how many entry-less copies of its track
+     * the queue held. With [timelineIndex] it tells the row from the copy that
+     * inherits its key when an earlier copy leaves ([sameEntrylessRow]).
+     */
+    val copies: Int = 0,
+)
+
+/**
+ * Whether [live] is still the row [original] was, for a row followed by its
+ * key. An entry id names one row; without one, the key passes to the next
+ * copy when an earlier copy leaves, so the row's place and the number of
+ * copies must not have moved either.
+ */
+internal fun sameEntrylessRow(original: QueueTrack, live: QueueTrack): Boolean =
+    original.song.queueEntryId != null ||
+        (live.timelineIndex == original.timelineIndex && live.copies == original.copies)
 
 /** The groups a queue row can be dragged within; a drag never leaves its own. */
 internal enum class QueueSection { USER, CONTEXT, AUTOPLAY }
@@ -204,7 +224,11 @@ private fun splitQueue(queue: List<Song>, currentIndex: Int): QueueTracks {
     }
     fun track(index: Int, prefix: String): QueueTrack {
         val song = queue[index]
-        return QueueTrack(index, song, prefix + "_" + (song.queueEntryId ?: "${song.videoId}#${occurrence[index]}"))
+        val entry = song.queueEntryId
+        return QueueTrack(
+            index, song, prefix + "_" + (entry ?: "${song.videoId}#${occurrence[index]}"),
+            copies = if (entry == null) seen[song.videoId] ?: 0 else 0,
+        )
     }
     val user = ArrayList<QueueTrack>()
     val context = ArrayList<QueueTrack>()
@@ -303,13 +327,13 @@ internal fun InlineQueue(
     LaunchedEffect(controlsLocked) { if (controlsLocked) selection.clear() }
     // A replaced queue withdraws the Undo offer: its rows would go back into a
     // queue they never belonged to. Edits to the same queue keep it. Checked
-    // only while an offer is up, once per change of the queue.
+    // only while an offer is up, once per change of the queue, against the
+    // whole queue: a witness that has played into history is still there.
     val undoOffer = editing?.undo
-    LaunchedEffect(undoOffer, allRows, nowPlaying?.song) {
+    LaunchedEffect(undoOffer, queue) {
         val removal = undoOffer?.removal ?: return@LaunchedEffect
-        val live = HashSet<String>(allRows.size * 2 + 1)
-        allRows.forEach { live += QueueEdits.identity(it.song) }
-        nowPlaying?.song?.let { live += QueueEdits.identity(it) }
+        val live = HashSet<String>(queue.size * 2)
+        queue.forEach { live += QueueEdits.identity(it) }
         if (!removal.belongsTo(live) && editing?.undo === undoOffer) editing?.undo = null
     }
     // Leaving the queue ends a selection, and the Undo offer with it.
@@ -337,9 +361,11 @@ internal fun InlineQueue(
     val rowScope = run {
         fun resolve(original: QueueTrack): QueueTrack? {
             val live = latestTracks
-            return live.user.firstOrNull { it.key == original.key }
+            val found = live.user.firstOrNull { it.key == original.key }
                 ?: live.context.firstOrNull { it.key == original.key }
                 ?: live.autoplay.firstOrNull { it.key == original.key }
+            // A row without an entry id that may now be another copy: refused.
+            return found?.takeIf { sameEntrylessRow(original, it) }
         }
         val canCommit: (QueueTrack, QueueSwipeAction) -> Boolean = canCommit@{ original, action ->
             val live = resolve(original) ?: return@canCommit false

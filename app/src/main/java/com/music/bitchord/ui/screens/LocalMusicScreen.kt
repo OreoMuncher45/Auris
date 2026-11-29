@@ -1549,6 +1549,9 @@ internal fun List<Song>.sortedForLibrary(order: LocalMusicSort): List<Song> = wh
             // Two releases can share a name ("Greatest Hits"); their folders
             // keep them apart, or their tracks interleave A1, B1, A2, B2.
             .thenBy { it.localPath?.substringBeforeLast('/').orEmpty() }
+            // Untagged after tagged across the whole album, not per disc: a
+            // file tagged only with disc 1 must not sort ahead of disc 2's tracks.
+            .thenBy { it.trackNumber == null }
             .thenBy { it.discNumber ?: 1 }
             .thenBy { it.trackNumber ?: Int.MAX_VALUE }
             .thenBy(String.CASE_INSENSITIVE_ORDER) { it.title },
