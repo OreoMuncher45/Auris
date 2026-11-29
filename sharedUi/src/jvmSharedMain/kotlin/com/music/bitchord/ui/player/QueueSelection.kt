@@ -98,17 +98,21 @@ internal class QueueSelectionState {
     }
 
     fun toggle(row: QueueTrack) {
-        if (keys.remove(row.key)) {
-            pinned.remove(row.key)
+        val key = tickKey(row)
+        if (keys.remove(key)) {
+            pinned.remove(key)
         } else {
-            keys.add(row.key)
+            keys.add(key)
             pin(row)
         }
     }
 
     fun selectAll(rows: List<QueueTrack>) {
-        rows.forEach { keys.add(it.key); pin(it) }
+        rows.forEach { keys.add(tickKey(it)); pin(it) }
     }
+
+    /** Whether [row] is ticked. */
+    fun isTicked(row: QueueTrack): Boolean = tickKey(row) in keys
 
     private fun pin(row: QueueTrack) {
         if (row.song.queueEntryId == null) pinned[row.key] = row
@@ -124,7 +128,7 @@ internal class QueueSelectionState {
      */
     fun retain(rows: List<QueueTrack>) {
         if (keys.isEmpty()) return
-        val live = rows.associateBy { it.key }
+        val live = rows.associateBy(::tickKey)
         val gone = keys.filterTo(HashSet()) { key ->
             val row = live[key] ?: return@filterTo true
             !stillTicked(key, row)
@@ -134,8 +138,18 @@ internal class QueueSelectionState {
     }
 
     /** The ticked rows; a tick that now names another copy is left out, whether or not [retain] has run. */
-    fun selected(rows: List<QueueTrack>): List<QueueTrack> = rows.filter { it.key in keys && stillTicked(it.key, it) }
+    fun selected(rows: List<QueueTrack>): List<QueueTrack> = rows.filter { row ->
+        val key = tickKey(row)
+        key in keys && stillTicked(key, row)
+    }
 }
+
+/**
+ * What a tick is kept under: a row's entry id where it has one, so the tick
+ * stays with the entry when it moves to another section (its layout key
+ * names the section too); otherwise its layout key.
+ */
+internal fun tickKey(row: QueueTrack): String = row.song.queueEntryId?.let { "e:$it" } ?: row.key
 
 /** Remove, Play next, Add to playlist, Download — for the ticked rows. */
 @Composable

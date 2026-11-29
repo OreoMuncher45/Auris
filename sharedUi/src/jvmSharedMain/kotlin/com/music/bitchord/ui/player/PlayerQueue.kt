@@ -178,17 +178,31 @@ internal data class QueueTrack(
      * inherits its key when an earlier copy leaves ([sameEntrylessRow]).
      */
     val copies: Int = 0,
+    /** The queue this row was read from; see [sameEntrylessRow]. */
+    val snapshot: QueueSnapshot? = null,
 )
 
 /**
+ * Which queue list a [QueueTrack] was read from, by identity: one list is one
+ * state of the queue. Compared by reference, so a row's equality never walks
+ * the queue.
+ */
+internal class QueueSnapshot(private val queue: List<Song>) {
+    override fun equals(other: Any?): Boolean = other is QueueSnapshot && other.queue === queue
+    override fun hashCode(): Int = System.identityHashCode(queue)
+}
+
+/**
  * Whether [live] is still the row [original] was, for a row followed by its
- * key. An entry id names one row; without one, the key passes to the next
- * copy when an earlier copy leaves, so the row's place and the number of
- * copies must not have moved either.
+ * key. An entry id names one row. Without one, nothing does: when an earlier
+ * copy leaves and another is added, the next copy takes over the key, the
+ * place and the copy count alike. So such a row is only the same within one
+ * state of the queue; any change to the queue lets go of it rather than pass
+ * it on to a copy the listener never picked.
  */
 internal fun sameEntrylessRow(original: QueueTrack, live: QueueTrack): Boolean =
     original.song.queueEntryId != null ||
-        (live.timelineIndex == original.timelineIndex && live.copies == original.copies)
+        (live.snapshot == original.snapshot && live.timelineIndex == original.timelineIndex && live.copies == original.copies)
 
 /** The groups a queue row can be dragged within; a drag never leaves its own. */
 internal enum class QueueSection { USER, CONTEXT, AUTOPLAY }
@@ -226,12 +240,14 @@ internal fun splitQueue(queue: List<Song>, currentIndex: Int): QueueTracks {
         val id = queue[i].videoId
         (entryless[id] ?: 0).also { entryless[id] = it + 1 }
     }
+    val snapshot = QueueSnapshot(queue)
     fun track(index: Int, prefix: String): QueueTrack {
         val song = queue[index]
         val entry = song.queueEntryId
         return QueueTrack(
             index, song, prefix + "_" + (entry ?: "${song.videoId}#${occurrence[index]}"),
             copies = if (entry == null) entryless[song.videoId] ?: 0 else 0,
+            snapshot = snapshot,
         )
     }
     val user = ArrayList<QueueTrack>()
@@ -343,7 +359,10 @@ internal fun InlineQueue(
         val removal = undoOffer?.removal ?: return@LaunchedEffect
         val live = HashSet<String>(queue.size * 2)
         queue.forEach { live += QueueEdits.identity(it) }
-        if (!removal.belongsTo(live) && editing?.undo === undoOffer) editing?.undo = null
+        val belongs = removal.belongsTo(live) {
+            tracks.context.map { QueueEdits.identity(it.song) }
+        }
+        if (!belongs && editing?.undo === undoOffer) editing?.undo = null
     }
     // Closing the queue ends a selection and the Undo offer, as leaving it does.
     LaunchedEffect(open) {
@@ -374,6 +393,7 @@ internal fun InlineQueue(
     // Read when a swipe lands, not when it began: the queue may have moved on.
     val latestTracks by rememberUpdatedState(tracks)
     val latestSwipesEnabled by rememberUpdatedState(swipesEnabled)
+    val latestOpen by rememberUpdatedState(open)
     val rowScope = run {
         fun resolve(original: QueueTrack): QueueTrack? {
             val live = latestTracks
@@ -403,7 +423,7 @@ internal fun InlineQueue(
                 QueueSwipeAction.REMOVE -> {
                     val host = editing
                     if (host != null) {
-                        host.onSwipeRemove(live.timelineIndex, live.song)
+                        host.removeBySwipe(live.timelineIndex, live.song, stillOpen = latestOpen)
                     } else {
                         onRemove(live.timelineIndex)
                         true
@@ -656,7 +676,7 @@ private fun LazyListScope.queueSection(
         when {
             scope.selection.active -> {
                 // Derived per row: a tick elsewhere doesn't recompose this one.
-                val checked by remember(track.key) { derivedStateOf { track.key in scope.selection.keys } }
+                val checked by remember(track.key) { derivedStateOf { scope.selection.isTicked(track) } }
                 InlineQueueRow(
                     song = track.song,
                     onClick = { scope.selection.toggle(track) },
