@@ -172,20 +172,28 @@ object DownloadSession {
     fun queuedAll(songs: List<Song>, from: String? = null) {
         if (songs.isEmpty()) return
         update { state ->
-            var items = state.items
+            // One copy of the list, and each track found by a map lookup rather
+            // than a scan of it: copying and scanning per track was quadratic
+            // in the size of the batch.
+            val items = ArrayList<Item>(state.items.size + songs.size)
+            items.addAll(state.items)
+            val at = HashMap<String, Int>(((state.items.size + songs.size) / 0.75f).toInt() + 1)
+            // The first row for an id, as the scan found.
+            state.items.forEachIndexed { index, item -> at.putIfAbsent(item.videoId, index) }
             for (song in songs) {
-                val existing = items.indexOfFirst { it.videoId == song.videoId }
+                val existing = at[song.videoId]
                 val item = Item(
                     videoId = song.videoId,
                     song = song,
                     progress = DownloadProgress.Queued,
-                    from = from ?: items.getOrNull(existing)?.from,
-                    sequence = if (existing >= 0) items[existing].sequence else tick(),
+                    from = from ?: existing?.let { items[it].from },
+                    sequence = if (existing != null) items[existing].sequence else tick(),
                 )
-                items = if (existing >= 0) {
-                    items.toMutableList().also { it[existing] = item }
+                if (existing != null) {
+                    items[existing] = item
                 } else {
-                    items + item
+                    at[song.videoId] = items.size
+                    items += item
                 }
             }
             state.copy(items = items)

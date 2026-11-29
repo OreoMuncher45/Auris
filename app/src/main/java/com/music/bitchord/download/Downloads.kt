@@ -706,11 +706,10 @@ object Downloads {
             }
         }
         if (accepted.isNotEmpty()) {
-            _active.update { current ->
-                var next = current
-                for (song in accepted) next = next + (song.videoId to DownloadState.Queued)
-                next
-            }
+            // One copy of the map for the whole batch, not one per track: the
+            // per-track `next + entry` copied the whole map each time, which is
+            // quadratic in the size of the batch.
+            _active.update { current -> current + accepted.map { it.videoId to DownloadState.Queued } }
             DownloadSession.queuedAll(accepted, from)
         }
         for (song in refused) {
