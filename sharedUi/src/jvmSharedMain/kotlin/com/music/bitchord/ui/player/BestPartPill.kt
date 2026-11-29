@@ -28,6 +28,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.collectLatest
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -245,13 +246,39 @@ internal fun BestPartHeardWatcher(videoId: String, position: PlaybackPosition) {
 }
 
 /**
+ * [BestPartHeardWatcher] for a host that outlives the player screen: follows
+ * the playing track ([videoId]) and the best part known for it, and marks it
+ * heard on a crossing, whether or not the player is open. Its reads are all in
+ * snapshot flows, so the composable calling it does not recompose as the
+ * track, its target or the playhead move. Returns only when cancelled.
+ */
+suspend fun watchBestPartHeardWhilePlaying(videoId: () -> String?, position: PlaybackPosition) =
+    watchBestPartHeardWhilePlaying(videoId) { position.positionMs }
+
+/**
+ * [watchBestPartHeardWhilePlaying] over any position reading: the one the
+ * tests count. No ticking of its own: it waits on snapshot state, and reads
+ * the playhead only while a target is known for the track and not yet heard,
+ * so with no target, or once heard, a playhead update wakes nothing here.
+ */
+internal suspend fun watchBestPartHeardWhilePlaying(videoId: () -> String?, positionMs: () -> Long) {
+    snapshotFlow { videoId()?.let { id -> bestPartTargetFor(id)?.let { id to it } } }
+        .collectLatest { known ->
+            val (id, target) = known ?: return@collectLatest
+            watchBestPartHeard(id, target, positionMs)
+        }
+}
+
+/**
  * Marks [videoId]'s best part heard every time the playhead is inside it while
  * it is not already heard, for as long as it runs. Not once: Repeat One clears
  * the mark ([bestPartPlayedAgain]) without changing anything this is keyed on,
  * and the next play's crossing must count too.
  */
 internal suspend fun watchBestPartHeard(videoId: String, targetMs: Long, positionMs: () -> Long) {
-    snapshotFlow { inBestPartWindow(positionMs(), targetMs) && !isBestPartHeard(videoId) }
+    // Heard is read first: once it is, the playhead is not read at all, so
+    // the flow stops depending on it and a position update wakes nothing.
+    snapshotFlow { !isBestPartHeard(videoId) && inBestPartWindow(positionMs(), targetMs) }
         .collect { crossing -> if (crossing) markBestPartHeard(videoId) }
 }
 

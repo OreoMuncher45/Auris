@@ -113,6 +113,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import com.music.bitchord.ui.player.bestPartPlayedAgain
 import com.music.bitchord.ui.player.bestPartTrackChanged
+import com.music.bitchord.ui.player.watchBestPartHeardWhilePlaying
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -1292,6 +1293,11 @@ internal fun BitChordApp(
         snapshotFlow { player.song?.videoId }.collect { id ->
             id?.let(::bestPartTrackChanged)
         }
+    }
+    // And its crossing is marked here too, for the same reason: a best part
+    // heard while the player is closed stays heard when it reopens.
+    LaunchedEffect(player) {
+        watchBestPartHeardWhilePlaying({ player.song?.videoId }, player.position)
     }
     // Repeat One plays the same track again: a new play, which offers its best
     // part again. Only Media3's repeat transition counts, never a seek back.
@@ -3183,6 +3189,8 @@ internal fun BitChordApp(
             isPlaying = player.isPlaying,
             isLoading = playPauseBusy,
             position = player.position,
+            // Watched from the root for as long as anything plays: see above.
+            watchesBestPartHeard = false,
             durationMs = player.durationMs,
             audioVersionSwitching = versions.switchingAudioVersion,
             qualityUpgraded = player.isQualityUpgraded,
