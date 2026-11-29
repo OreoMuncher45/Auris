@@ -4,7 +4,10 @@ import coil3.PlatformContext
 import coil3.memory.MemoryCache
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class PlayerArtworkHoldOverTest {
     private val previous = MemoryCache.Key("content://media/external/audio/albumart/1")
@@ -26,5 +29,46 @@ class PlayerArtworkHoldOverTest {
         val art = PlayerArtwork("content://media/external/audio/albumart/1", PlatformContext.INSTANCE, 600)
         assertNull(art.request.placeholderMemoryCacheKey)
         assertNull(art.lastCover)
+    }
+
+    @Test
+    fun aFailedGoKeepsTheLastCoverWhileARetryIsStillToCome() {
+        val url = "content://media/external/audio/albumart/2"
+        for (attempt in 0 until ART_RETRIES) {
+            assertTrue(holdsOverOnError(url, attempt, previous), "attempt $attempt")
+        }
+    }
+
+    @Test
+    fun theLastGoSettlesOnTheEmptyTileAsBefore() {
+        assertFalse(holdsOverOnError("content://media/external/audio/albumart/2", ART_RETRIES, previous))
+    }
+
+    @Test
+    fun aTrackWithNoCoverOrNothingToStandOnHoldsNothingOver() {
+        assertFalse(holdsOverOnError(null, 0, previous))
+        assertFalse(holdsOverOnError("content://media/external/audio/albumart/2", 0, null))
+    }
+
+    @Test
+    fun theRequestCarriesTheHoldOverAsItsErrorImageThroughTheRetries() {
+        val art = PlayerArtwork("content://media/external/audio/albumart/2", PlatformContext.INSTANCE, 600, previous)
+        assertNotNull(art.request.defined.errorFactory)
+        // Every retry is a new request, and each one but the last still stands
+        // on the last cover if it fails.
+        repeat(ART_RETRIES - 1) {
+            art.retry()
+            assertNotNull(art.request.defined.errorFactory, "attempt ${art.attempt}")
+            assertEquals(previous, art.request.placeholderMemoryCacheKey)
+        }
+        art.retry()
+        assertEquals(ART_RETRIES, art.attempt)
+        assertNull(art.request.defined.errorFactory)
+    }
+
+    @Test
+    fun theFirstCoverSetsNoErrorImage() {
+        val art = PlayerArtwork("content://media/external/audio/albumart/1", PlatformContext.INSTANCE, 600)
+        assertNull(art.request.defined.errorFactory)
     }
 }
