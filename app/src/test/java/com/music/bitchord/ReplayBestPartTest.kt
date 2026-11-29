@@ -197,4 +197,23 @@ class ReplayBestPartTest {
         // A long one: 30% in, still well clear of the last half minute.
         assertEquals(90_000L, BestPart.fallbackMs(300_000))
     }
+
+    /**
+     * A snap onto a lyric line can move a start up to 1.5 s later. A 200 s
+     * track with its peak at 170 s and a line at 171 s snapped to 170.75 s,
+     * inside the last half minute the picker keeps clear; it is clamped back
+     * to the tail's edge.
+     */
+    @Test
+    fun aStartSnappedIntoTheReservedTailIsClampedBackOut() {
+        assertEquals(170_750L, BestPart.snap(170_000L, listOf(171_000L)))
+        assertEquals(200_000L - BestPart.SKIP_TAIL_MS, BestPart.place(170_000L, listOf(171_000L), durationMs = 200_000L))
+    }
+
+    @Test
+    fun aLyricAlignedStartOutsideTheTailIsUnchanged() {
+        assertEquals(BestPart.snap(100_000L, listOf(100_500L)), BestPart.place(100_000L, listOf(100_500L), durationMs = 200_000L))
+        // Unknown length: nothing to clamp against.
+        assertEquals(BestPart.snap(170_000L, listOf(171_000L)), BestPart.place(170_000L, listOf(171_000L), durationMs = 0L))
+    }
 }

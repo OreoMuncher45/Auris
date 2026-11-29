@@ -27,4 +27,9 @@ class AutomixModelsFetchGateTest {
         assertEquals(FetchGate.FETCH, gate(explicit = true, automixOn = false, allowed = false))
         assertEquals(FetchGate.OFFLINE, gate(explicit = true, automixOn = false, offline = true))
     }
+
+    @Test
+    fun `offline mode holds a fetch nobody tapped for, even where downloads are allowed`() {
+        assertEquals(FetchGate.HOLD, gate(explicit = false, automixOn = true, offline = true, allowed = true))
+    }
 }
