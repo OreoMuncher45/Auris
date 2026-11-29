@@ -113,20 +113,25 @@ object AutomixModels {
      * never interleave, so every ordering of a stop, a tap, a change of
      * setting and a Delete is one the machine (and its test) decides.
      *
-     * [verified] is read before the lock: the caller decides how far it may
-     * check on its thread (a tap reads known hashes only; a transfer or a
-     * tracker may hash).
+     * With [verify], each model is hashed first, before the lock and off the
+     * main thread (every caller that passes it is on a worker); under the lock
+     * the pair is then read from those known hashes, two stats per model, so
+     * the lock is never held across a hash and a Delete in between is seen.
      */
-    private fun transition(event: ModelsMachine.Event, verified: Boolean = ALL.all(::knownPresent)) {
-        synchronized(lock) {
-            val (next, effects) = ModelsMachine.reduce(machine, env(verified), event)
-            machine = next
-            publish()
-            effects.forEach(::perform)
-        }
+    private fun transition(event: ModelsMachine.Event, verify: Boolean = true) {
+        if (verify) ALL.forEach { isPresent(it) }
+        synchronized(lock) { applyLocked(event) }
     }
 
-    private fun env(verified: Boolean) = ModelsMachine.Env(
+    /** [transition]'s body, for a caller already holding the lock ([delete]). */
+    private fun applyLocked(event: ModelsMachine.Event) {
+        val (next, effects) = ModelsMachine.reduce(machine, env(), event)
+        machine = next
+        publish()
+        effects.forEach(::perform)
+    }
+
+    private fun env() = ModelsMachine.Env(
         automixOn = AppSettings.smartFadeEnabled.value,
         // The manual switch read directly as well: it is restored as
         // AppSettings starts, but [AppSettings.effectiveOffline] reads false
@@ -134,7 +139,7 @@ object AutomixModels {
         // came in before that and fetched the models with offline mode on.
         offline = offlineNow(),
         connectionAllows = AppSettings.downloadsAllowedNow,
-        verified = verified,
+        verified = ALL.all(::knownPresent),
         now = SystemClock.elapsedRealtime(),
     )
 
@@ -150,12 +155,12 @@ object AutomixModels {
 
     private fun perform(effect: ModelsMachine.Effect) {
         when (effect) {
-            is ModelsMachine.Effect.StartTransfer -> startTransfer()
+            is ModelsMachine.Effect.StartTransfer -> startTransfer(effect.explicit, effect.token)
             is ModelsMachine.Effect.ArmRetry -> {
                 retryJob?.cancel()
                 retryJob = scope.launch {
                     delay(effect.delayMs)
-                    transition(ModelsMachine.Event.RetryDue(effect.generation))
+                    transition(ModelsMachine.Event.RetryDue(effect.token))
                 }
             }
             ModelsMachine.Effect.CancelRetry -> retryJob?.cancel()
@@ -181,8 +186,7 @@ object AutomixModels {
             filesDir?.let { deleteAll(extractorLeftovers(it)) }
             // Off the main thread (install runs from Application.onCreate): the
             // first check of each model hashes it.
-            val verified = ALL.all(::isPresent)
-            transition(ModelsMachine.Event.Launched(verified), verified)
+            transition(ModelsMachine.Event.Launched)
             var wasOn: Boolean? = null
             combine(
                 AppSettings.smartFadeEnabled,
@@ -211,12 +215,16 @@ object AutomixModels {
         if (ALL.all(::isPresent)) return file.absolutePath
         // A pair that no longer checks out stops being usable now, in a new
         // generation, whether or not a download may run ([ModelsMachine]).
-        transition(ModelsMachine.Event.Lost, verified = false)
+        transition(ModelsMachine.Event.Lost)
         throw FileNotFoundException("${model.fileName} has not been downloaded yet")
     }
 
     /** Settings' Download / Retry: fetch whatever is missing now, whether or not Automix is on. */
-    fun download() = transition(ModelsMachine.Event.Ask(force = true, explicit = true))
+    fun download() {
+        // A tap arrives on the main thread: the pair is checked on a worker
+        // first, so a model not yet hashed this launch is not taken for missing.
+        scope.launch { transition(ModelsMachine.Event.Ask(force = true, explicit = true)) }
+    }
 
     /**
      * Moves on with each Delete and each confirmed loss. A pass that reads the
@@ -249,9 +257,12 @@ object AutomixModels {
      */
     fun delete(onAccepted: () -> Unit = {}): DeleteOutcome {
         val left = synchronized(lock) {
-            val (accepted, effects) = ModelsMachine.reduce(machine, env(verified = false), ModelsMachine.Event.DeleteAsked)
+            // Asked, refused or accepted, files removed and the result published
+            // in one locked step: nothing reads or asks in between.
+            val (accepted, effects) = ModelsMachine.reduce(machine, env(), ModelsMachine.Event.DeleteAsked)
             if (ModelsMachine.Effect.RefuseDelete in effects) return DeleteOutcome.REFUSED
             machine = accepted
+            publish()
             effects.forEach(::perform)
             onAccepted()
             val targets = ALL.flatMap { model ->
@@ -262,9 +273,7 @@ object AutomixModels {
             // unchanged, and its known hash still vouches for it. Known hashes
             // only: Delete is a tap, so nothing is hashed here.
             targets.filterNot(left::contains).forEach(verified::forget)
-            transition(
-                ModelsMachine.Event.Deleted(anyLeft = left.isNotEmpty(), survivorsVerified = ALL.all(::knownPresent)),
-            )
+            applyLocked(ModelsMachine.Event.Deleted(anyLeft = left.isNotEmpty()))
             left
         }
         if (left.isNotEmpty()) {
@@ -346,22 +355,21 @@ object AutomixModels {
      * `finally`, so a cancelled job still ends — with the pair checked off
      * this thread.
      */
-    private fun startTransfer() {
-        val explicit = machine.transferExplicit
+    private fun startTransfer(explicit: Boolean, token: Int) {
         // Started only once it is [job], so it can never end before the assignment.
         val transfer = scope.launch(start = CoroutineStart.LAZY) {
             var outcome = ModelsMachine.Outcome.FAILED
             try {
-                outcome = fetchMissing(explicit)
+                outcome = fetchMissing(explicit, token)
             } finally {
-                transition(ModelsMachine.Event.Ended(outcome), verified = ALL.all(::isPresent))
+                transition(ModelsMachine.Event.Ended(token, outcome))
             }
         }
         job = transfer
         transfer.start()
     }
 
-    private fun fetchMissing(explicit: Boolean): ModelsMachine.Outcome {
+    private fun fetchMissing(explicit: Boolean, token: Int): ModelsMachine.Outcome {
         val missing = ALL.filterNot(::isPresent)
         // All there once hashed: nothing to fetch, and no Downloading to show.
         if (missing.isEmpty()) return ModelsMachine.Outcome.SUCCESS
@@ -369,12 +377,12 @@ object AutomixModels {
         var done = 0L
         downloadBytes = missing.sumOf { it.bytes }
         downloadFraction = 0f
-        transition(ModelsMachine.Event.Progress)
+        transition(ModelsMachine.Event.Progress(token), verify = false)
         return try {
             for (model in missing) {
                 fetch(model, explicit) { read ->
                     downloadFraction = ((done + read) / total).coerceIn(0f, 1f)
-                    transition(ModelsMachine.Event.Progress)
+                    transition(ModelsMachine.Event.Progress(token), verify = false)
                 }
                 done += model.bytes
             }
