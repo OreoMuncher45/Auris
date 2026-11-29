@@ -1110,12 +1110,19 @@ fun landscapePlayerAvailable(windowWidth: Dp, windowHeight: Dp): Boolean =
  */
 internal fun canvasOnScreen(
     hasCanvas: Boolean,
+    /**
+     * Whether the clip has drawn its first frame. Until then the still cover
+     * is what shows (the sleeve stands in for it), and its reveal must run; a
+     * clip that stalls or fails to load would otherwise cost the generation
+     * its reveal.
+     */
+    rendered: Boolean,
     landscape: Boolean,
     heroMode: Boolean,
     heroClipMounted: Boolean,
     collapsePastHalf: Boolean,
 ): Boolean = when {
-    !hasCanvas -> false
+    !hasCanvas || !rendered -> false
     landscape -> true
     heroMode -> heroClipMounted && !collapsePastHalf
     else -> !collapsePastHalf
@@ -1923,6 +1930,7 @@ fun NowPlayingScreen(
     // leaves the still cover, which reveals as usual.
     val canvasDisplayed = canvasOnScreen(
         hasCanvas = canvas != null,
+        rendered = clipState.rendered,
         landscape = landscapePlayerAvailable(windowWidth, windowHeight),
         heroMode = heroMode,
         heroClipMounted = heroClipMounted != null,

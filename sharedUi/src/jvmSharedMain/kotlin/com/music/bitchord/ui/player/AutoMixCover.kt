@@ -334,11 +334,13 @@ internal fun rememberAutoMixCover(
     return cover
 }
 
-private class DisplayedMiniCovers {
+internal class DisplayedMiniCovers {
     private class Frame(
         val occurrence: QueueEntryIdentity,
         val cover: DecodedAutoMixCover,
         val decodedDuring: Long?,
+        /** The image model these pixels were decoded from. */
+        val model: Any?,
     )
 
     private var latest: Frame? = null
@@ -355,10 +357,28 @@ private class DisplayedMiniCovers {
     fun rememberSuccess(occurrence: QueueEntryIdentity, state: AsyncImagePainter.State.Success, visual: AutoMixVisualState?) {
         // Coil's success painter is the decoded endpoint, not its arrival crossfade.
         val cover = state.result.decodedAutoMixCover(state.painter) ?: return
+        remember(occurrence, cover, state.result.request.data, visual)
+    }
+
+    fun remember(occurrence: QueueEntryIdentity, cover: DecodedAutoMixCover, model: Any?, visual: AutoMixVisualState?) {
         val active = visual?.takeIf { it.mixActive }
         if (active != null && active.outgoing.identity == occurrence && before(active) != null) return
         if (latest?.occurrence != occurrence) previous = latest
-        latest = Frame(occurrence, cover, active?.generation)
+        latest = Frame(occurrence, cover, active?.generation, model)
+    }
+
+    /**
+     * The row now shows [occurrence] drawn from [model]. A track with the same
+     * artwork as the one before keeps Coil's painter, which reports no new
+     * success: the pixels on screen are already this track's, so they pass to
+     * it, with the mix they were decoded in. A different model waits for its
+     * own success.
+     */
+    fun follow(occurrence: QueueEntryIdentity, model: Any?) {
+        val frame = latest ?: return
+        if (frame.occurrence == occurrence || frame.model != model) return
+        previous = frame
+        latest = Frame(occurrence, frame.cover, frame.decodedDuring, model)
     }
 }
 
@@ -383,6 +403,7 @@ fun rememberMiniAutoMixArtwork(
     return { model, modifier ->
         // Fit, as the mini player's own cover is drawn: a non-square thumbnail
         // must not jump to a crop when a mix starts.
+        if (occurrence != null) SideEffect { displayed.follow(occurrence, model) }
         AutoMixCover(cover.framesFor(occurrence, gate), modifier, blur = false, contentScale = ContentScale.Fit) { artworkModifier ->
             // Scaled as the mini player always has its cover.
             AsyncImage(
