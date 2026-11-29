@@ -110,9 +110,10 @@ object AutomixModels {
         }
         if (ALL.all(::isPresent)) _state.value = State.Ready
         scope.launch {
-            // An older build that unpacked the models from the APK could stop
-            // mid-copy and leave its staging file behind; nothing writes those now.
-            filesDir?.let { deleteAll(stagingLeftovers(it)) }
+            // An older build that unpacked the models from the APK left a digest
+            // beside each, and could stop mid-copy and leave its staging file
+            // behind; nothing writes or reads either now.
+            filesDir?.let { deleteAll(extractorLeftovers(it)) }
             var wasOn = false
             combine(
                 AppSettings.smartFadeEnabled,
@@ -177,7 +178,7 @@ object AutomixModels {
             val left = deleteAll(
                 ALL.flatMap { model ->
                     listOfNotNull(fileFor(model), fileFor(model)?.let { File(it.parentFile, "${model.fileName}.part") })
-                } + (filesDir?.let(::stagingLeftovers) ?: emptyList()),
+                } + (filesDir?.let(::extractorLeftovers) ?: emptyList()),
             )
             failedAt = 0L
             retryJob?.cancel()
@@ -204,11 +205,17 @@ object AutomixModels {
     private fun fileFor(model: Model): File? = filesDir?.let { File(it, model.fileName) }
 
     /**
-     * Staging copies (`<model>.unpack-<n>`) an older build's APK extractor left
-     * in [dir] when it stopped mid-copy. Never a final model file.
+     * What an older build's APK extractor left in [dir]: staging copies
+     * (`<model>.unpack-<n>`) from a copy it stopped mid-way, and the
+     * `<model>.sha256` digest it recorded beside each model. Never a model file.
      */
-    internal fun stagingLeftovers(dir: File): List<File> =
-        dir.listFiles { file -> ALL.any { file.name.startsWith("${it.fileName}.unpack-") } }?.toList().orEmpty()
+    internal fun extractorLeftovers(dir: File): List<File> =
+        dir.listFiles { file ->
+            ALL.any { file.name.startsWith("${it.fileName}.unpack-") || file.name == "${it.fileName}.sha256" }
+        }?.toList().orEmpty()
+
+    /** Whether any model file is on disk, whole or not: Delete still has something to free. */
+    fun anyOnDisk(): Boolean = ALL.any { fileFor(it)?.exists() == true }
 
     /** Where an extracted model records the digest of the weights it was unpacked from. */
     private fun digestFileOf(file: File): File = File(file.parentFile, "${file.name}.sha256")
