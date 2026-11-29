@@ -3804,6 +3804,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val filter: SearchFilter,
         val source: SearchSource,
         val ticket: SearchTicket,
+        /** How many times this search was asked again only because its credentials moved; see [MAX_CREDENTIAL_REISSUES]. */
+        val reissues: Int = 0,
     )
 
     /**
@@ -3873,7 +3875,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private fun answeredFor(key: String, ticket: SearchTicket): Innertube.ListenerStamp? =
         if (isAccountPrivateSearchKey(key)) ticket.stamp else null
 
-    private fun onSearchListenerChanged() {
+    private fun onSearchListenerChanged() = reissueSearch(reissues = 0)
+
+    /**
+     * Asks the last Library search again as the listener now signing
+     * requests. [reissues] counts the times in a row only its credentials
+     * moved; a real listener change starts again from zero.
+     */
+    private fun reissueSearch(reissues: Int) {
         // The typeahead's cards were answered for the account that left.
         _typeaheadResults.value = emptyList()
         searchCache.snapshot().keys
@@ -3893,7 +3902,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         searchSession = null
         _searchLoadingMore.value = false
         _results.value = UiState.Loading
-        val request = last.copy(ticket = searchOwnership.issue(last.filter))
+        val request = last.copy(ticket = searchOwnership.issue(last.filter), reissues = reissues)
         lastSearchRequest = request
         searchRequests.tryEmit(request)
     }
@@ -3922,10 +3931,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             .collectLatest { request ->
                 // Lost ownership while still the newest search: ask it again
                 // as the listener now signing requests (see [shouldReissueSearch]).
-                fun reissueIfOnlyCredentialsMoved() {
-                    if (shouldReissueSearch(searchOwnership.owns(request.ticket), searchOwnership.isNewest(request.ticket))) {
-                        onSearchListenerChanged()
+                fun reissueIfOnlyCredentialsMoved(failure: Throwable? = null) {
+                    if (!shouldReissueSearch(searchOwnership.owns(request.ticket), searchOwnership.isNewest(request.ticket))) return
+                    if (!mayReissueForCredentials(request.reissues)) {
+                        // Each recovery moved the credentials again (a 403 the
+                        // shell cannot cure, say): stop asking, and say so,
+                        // rather than load forever or show rows from before.
+                        searchSession = null
+                        _searchLoadingMore.value = false
+                        _results.value = UiState.Error(failure?.friendly() ?: text(R.string.youtube_request_rejected))
+                        return
                     }
+                    reissueSearch(request.reissues + 1)
                 }
                 // Superseded before it was even picked up — by a newer search,
                 // or by the listener it was asked as leaving.
@@ -4056,7 +4073,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     // under it — a session scope installed with another
                     // account index, say. Nothing else will ask again, so
                     // this does, as the listener now signing requests.
-                    reissueIfOnlyCredentialsMoved()
+                    reissueIfOnlyCredentialsMoved(result.exceptionOrNull())
                     return@collectLatest
                 }
                 _results.value = result.fold(
