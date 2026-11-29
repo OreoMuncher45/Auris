@@ -268,11 +268,13 @@ internal fun bestPartPillShown(hasTarget: Boolean, ahead: Boolean, heard: Boolea
 
 /**
  * Whether the portrait pill takes taps: only while Spotify's controls show it
- * ([chromeAlpha] above 0), and not while a queue or lyrics panel is open or
+ * ([chromeAlpha] above 0) and docking hasn't faded it out ([dockFade] above 0,
+ * as [dockedPillTakesTaps] has it in landscape: the dock keeps it composed at
+ * a near-invisible floor), and not while a queue or lyrics panel is open or
  * being dragged, or the player is collapsing, when it sits under or fades with them.
  */
-internal fun portraitPillTakesTaps(chromeAlpha: Float, panelUp: Boolean, collapsing: Boolean): Boolean =
-    chromeAlpha > 0f && !panelUp && !collapsing
+internal fun portraitPillTakesTaps(chromeAlpha: Float, dockFade: Float, panelUp: Boolean, collapsing: Boolean): Boolean =
+    chromeAlpha > 0f && dockedPillTakesTaps(dockFade) && !panelUp && !collapsing
 
 internal fun isBestPartHeard(videoId: String): Boolean = heardBestPartOf == videoId
 

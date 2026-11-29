@@ -137,9 +137,20 @@ class BestPartHeardTest {
 
     @Test
     fun thePortraitPillTakesNoTapsUnderAPanelOrWhileCollapsing() {
-        assertTrue(portraitPillTakesTaps(chromeAlpha = 1f, panelUp = false, collapsing = false))
-        assertFalse(portraitPillTakesTaps(chromeAlpha = 0f, panelUp = false, collapsing = false), "chrome hidden")
-        assertFalse(portraitPillTakesTaps(chromeAlpha = 1f, panelUp = true, collapsing = false), "panel up")
-        assertFalse(portraitPillTakesTaps(chromeAlpha = 1f, panelUp = false, collapsing = true), "collapsing")
+        assertTrue(portraitPillTakesTaps(chromeAlpha = 1f, dockFade = 1f, panelUp = false, collapsing = false))
+        assertFalse(portraitPillTakesTaps(chromeAlpha = 0f, dockFade = 1f, panelUp = false, collapsing = false), "chrome hidden")
+        assertFalse(portraitPillTakesTaps(chromeAlpha = 1f, dockFade = 1f, panelUp = true, collapsing = false), "panel up")
+        assertFalse(portraitPillTakesTaps(chromeAlpha = 1f, dockFade = 1f, panelUp = false, collapsing = true), "collapsing")
+    }
+
+    /**
+     * Docking keeps the portrait pill composed at a near-invisible alpha floor.
+     * With no Spotify canvas the chrome alpha stays 1, so the dock's fade has
+     * to stop the taps itself, as it does in landscape.
+     */
+    @Test
+    fun thePortraitPillTakesNoTapsOnceDockingHasFadedItOut() {
+        assertFalse(portraitPillTakesTaps(chromeAlpha = 1f, dockFade = 0f, panelUp = false, collapsing = false), "docked")
+        assertTrue(portraitPillTakesTaps(chromeAlpha = 1f, dockFade = 0.4f, panelUp = false, collapsing = false), "still fading")
     }
 }
