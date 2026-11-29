@@ -29,6 +29,21 @@ class AnalysisStoreSchemaTest {
     }
 
     @Test
+    fun aSchemaFourEntryIsDiscardedTooSinceNothingMarksAResultMeasuredBeforeTheModels() {
+        val directory = Files.createTempDirectory("analysis-store").toFile()
+        try {
+            AnalysisStore { directory }.save("t", analysis())
+            val file = assertNotNull(File(directory, "smart_analysis").listFiles()?.single())
+            file.writeText(file.readText().replaceFirst(Regex("\"version\"\\s*:\\s*\\d+"), "\"version\":4"))
+
+            assertNull(AnalysisStore { directory }.load("t"))
+            assertFalse(file.exists())
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
     fun anEntryWrittenNowStillRestores() {
         val directory = Files.createTempDirectory("analysis-store").toFile()
         try {

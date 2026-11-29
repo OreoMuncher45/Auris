@@ -1506,7 +1506,7 @@
     <string name="download_liked_songs">Download liked songs</string>
     <string name="download_liked_songs_subtitle">Downloads your Liked Music and every song you like from now on</string>
     <string name="show_best_part">Best Part button</string>
-    <string name="show_best_part_subtitle">Jump to the most-replayed part of a song</string>
+    <string name="show_best_part_subtitle">Jump to the best part of a song: its most-replayed stretch, or its chorus</string>
     <string name="automix_art_transition">Art transition</string>
     <string name="automix_art_transition_subtitle">Smoothly blends cover art between tracks during AutoMix.</string>
     <string name="automix_mini_art_transition">Mini-player art transition</string>

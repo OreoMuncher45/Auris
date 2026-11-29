@@ -64,11 +64,31 @@ class QueueShuffleTierTest {
     fun `header play button builds the next queue in order with shuffle left on`() {
         installDiscardingPrefs()
         QueueShuffle.enableForNextQueue() // shuffle left on from the last queue
+        val songs = listOf(testSong("a"), testSong("b"))
+        var played: Pair<List<Song>, Int>? = null
+        var taken: Boolean? = null
 
-        QueueShuffle.disableForNextQueue()
+        // The header's own Play action. The play it hands off to does what
+        // playFrom and playSongs do: take the request as it starts, and apply
+        // it once the play is accepted.
+        playReleaseInOrder(songs) { queue, from ->
+            played = queue to from
+            taken = QueueShuffle.takeRequestForNextQueue()
+            QueueShuffle.applyForNextQueue(taken)
+        }
 
-        // playSongs reads this flag for the queue it is about to build (PlayerConnection).
+        assertEquals(songs to 0, played)
+        assertEquals("the header asks for shuffle off for this queue", false, taken)
         assertFalse(QueueShuffle.enabled.value)
+    }
+
+    @Test
+    fun `header play button with no songs asks for nothing`() {
+        QueueShuffle.takeRequestForNextQueue()
+        var played = false
+        playReleaseInOrder(emptyList()) { _, _ -> played = true }
+        assertFalse(played)
+        assertNull("no request is left for a later play", QueueShuffle.takeRequestForNextQueue())
     }
 
     @Test

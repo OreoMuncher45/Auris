@@ -61,4 +61,38 @@ class JamInviteTest {
     fun `a built url round-trips`() {
         assertEquals("ZZ99QQ", JamInvite.parse(JamInvite.url("zz99qq")))
     }
+
+    @Test
+    fun `a non-ascii character that upper-cases into ascii is refused, not normalised`() {
+        // "ß" upper-cases to "SS", the "ﬁ" ligature to "FI", the long s "ſ" to "S".
+        assertNull(JamInvite.parse("${JamInvite.ORIGIN}/invite/\u00DFabcde"))
+        assertNull(JamInvite.parse("${JamInvite.ORIGIN}/invite/\u00DFabcd"))
+        assertNull(JamInvite.parse("${JamInvite.ORIGIN}/invite/\uFB01abcd"))
+        assertNull(JamInvite.parse("${JamInvite.ORIGIN}/invite/\u017Fabcde"))
+    }
+
+    @Test
+    fun `the origin matches case-insensitively in ascii only`() {
+        // Kotlin's ignoreCase alone would match the long s to "s" and the Kelvin sign to "k".
+        assertNull(JamInvite.parse("http\u017F://bitchord.kushagrasingh.in/invite/ABC123"))
+        assertNull(JamInvite.parse("https://bitchord.\u212Aushagrasingh.in/invite/ABC123"))
+    }
+
+    @Test
+    fun `code accepts exactly six ascii letters and digits`() {
+        assertEquals("AB12CD", JamInvite.code("ab12cd"))
+        assertNull(JamInvite.code("AB12C"))
+        assertNull(JamInvite.code("AB12CDE"))
+        assertNull(JamInvite.code("AB-2CD"))
+        assertNull(JamInvite.code("\u212AB12CD"))
+    }
+
+    @Test
+    fun `only ascii letters and digits make a code`() {
+        // Upper-case letters outside A–Z, and digits from other scripts, are refused once normalised.
+        assertNull(JamInvite.parse("${JamInvite.ORIGIN}/invite/\u00C9ABCDE"))
+        assertNull(JamInvite.parse("${JamInvite.ORIGIN}/invite/\u0661\u0662ABCD"))
+        assertNull(JamInvite.parse("${JamInvite.ORIGIN}/invite/\u00E9abcde"))
+        assertEquals("AB12CD", JamInvite.parse("${JamInvite.ORIGIN}/invite/ab12cd"))
+    }
 }

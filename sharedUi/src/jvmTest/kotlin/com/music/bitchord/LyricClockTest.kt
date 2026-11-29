@@ -390,6 +390,33 @@ class LyricClockTest {
         assertEquals(35_000L, clock.observe(playhead.reading(isPlaying = false), 7_000.0))
     }
 
+    @Test fun aStoppedReportAfterAShortFrameStallStillMovesTheWords() {
+        val position = PlaybackPosition()
+        val playhead = LyricPlayhead(position, mutableStateOf(0))
+        val clock = LyricClock(30_000)
+        position.report(30_000, sampledAtNanos = 1_000_000_000L, isPlaying = true)
+        clock.frame(1_000.0, playhead.reading(isPlaying = true))
+        // No frames for 600 ms while the audio ran on — under the far-ahead
+        // threshold — then a pause: the words go to where the song stopped.
+        position.report(30_600, sampledAtNanos = 1_600_000_000L, isPlaying = false)
+        assertEquals(30_600L, clock.observe(playhead.reading(isPlaying = false), 1_600.0))
+        // Later stopped reports keep it there.
+        position.report(30_590, sampledAtNanos = 2_600_000_000L, isPlaying = false)
+        assertEquals(30_600L, clock.observe(playhead.reading(isPlaying = false), 2_600.0))
+    }
+
+    @Test fun aStoppedReportJustAheadWithoutAStallKeepsTheFrozenWords() {
+        val position = PlaybackPosition()
+        val playhead = LyricPlayhead(position, mutableStateOf(0))
+        val clock = LyricClock(30_000)
+        position.report(30_000, sampledAtNanos = 1_000_000_000L, isPlaying = true)
+        clock.frame(1_000.0, playhead.reading(isPlaying = true))
+        val shown = clock.frame(1_016.0, playhead.reading(isPlaying = true))
+        // Frames were still arriving; a stopped reading a little ahead is noise.
+        position.report(shown + 300, sampledAtNanos = 1_020_000_000L, isPlaying = false)
+        assertEquals(shown, clock.observe(playhead.reading(isPlaying = false), 1_020.0))
+    }
+
     @Test fun stoppedReportsFreezeRenderedProgressUntilASeekOrResume() {
         val position = PlaybackPosition()
         val playhead = LyricPlayhead(position, mutableStateOf(0))

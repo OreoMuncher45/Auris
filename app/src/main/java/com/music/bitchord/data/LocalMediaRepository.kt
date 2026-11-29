@@ -314,6 +314,29 @@ object LocalMediaRepository {
      */
     internal fun trackArtworkUrl(contentUri: String): String = "$contentUri/albumart"
 
+    /**
+     * The track row behind a [trackArtworkUrl] (`content://media/<vol>/audio/media/<id>`),
+     * or null for any other URL. Checked on every cover request, so a prefix
+     * test turns everything else away before the pattern is tried.
+     */
+    internal fun trackOfArtworkUrl(url: String): String? {
+        if (!url.startsWith("content://media/") || !url.endsWith("/albumart")) return null
+        return TRACK_ARTWORK.matchEntire(url)?.groupValues?.get(1)
+    }
+
+    /**
+     * The album cover standing in for [trackUri]'s own, for a MediaProvider
+     * that answers nothing for the per-track URI (reported on Android 12).
+     * Same volume as the track.
+     */
+    internal fun albumArtworkUrl(trackUri: String, albumId: Long): String? {
+        if (albumId <= 0) return null
+        val volume = trackUri.removePrefix("content://media/").substringBefore('/')
+        return "content://media/$volume/audio/albumart/$albumId"
+    }
+
+    private val TRACK_ARTWORK = Regex("(content://media/[^/]+/audio/media/\\d+)/albumart")
+
     /** Human-readable path for the folder setting without exposing provider internals. */
     fun selectedFolderLabel(treeUri: String): String? = selectedFolder(treeUri)?.label
 
