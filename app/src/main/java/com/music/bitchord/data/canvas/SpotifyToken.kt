@@ -62,6 +62,7 @@ internal object SpotifyToken {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     private val harvestMutex = Mutex()
     private val sessionMutex = Mutex()
+    private val clientTokenMutex = Mutex()
 
     @Volatile private var appContext: Context? = null
 
@@ -675,6 +676,146 @@ internal object SpotifyToken {
     }
 
     /**
+     * Cancellable, deadline-bounded variant of [clientToken].
+     * Preserves the lock-free cached-token fast path and enforces [timeoutMs]
+     * across mutex waits, session lookup, and the HTTP request.
+     */
+    suspend fun clientToken(timeoutMs: Long?): String? {
+        restore()
+        val startEpoch = epoch
+        val now = System.currentTimeMillis()
+        cachedClientToken?.let { if (now < clientTokenExpiresAtMs - 30_000) return it }
+        if (timeoutMs != null && timeoutMs <= 0L) return null
+        val deadlineNanos = timeoutMs?.let { System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(it) }
+        fun remainingBudgetMs(): Long? =
+            deadlineNanos?.let { TimeUnit.NANOSECONDS.toMillis(it - System.nanoTime()) }
+
+        val mintBlock: suspend () -> String? = {
+            withContext(Dispatchers.IO) {
+                clientTokenMutex.withLock {
+                    restore()
+                    val lockNow = System.currentTimeMillis()
+                    cachedClientToken?.let { if (lockNow < clientTokenExpiresAtMs - 30_000) return@withLock it }
+                    val remBeforeSession = remainingBudgetMs()
+                    if (remBeforeSession != null && remBeforeSession <= 0L) return@withLock null
+                    val clientId = cachedClientId ?: anonymousClientId
+                    if (clientId == null) {
+                        Log.w(TAG, "no client id yet (access token not minted); skipping client token")
+                        return@withLock null
+                    }
+                    val session = sessionSuspend(remBeforeSession) ?: return@withLock null
+                    val remBeforeHttp = remainingBudgetMs()
+                    if (remBeforeHttp != null && remBeforeHttp <= 0L) return@withLock null
+
+                    val payload = buildJsonObject {
+                        putJsonObject("client_data") {
+                            put("client_version", session.clientVersion)
+                            put("client_id", clientId)
+                            putJsonObject("js_sdk_data") {
+                                put("device_brand", "unknown")
+                                put("device_model", "unknown")
+                                put("os", "android")
+                                put("os_version", android.os.Build.VERSION.RELEASE.orEmpty())
+                                put("device_id", session.deviceId)
+                                put("device_type", "smartphone")
+                            }
+                        }
+                    }
+
+                    val request = Request.Builder()
+                        .url("https://clienttoken.spotify.com/v1/clienttoken")
+                        .post(payload.toString().toByteArray(Charsets.UTF_8).toRequestBody("application/json".toMediaType()))
+                        .header("Accept", "application/json")
+                        .header("User-Agent", CANVAS_UA)
+                        .build()
+
+                    val client = if (remBeforeHttp != null) {
+                        Http.client.newBuilder()
+                            .callTimeout(remBeforeHttp.coerceAtLeast(1L), TimeUnit.MILLISECONDS)
+                            .build()
+                    } else {
+                        boundedClient
+                    }
+                    var lastCode = -1
+                    val body = try {
+                        suspendCancellableCoroutine<String?> { cont ->
+                            val call = client.newCall(request)
+                            cont.invokeOnCancellation { call.cancel() }
+                            call.enqueue(object : Callback {
+                                override fun onFailure(call: Call, e: IOException) {
+                                    if (cont.isActive) cont.resumeWithException(e)
+                                }
+
+                                override fun onResponse(call: Call, response: Response) {
+                                    if (!cont.isActive) {
+                                        response.close()
+                                        return
+                                    }
+                                    try {
+                                        val text = response.use { res ->
+                                            lastCode = res.code
+                                            if (res.isSuccessful) res.body?.string() else null
+                                        }
+                                        if (cont.isActive) cont.resume(text)
+                                    } catch (error: Exception) {
+                                        if (cont.isActive) cont.resumeWithException(error)
+                                    }
+                                }
+                            })
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Log.w(TAG, "client-token request threw: ${e.message}")
+                        null
+                    }
+                    if (body == null) {
+                        Log.w(TAG, "client-token request failed, http $lastCode")
+                        return@withLock null
+                    }
+
+                    val root = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull()
+                    if (root == null) {
+                        Log.w(TAG, "client-token response wasn't JSON")
+                        return@withLock null
+                    }
+                    val responseType = root["response_type"]?.jsonPrimitive?.contentOrNull
+                    if (responseType != "RESPONSE_GRANTED_TOKEN_RESPONSE") {
+                        Log.w(TAG, "client-token request rejected: $responseType")
+                        return@withLock null
+                    }
+                    val granted = root["granted_token"]?.jsonObject
+                    val token = granted?.get("token")?.jsonPrimitive?.contentOrNull
+                    if (token == null) {
+                        Log.w(TAG, "client-token response had no granted_token.token")
+                        return@withLock null
+                    }
+                    val ttlSeconds = granted["expires_after_seconds"]?.jsonPrimitive?.contentOrNull
+                        ?.toLongOrNull() ?: 3600L
+
+                    synchronized(stateLock) {
+                        if (epoch != startEpoch) return@withLock null
+                        cachedClientToken = token
+                        clientTokenExpiresAtMs = System.currentTimeMillis() + ttlSeconds * 1000
+                        store()?.edit()
+                            ?.putString(K_CLIENT, token)
+                            ?.putLong(K_CLIENT_EXPIRES, clientTokenExpiresAtMs)
+                            ?.apply()
+                    }
+                    Log.d(TAG, "minted client token, good for ${ttlSeconds}s")
+                    token
+                }
+            }
+        }
+
+        return if (timeoutMs != null) {
+            withTimeoutOrNull(timeoutMs) { mintBlock() }
+        } else {
+            mintBlock()
+        }
+    }
+
+    /**
      * The web player's own build number, as the page states it.
      *
      * Two things need it: the `spotify-app-version` header the web player's
@@ -702,15 +843,19 @@ internal object SpotifyToken {
     private fun cachedOrKeptSession(startEpoch: Long): SessionInfo? {
         cachedSession?.let { return it }
         val prefs = store()
-        val keptDevice = prefs?.getString(K_DEVICE_ID, null)
-        val keptVersion = prefs?.getString(K_CLIENT_VERSION, null)
-        val versionAge = System.currentTimeMillis() - (prefs?.getLong(K_CLIENT_VERSION_AT, 0L) ?: 0L)
-        if (keptDevice != null && keptVersion != null && versionAge in 0 until SESSION_MAX_AGE_MS) {
-            return SessionInfo(keptVersion, keptDevice).also { kept ->
-                synchronized(stateLock) { if (epoch == startEpoch) cachedSession = kept }
+        return synchronized(stateLock) {
+            cachedSession?.let { return@synchronized it }
+            val keptDevice = prefs?.getString(K_DEVICE_ID, null)
+            val keptVersion = prefs?.getString(K_CLIENT_VERSION, null)
+            val versionAge = System.currentTimeMillis() - (prefs?.getLong(K_CLIENT_VERSION_AT, 0L) ?: 0L)
+            if (keptDevice != null && keptVersion != null && versionAge in 0 until SESSION_MAX_AGE_MS) {
+                SessionInfo(keptVersion, keptDevice).also { kept ->
+                    if (epoch == startEpoch) cachedSession = kept
+                }
+            } else {
+                null
             }
         }
-        return null
     }
 
     private fun parseAndStoreSession(
@@ -739,24 +884,33 @@ internal object SpotifyToken {
             return null
         }
 
-        val session = SessionInfo(
-            clientVersion,
-            keptDevice ?: deviceId ?: java.util.UUID.randomUUID().toString(),
-        )
-        // Still this caller's answer either way; only cached and kept when no
-        // invalidation came in while the page was being read.
+        // Select and publish the canonical device ID under [stateLock] so
+        // concurrent cache misses between [spToken] and [clientToken] always
+        // converge on a single device ID while keeping network I/O unlocked.
         val prefs = store()
-        synchronized(stateLock) {
+        return synchronized(stateLock) {
+            val existing = cachedSession
+            if (epoch == startEpoch && existing != null) {
+                return@synchronized existing
+            }
+            val canonicalDeviceId = existing?.deviceId
+                ?: prefs?.getString(K_DEVICE_ID, null)
+                ?: keptDevice
+                ?: deviceId
+                ?: java.util.UUID.randomUUID().toString()
+            val canonicalSession = SessionInfo(clientVersion, canonicalDeviceId)
             if (epoch == startEpoch) {
-                cachedSession = session
+                cachedSession = canonicalSession
                 prefs?.edit()
-                    ?.putString(K_DEVICE_ID, session.deviceId)
-                    ?.putString(K_CLIENT_VERSION, session.clientVersion)
+                    ?.putString(K_DEVICE_ID, canonicalSession.deviceId)
+                    ?.putString(K_CLIENT_VERSION, canonicalSession.clientVersion)
                     ?.putLong(K_CLIENT_VERSION_AT, System.currentTimeMillis())
                     ?.apply()
+            } else if (prefs?.getString(K_DEVICE_ID, null) == null) {
+                prefs?.edit()?.putString(K_DEVICE_ID, canonicalDeviceId)?.apply()
             }
+            canonicalSession
         }
-        return session
     }
 
     private suspend fun sessionSuspend(timeoutMs: Long? = null): SessionInfo? {

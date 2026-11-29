@@ -397,8 +397,19 @@ private enum class SearchProvider { SPOTIFY, YOUTUBE }
         val ytSongs: List<Song> = emptyList(),
         val ytBrowses: List<BrowseItem> = emptyList(),
     )
+    private data class CachedSongEntry(
+        val song: Song,
+        val spotifySession: AppSettings.SpotifySessionStamp? = null,
+    )
+
+    private data class ScopedAutoParent(
+        val parentId: String,
+        val listener: ListenerStamp?,
+        val spotifySession: AppSettings.SpotifySessionStamp?,
+    )
+
     private val autoSearchCache = ConcurrentHashMap<String, CachedSearchResponse>()
-    private val autoTrackParentById = ConcurrentHashMap<String, String>()
+    private val autoTrackParentById = ConcurrentHashMap<String, ScopedAutoParent>()
     private val spotifyApiJson = Json { ignoreUnknownKeys = true; isLenient = true }
     /**
      * Android Auto's search results, by query, for the session they were read
@@ -410,28 +421,71 @@ private enum class SearchProvider { SPOTIFY, YOUTUBE }
     ) { listenerStamp() }
     /**
      * Songs listed to Android Auto, by video id, for resolving a row it hands
-     * back. Scoped to the listener they were listed for: an account switch
-     * drops the previous account's rows.
+     * back. Scoped to both the Innertube listener generation and, for Spotify
+     * rows, the originating Spotify session generation.
      */
-    private val songCache = ListenerScopedCache<ListenerStamp, Song> { listenerStamp() }
+    private val songCache = ListenerScopedCache<ListenerStamp, CachedSongEntry> { listenerStamp() }
 
     /** Caches [songs] read for [session]; dropped when that is no longer the current session. */
-    private fun cacheSongs(session: ListenerStamp, songs: Iterable<Song>) = songCache.putAll(session, songs) { it.videoId }
+    private fun cacheSongs(session: ListenerStamp, songs: Iterable<Song>) =
+        songCache.putAll(session, songs.map { CachedSongEntry(it) }) { it.song.videoId }
+
+    /** Caches Spotify [songs] bound to both [session] and [spotifySession]. */
+    private fun cacheSpotifySongs(
+        session: ListenerStamp,
+        spotifySession: AppSettings.SpotifySessionStamp,
+        songs: Iterable<Song>,
+    ) {
+        if (spotifySessionStamp() != spotifySession || listenerStamp() != session) return
+        songCache.putAll(session, songs.map { CachedSongEntry(it, spotifySession) }) { it.song.videoId }
+    }
+
+    private fun cachedSongEntry(mediaId: String): ListenerScopedCache.Entry<CachedSongEntry>? {
+        val entry = songCache.entry(mediaId) ?: return null
+        val scoped = entry.value
+        if (!entry.shared && scoped.spotifySession != null && scoped.spotifySession != spotifySessionStamp()) {
+            return null
+        }
+        return entry
+    }
+
+    private fun cachedSong(mediaId: String): Song? = cachedSongEntry(mediaId)?.value?.song
 
     /** [stamp] as the session layer names it, to bind a request to it. */
     private fun innertubeStamp(stamp: ListenerStamp) =
         com.music.bitchord.data.innertube.Innertube.ListenerStamp(stamp.listener, stamp.generation)
 
     /** Caches [songs] that belong to no account: files on the device, downloads. */
-    private fun cacheSharedSongs(songs: Iterable<Song>) = songCache.putShared(songs) { it.videoId }
+    private fun cacheSharedSongs(songs: Iterable<Song>) =
+        songCache.putShared(songs.map { CachedSongEntry(it) }) { it.song.videoId }
 
-    private fun rememberAutoParent(mediaId: String, parentId: String) {
+    private fun rememberAutoParent(
+        mediaId: String,
+        parentId: String,
+        listener: ListenerStamp? = listenerStamp(),
+        spotifySession: AppSettings.SpotifySessionStamp? = null,
+    ) {
+        if (listener != null && listener != listenerStamp()) return
+        if (spotifySession != null && spotifySession != spotifySessionStamp()) return
         if (autoTrackParentById.size >= MAX_AUTO_PARENT_CACHE_ENTRIES &&
             !autoTrackParentById.containsKey(mediaId)
         ) {
             autoTrackParentById.clear()
         }
-        autoTrackParentById[mediaId] = parentId
+        autoTrackParentById[mediaId] = ScopedAutoParent(parentId, listener, spotifySession)
+    }
+
+    private fun resolveAutoParent(mediaId: String): String? {
+        val entry = autoTrackParentById[mediaId] ?: return null
+        if (entry.listener != null && entry.listener != listenerStamp()) {
+            autoTrackParentById.remove(mediaId, entry)
+            return null
+        }
+        if (entry.spotifySession != null && entry.spotifySession != spotifySessionStamp()) {
+            autoTrackParentById.remove(mediaId, entry)
+            return null
+        }
+        return entry.parentId
     }
 
     private fun clearAutoParent(mediaId: String) {
@@ -944,9 +998,10 @@ private enum class SearchProvider { SPOTIFY, YOUTUBE }
             ytBrowseSongsCache.clear()
             autoSearchCache.entries.removeIf { it.value.provider == SearchProvider.YOUTUBE }
             autoTrackParentById.entries.removeIf {
-                !it.value.startsWith("spotify_") &&
-                    it.value != MEDIA_DOWNLOADS_ID &&
-                    it.value != MEDIA_LOCAL_MUSIC_ID
+                it.value.spotifySession == null &&
+                    !it.value.parentId.startsWith("spotify_") &&
+                    it.value.parentId != MEDIA_DOWNLOADS_ID &&
+                    it.value.parentId != MEDIA_LOCAL_MUSIC_ID
             }
             lastYtBrowseCookie = cookie
         }
@@ -1121,12 +1176,18 @@ private suspend fun fetchFreshPlaylistCards(): List<ShelfItem>? = playlistsMutex
     private data class SpotifyPlaylistFetchOutcome(
         val tracks: List<SpotifyTrack>,
         val succeeded: Boolean,
+        val complete: Boolean = false,
     )
 
     private data class InFlightSpotifyTracks(
         val session: AppSettings.SpotifySessionStamp,
         val partial: MutableStateFlow<List<SpotifyTrack>>,
         val deferred: Deferred<SpotifyPlaylistFetchOutcome>,
+    )
+
+    private data class FolderRefreshKey(
+        val parentId: String,
+        val spotifySession: AppSettings.SpotifySessionStamp?,
     )
 
     @Volatile
@@ -1151,6 +1212,7 @@ private suspend fun fetchFreshPlaylistCards(): List<ShelfItem>? = playlistsMutex
         val parentId: String,
         val initialRawCount: Int,
         val inFlight: InFlightSpotifyTracks,
+        val owner: ListenerStamp,
         val appliedSignal: CompletableDeferred<Unit> = CompletableDeferred(),
     ) {
         @Volatile
@@ -1173,7 +1235,7 @@ private suspend fun fetchFreshPlaylistCards(): List<ShelfItem>? = playlistsMutex
 
     private val spotifyAlbumTracksCache = ConcurrentHashMap<String, AccountScopedList<SpotifyTrack>>()
     private val spotifyArtistTracksCache = ConcurrentHashMap<String, AccountScopedList<SpotifyTrack>>()
-    private val activeFolderRefreshes = ConcurrentHashMap<String, Job>()
+    private val activeFolderRefreshes = ConcurrentHashMap<FolderRefreshKey, Job>()
     private val spotifyQueueAppendLock = Any()
     private val spotifyQueueTokenSeq = AtomicLong(0L)
     private val pendingSpotifyQueueAppends = LinkedHashMap<PendingSpotifyQueueAppend, Job>()
@@ -1191,49 +1253,52 @@ private suspend fun fetchFreshPlaylistCards(): List<ShelfItem>? = playlistsMutex
 
     private fun syncSpotifyAccountCaches(@Suppress("UNUSED_PARAMETER") session: AppSettings.SpotifySessionStamp? = null) {
         val jobsToCancel = mutableListOf<Job>()
-        synchronized(spotifyAccountSyncLock) {
-            val liveSession = spotifySessionStamp()
-            if (lastSpotifySession != liveSession) {
-                autoSearchCache.entries.removeIf {
-                    it.value.spotifySessionStamp != liveSession ||
-                        (it.value.provider == SearchProvider.SPOTIFY && it.value.spotifySessionStamp != liveSession)
+        AppSettings.withSpotifySessionLock { liveSession ->
+            synchronized(spotifyAccountSyncLock) {
+                if (lastSpotifySession != liveSession) {
+                    autoSearchCache.entries.removeIf {
+                        it.value.spotifySessionStamp != liveSession ||
+                            (it.value.provider == SearchProvider.SPOTIFY && it.value.spotifySessionStamp != liveSession)
+                    }
+                    autoTrackParentById.entries.removeIf { (key, scoped) ->
+                        (scoped.spotifySession != null && scoped.spotifySession != liveSession) ||
+                            scoped.parentId.startsWith("spotify_") ||
+                            key.startsWith(SpotifyHomeSource.SPOTIFY_KEY_PREFIX)
+                    }
+                    lastSpotifySession = liveSession
                 }
-                autoTrackParentById.entries.removeIf {
-                    it.value.startsWith("spotify_") || it.key.startsWith(SpotifyHomeSource.SPOTIFY_KEY_PREFIX)
-                }
-                lastSpotifySession = liveSession
-            }
-            jobsToCancel += detachPendingSpotifyQueueAppendsForOtherAccount(liveSession)
-            if (liveSession.token == null) {
-                cachedSpotifyPlaylists = null
-                spotifyPlaylistsInFlight?.deferred?.let { jobsToCancel += it }
-                spotifyPlaylistsInFlight = null
-                cachedSpotifyDaylist = null
-                cachedSpotifyHome = null
-                spotifyPlaylistTracksCache.clear()
-                spotifyPlaylistTracksInFlight.values.forEach { jobsToCancel += it.deferred }
-                spotifyPlaylistTracksInFlight.clear()
-                spotifyAlbumTracksCache.entries.removeIf { it.value.session != liveSession }
-                spotifyArtistTracksCache.entries.removeIf { it.value.session != liveSession }
-            } else {
-                if (cachedSpotifyPlaylists?.session != liveSession) cachedSpotifyPlaylists = null
-                if (spotifyPlaylistsInFlight?.session != liveSession) {
+                jobsToCancel += detachPendingSpotifyQueueAppendsForOtherAccount(liveSession)
+                if (liveSession.token == null) {
+                    cachedSpotifyPlaylists = null
                     spotifyPlaylistsInFlight?.deferred?.let { jobsToCancel += it }
                     spotifyPlaylistsInFlight = null
-                }
-                if (cachedSpotifyDaylist?.session != liveSession) cachedSpotifyDaylist = null
-                if (cachedSpotifyHome?.session != liveSession) cachedSpotifyHome = null
-                spotifyPlaylistTracksCache.entries.removeIf { it.value.session != liveSession }
-                spotifyPlaylistTracksInFlight.entries.removeIf { (_, inFlight) ->
-                    if (inFlight.session != liveSession) {
-                        jobsToCancel += inFlight.deferred
-                        true
-                    } else {
-                        false
+                    cachedSpotifyDaylist = null
+                    cachedSpotifyHome = null
+                    spotifyPlaylistTracksCache.clear()
+                    spotifyPlaylistTracksInFlight.values.forEach { jobsToCancel += it.deferred }
+                    spotifyPlaylistTracksInFlight.clear()
+                    spotifyAlbumTracksCache.entries.removeIf { it.value.session != liveSession }
+                    spotifyArtistTracksCache.entries.removeIf { it.value.session != liveSession }
+                } else {
+                    if (cachedSpotifyPlaylists?.session != liveSession) cachedSpotifyPlaylists = null
+                    if (spotifyPlaylistsInFlight?.session != liveSession) {
+                        spotifyPlaylistsInFlight?.deferred?.let { jobsToCancel += it }
+                        spotifyPlaylistsInFlight = null
                     }
+                    if (cachedSpotifyDaylist?.session != liveSession) cachedSpotifyDaylist = null
+                    if (cachedSpotifyHome?.session != liveSession) cachedSpotifyHome = null
+                    spotifyPlaylistTracksCache.entries.removeIf { it.value.session != liveSession }
+                    spotifyPlaylistTracksInFlight.entries.removeIf { (_, inFlight) ->
+                        if (inFlight.session != liveSession) {
+                            jobsToCancel += inFlight.deferred
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    spotifyAlbumTracksCache.entries.removeIf { it.value.session != liveSession }
+                    spotifyArtistTracksCache.entries.removeIf { it.value.session != liveSession }
                 }
-                spotifyAlbumTracksCache.entries.removeIf { it.value.session != liveSession }
-                spotifyArtistTracksCache.entries.removeIf { it.value.session != liveSession }
             }
         }
         jobsToCancel.forEach { it.cancel() }
@@ -1243,55 +1308,55 @@ private suspend fun fetchFreshPlaylistCards(): List<ShelfItem>? = playlistsMutex
         session: AppSettings.SpotifySessionStamp,
     ): InFlightSpotifyPlaylists? =
         spotifyPlaylistsMutex.withLock {
-            val currentSession = spotifySessionStamp()
-            syncSpotifyAccountCaches(currentSession)
-            if (currentSession.token == null || currentSession != session) return null
+            syncSpotifyAccountCaches()
+            if (session.token == null) return null
             var toStart: Deferred<List<SpotifyPlaylist>?>? = null
-            val target = synchronized(spotifyAccountSyncLock) {
-                if (spotifySessionStamp() != session) return@synchronized null
-                val running = spotifyPlaylistsInFlight
-                if (running != null && running.session == session && !running.deferred.isCompleted) {
-                    running
-                } else {
-                    val deferred = scope.async(Dispatchers.IO, start = CoroutineStart.LAZY) {
-                        val result = try {
-                            SpotifyGraphQL.withSession(session) {
-                                SpotifyGraphQL.withCallTimeout(30_000L) {
-                                    SpotifyLibrary.playlists()
+            val target = AppSettings.whileSpotifySession(session) {
+                synchronized(spotifyAccountSyncLock) {
+                    val running = spotifyPlaylistsInFlight
+                    if (running != null && running.session == session && !running.deferred.isCompleted) {
+                        running
+                    } else {
+                        val deferred = scope.async(Dispatchers.IO, start = CoroutineStart.LAZY) {
+                            val result = try {
+                                SpotifyGraphQL.withSession(session) {
+                                    SpotifyGraphQL.withCallTimeout(30_000L) {
+                                        SpotifyLibrary.playlists()
+                                    }
+                                }
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                null
+                            }
+                            if (!result.isNullOrEmpty()) {
+                                AppSettings.whileSpotifySession(session) {
+                                    synchronized(spotifyAccountSyncLock) {
+                                        cachedSpotifyPlaylists = AccountScopedList(
+                                            session = session,
+                                            fetchedAtMs = SystemClock.elapsedRealtime(),
+                                            items = result,
+                                            complete = true,
+                                        )
+                                    }
+                                    result
+                                }
+                            } else {
+                                null
+                            }
+                        }
+                        val created = InFlightSpotifyPlaylists(session, deferred)
+                        spotifyPlaylistsInFlight = created
+                        deferred.invokeOnCompletion {
+                            synchronized(spotifyAccountSyncLock) {
+                                if (spotifyPlaylistsInFlight === created) {
+                                    spotifyPlaylistsInFlight = null
                                 }
                             }
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (_: Exception) {
-                            null
                         }
-                        if (!result.isNullOrEmpty()) {
-                            AppSettings.whileSpotifySession(session) {
-                                synchronized(spotifyAccountSyncLock) {
-                                    cachedSpotifyPlaylists = AccountScopedList(
-                                        session = session,
-                                        fetchedAtMs = SystemClock.elapsedRealtime(),
-                                        items = result,
-                                        complete = true,
-                                    )
-                                }
-                                result
-                            }
-                        } else {
-                            null
-                        }
+                        toStart = deferred
+                        created
                     }
-                    val created = InFlightSpotifyPlaylists(session, deferred)
-                    spotifyPlaylistsInFlight = created
-                    deferred.invokeOnCompletion {
-                        synchronized(spotifyAccountSyncLock) {
-                            if (spotifyPlaylistsInFlight === created) {
-                                spotifyPlaylistsInFlight = null
-                            }
-                        }
-                    }
-                    toStart = deferred
-                    created
                 }
             }
             toStart?.start()
@@ -1351,6 +1416,7 @@ private suspend fun fetchFreshPlaylistCards(): List<ShelfItem>? = playlistsMutex
 
     private enum class SpotifyPlaylistLoadStatus {
         COMPLETE,
+        PARTIAL,
         IN_PROGRESS,
         FAILED,
     }
@@ -1378,70 +1444,86 @@ private suspend fun fetchFreshPlaylistCards(): List<ShelfItem>? = playlistsMutex
         if (cached != null && cached.session == session && cached.complete && cached.items.isNotEmpty()) {
             return SpotifyPlaylistTracksLoad(cached.items, SpotifyPlaylistLoadStatus.COMPLETE, session = cached.session)
         }
+        var toStart: Deferred<SpotifyPlaylistFetchOutcome>? = null
+        var cachedResult: SpotifyPlaylistTracksLoad? = null
         val inFlight = spotifyPlaylistTracksMutex.withLock {
-            val currentSession = spotifySessionStamp()
-            syncSpotifyAccountCaches(currentSession)
-            if (currentSession.token == null || currentSession != session) {
-                return SpotifyPlaylistTracksLoad(emptyList(), SpotifyPlaylistLoadStatus.FAILED, session = session)
-            }
-            val refreshedCache = spotifyPlaylistTracksCache[playlistId]
-            if (refreshedCache != null && refreshedCache.session == session && refreshedCache.complete && refreshedCache.items.isNotEmpty()) {
-                return SpotifyPlaylistTracksLoad(refreshedCache.items, SpotifyPlaylistLoadStatus.COMPLETE, session = refreshedCache.session)
-            }
-            val existing = spotifyPlaylistTracksInFlight[playlistId]
-            if (existing != null && existing.session == session && !existing.deferred.isCompleted) {
-                existing
-            } else {
-                val partialRef = MutableStateFlow<List<SpotifyTrack>>(emptyList())
-                val deferred = scope.async(Dispatchers.IO, start = CoroutineStart.LAZY) {
-                    val result = try {
-                        SpotifyGraphQL.withSession(session) {
-                            SpotifyGraphQL.withCallTimeout(25_000L) {
-                                SpotifyLibrary.tracks(playlistId) { pageTracks ->
-                                    if (pageTracks.isNotEmpty() && spotifySessionStamp() == session) {
-                                        partialRef.value = pageTracks
+            syncSpotifyAccountCaches()
+            AppSettings.whileSpotifySession(session) {
+                synchronized(spotifyAccountSyncLock) {
+                    val refreshedCache = spotifyPlaylistTracksCache[playlistId]
+                    if (refreshedCache != null && refreshedCache.session == session && refreshedCache.complete && refreshedCache.items.isNotEmpty()) {
+                        cachedResult = SpotifyPlaylistTracksLoad(refreshedCache.items, SpotifyPlaylistLoadStatus.COMPLETE, session = refreshedCache.session)
+                        return@synchronized null
+                    }
+                    val existing = spotifyPlaylistTracksInFlight[playlistId]
+                    if (existing != null && existing.session == session && !existing.deferred.isCompleted) {
+                        existing
+                    } else {
+                        val partialRef = MutableStateFlow<List<SpotifyTrack>>(emptyList())
+                        val deferred = scope.async(Dispatchers.IO, start = CoroutineStart.LAZY) {
+                            val result = try {
+                                SpotifyGraphQL.withSession(session) {
+                                    SpotifyGraphQL.withCallTimeout(25_000L) {
+                                        SpotifyLibrary.tracksWithStatus(playlistId) { pageTracks ->
+                                            if (pageTracks.isNotEmpty() && spotifySessionStamp() == session) {
+                                                partialRef.value = pageTracks
+                                            }
+                                        }
                                     }
                                 }
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                null
+                            }
+                            if (result != null) {
+                                AppSettings.whileSpotifySession(session) {
+                                    synchronized(spotifyAccountSyncLock) {
+                                        if (result.complete && result.tracks.isNotEmpty()) {
+                                            spotifyPlaylistTracksCache[playlistId] = AccountScopedList(
+                                                session = session,
+                                                fetchedAtMs = SystemClock.elapsedRealtime(),
+                                                items = result.tracks,
+                                                complete = true,
+                                            )
+                                        }
+                                    }
+                                    SpotifyPlaylistFetchOutcome(
+                                        tracks = result.tracks,
+                                        succeeded = true,
+                                        complete = result.complete,
+                                    )
+                                } ?: SpotifyPlaylistFetchOutcome(tracks = emptyList(), succeeded = false, complete = false)
+                            } else {
+                                val partial = if (spotifySessionStamp() == session) partialRef.value else emptyList()
+                                SpotifyPlaylistFetchOutcome(tracks = partial, succeeded = false, complete = false)
                             }
                         }
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Exception) {
-                        null
-                    }
-                    if (result != null) {
-                        AppSettings.whileSpotifySession(session) {
-                            if (result.isNotEmpty()) {
-                                spotifyPlaylistTracksCache[playlistId] = AccountScopedList(
-                                    session = session,
-                                    fetchedAtMs = SystemClock.elapsedRealtime(),
-                                    items = result,
-                                    complete = true,
-                                )
+                        val created = InFlightSpotifyTracks(session, partialRef, deferred)
+                        spotifyPlaylistTracksInFlight[playlistId] = created
+                        deferred.invokeOnCompletion {
+                            synchronized(spotifyAccountSyncLock) {
+                                spotifyPlaylistTracksInFlight.remove(playlistId, created)
                             }
-                            SpotifyPlaylistFetchOutcome(tracks = result, succeeded = true)
-                        } ?: SpotifyPlaylistFetchOutcome(tracks = emptyList(), succeeded = false)
-                    } else {
-                        val partial = if (spotifySessionStamp() == session) partialRef.value else emptyList()
-                        SpotifyPlaylistFetchOutcome(tracks = partial, succeeded = false)
+                        }
+                        toStart = deferred
+                        created
                     }
                 }
-                val created = InFlightSpotifyTracks(session, partialRef, deferred)
-                spotifyPlaylistTracksInFlight[playlistId] = created
-                deferred.invokeOnCompletion {
-                    spotifyPlaylistTracksInFlight.remove(playlistId, created)
-                }
-                deferred.start()
-                created
             }
+        }
+        toStart?.start()
+        cachedResult?.let { return it }
+        if (inFlight == null) {
+            return SpotifyPlaylistTracksLoad(emptyList(), SpotifyPlaylistLoadStatus.FAILED, session = session)
         }
         val outcome = try {
             withTimeoutOrNull(waitTimeoutMs) { inFlight.deferred.await() }
         } catch (e: CancellationException) {
             if (!currentCoroutineContext().isActive) throw e
-            SpotifyPlaylistFetchOutcome(tracks = inFlight.partial.value, succeeded = false)
+            SpotifyPlaylistFetchOutcome(tracks = inFlight.partial.value, succeeded = false, complete = false)
         } catch (_: Exception) {
-            SpotifyPlaylistFetchOutcome(tracks = inFlight.partial.value, succeeded = false)
+            SpotifyPlaylistFetchOutcome(tracks = inFlight.partial.value, succeeded = false, complete = false)
         }
         val activeSession = spotifySessionStamp()
         if (activeSession != session) {
@@ -1449,11 +1531,12 @@ private suspend fun fetchFreshPlaylistCards(): List<ShelfItem>? = playlistsMutex
             return SpotifyPlaylistTracksLoad(emptyList(), SpotifyPlaylistLoadStatus.FAILED, session = session)
         }
         if (outcome != null) {
-            return if (outcome.succeeded) {
-                SpotifyPlaylistTracksLoad(outcome.tracks, SpotifyPlaylistLoadStatus.COMPLETE, session = inFlight.session)
-            } else {
-                SpotifyPlaylistTracksLoad(outcome.tracks, SpotifyPlaylistLoadStatus.FAILED, session = inFlight.session)
+            val status = when {
+                outcome.succeeded && outcome.complete -> SpotifyPlaylistLoadStatus.COMPLETE
+                outcome.succeeded -> SpotifyPlaylistLoadStatus.PARTIAL
+                else -> SpotifyPlaylistLoadStatus.FAILED
             }
+            return SpotifyPlaylistTracksLoad(outcome.tracks, status, session = inFlight.session)
         }
         val cachedAfter = spotifyPlaylistTracksCache[playlistId]
             ?.takeIf { it.session == session && it.complete && it.items.isNotEmpty() }
@@ -1475,7 +1558,12 @@ private suspend fun fetchFreshPlaylistCards(): List<ShelfItem>? = playlistsMutex
                 return SpotifyPlaylistTracksLoad(emptyList(), SpotifyPlaylistLoadStatus.FAILED, session = session)
             }
             return if (terminal != null && terminal.succeeded) {
-                SpotifyPlaylistTracksLoad(terminal.tracks, SpotifyPlaylistLoadStatus.COMPLETE, session = inFlight.session)
+                val status = if (terminal.complete) {
+                    SpotifyPlaylistLoadStatus.COMPLETE
+                } else {
+                    SpotifyPlaylistLoadStatus.PARTIAL
+                }
+                SpotifyPlaylistTracksLoad(terminal.tracks, status, session = inFlight.session)
             } else {
                 SpotifyPlaylistTracksLoad(
                     tracks = terminal?.tracks ?: inFlight.partial.value,
@@ -1652,9 +1740,14 @@ private suspend fun fetchFreshPlaylistCards(): List<ShelfItem>? = playlistsMutex
     private fun isSpotifyHomeFresh(entry: AccountScopedItem<SpotifyHomeFeed>?): Boolean =
         entry != null && isFresh(entry.fetchedAtMs, SPOTIFY_HOME_TTL_MS)
 
-    private suspend fun loadSpotifyAlbumTracks(albumId: String): List<SpotifyTrack> {
-        val session = spotifySessionStamp()
+    private suspend fun loadSpotifyAlbumTracks(
+        albumId: String,
+        owner: ListenerStamp = listenerStamp(),
+        expectedSession: AppSettings.SpotifySessionStamp? = null,
+    ): List<SpotifyTrack> {
+        val session = expectedSession ?: spotifySessionStamp()
         syncSpotifyAccountCaches(session)
+        if (spotifySessionStamp() != session) return emptyList()
         spotifyAlbumTracksCache[albumId]?.takeIf { it.session == session && it.complete && it.items.isNotEmpty() }?.let {
             return it.items
         }
@@ -1707,26 +1800,30 @@ private suspend fun fetchFreshPlaylistCards(): List<ShelfItem>? = playlistsMutex
         }
         if (spotifySessionStamp() != session) return emptyList()
         val deduped = combined.distinctBy { it.id }
-        deduped.forEach { track ->
-            val song = SpotifyHomeSource.songFor(track)
-            cacheSongs(listenerStamp(), listOf(song))
-        }
+        cacheSpotifySongs(owner, session, deduped.map(SpotifyHomeSource::songFor))
         if (deduped.isNotEmpty() && paginationCompleted) {
             AppSettings.whileSpotifySession(session) {
-                spotifyAlbumTracksCache[albumId] = AccountScopedList(
-                    session = session,
-                    fetchedAtMs = SystemClock.elapsedRealtime(),
-                    items = deduped,
-                    complete = true,
-                )
+                synchronized(spotifyAccountSyncLock) {
+                    spotifyAlbumTracksCache[albumId] = AccountScopedList(
+                        session = session,
+                        fetchedAtMs = SystemClock.elapsedRealtime(),
+                        items = deduped,
+                        complete = true,
+                    )
+                }
             }
         }
         return deduped
     }
 
-    private suspend fun loadSpotifyArtistTracks(artistId: String): List<SpotifyTrack> {
-        val session = spotifySessionStamp()
+    private suspend fun loadSpotifyArtistTracks(
+        artistId: String,
+        owner: ListenerStamp = listenerStamp(),
+        expectedSession: AppSettings.SpotifySessionStamp? = null,
+    ): List<SpotifyTrack> {
+        val session = expectedSession ?: spotifySessionStamp()
         syncSpotifyAccountCaches(session)
+        if (spotifySessionStamp() != session) return emptyList()
         spotifyArtistTracksCache[artistId]?.takeIf { it.session == session && it.items.isNotEmpty() }?.let {
             return it.items
         }
@@ -1743,37 +1840,50 @@ private suspend fun fetchFreshPlaylistCards(): List<ShelfItem>? = playlistsMutex
         }
         if (spotifySessionStamp() != session) return emptyList()
         val deduped = tracks.distinctBy { it.id }
-        deduped.forEach { track ->
-            val song = SpotifyHomeSource.songFor(track)
-            cacheSongs(listenerStamp(), listOf(song))
-        }
+        cacheSpotifySongs(owner, session, deduped.map(SpotifyHomeSource::songFor))
         if (deduped.isNotEmpty()) {
             AppSettings.whileSpotifySession(session) {
-                spotifyArtistTracksCache[artistId] = AccountScopedList(
-                    session = session,
-                    fetchedAtMs = SystemClock.elapsedRealtime(),
-                    items = deduped,
-                    complete = true,
-                )
+                synchronized(spotifyAccountSyncLock) {
+                    spotifyArtistTracksCache[artistId] = AccountScopedList(
+                        session = session,
+                        fetchedAtMs = SystemClock.elapsedRealtime(),
+                        items = deduped,
+                        complete = true,
+                    )
+                }
             }
         }
         return deduped
     }
 
-    private suspend fun fetchSpotifyTrackById(trackId: String): Song? {
+    private suspend fun fetchSpotifyTrackById(
+        trackId: String,
+        owner: ListenerStamp = listenerStamp(),
+        expectedSession: AppSettings.SpotifySessionStamp? = null,
+    ): Song? {
+        val session = expectedSession ?: spotifySessionStamp()
+        if (spotifySessionStamp() != session) return null
         val rowKey = "${SpotifyHomeSource.SPOTIFY_KEY_PREFIX}$trackId"
-        songCache[rowKey]?.let { return it }
+        cachedSong(rowKey)?.let { return it }
         val deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(4_000L)
         val song = try {
             withTimeoutOrNull(4_000L) {
-                val accessToken = if (currentSpotifyToken() != null) {
+                val accessToken = if (session.token != null) {
                     com.music.bitchord.data.canvas.SpotifyToken.accessToken()
                 } else {
                     com.music.bitchord.data.canvas.SpotifyToken.anonymousToken()
                 } ?: return@withTimeoutOrNull null
-                val clientToken = runCatching {
-                    com.music.bitchord.data.canvas.SpotifyToken.clientToken()
-                }.getOrNull()
+                if (spotifySessionStamp() != session) return@withTimeoutOrNull null
+                val clientTokenRemainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime())
+                if (clientTokenRemainingMs <= 0L) return@withTimeoutOrNull null
+                val clientToken = try {
+                    com.music.bitchord.data.canvas.SpotifyToken.clientToken(clientTokenRemainingMs)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+                if (spotifySessionStamp() != session) return@withTimeoutOrNull null
                 val remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime())
                 if (remainingMs <= 0L) return@withTimeoutOrNull null
                 val client = Http.client.newBuilder()
@@ -1845,8 +1955,9 @@ private suspend fun fetchFreshPlaylistCards(): List<ShelfItem>? = playlistsMutex
         } catch (_: Exception) {
             null
         }
+        if (spotifySessionStamp() != session) return null
         if (song != null) {
-            cacheSongs(listenerStamp(), listOf(song))
+            cacheSpotifySongs(owner, session, listOf(song))
         }
         return song
     }
@@ -1875,17 +1986,18 @@ private suspend fun fetchFreshPlaylistCards(): List<ShelfItem>? = playlistsMutex
                 // The existing snapshot remains usable when revalidation fails.
             }
         }
+        val refreshKey = FolderRefreshKey(parentId, expectedSpotifySession)
         while (true) {
-            val existing = activeFolderRefreshes.putIfAbsent(parentId, job)
+            val existing = activeFolderRefreshes.putIfAbsent(refreshKey, job)
             if (existing == null) break
             if (!existing.isCompleted) {
                 job.cancel()
                 return
             }
-            if (activeFolderRefreshes.replace(parentId, existing, job)) break
+            if (activeFolderRefreshes.replace(refreshKey, existing, job)) break
         }
         job.invokeOnCompletion {
-            activeFolderRefreshes.remove(parentId, job)
+            activeFolderRefreshes.remove(refreshKey, job)
         }
         job.start()
     }
@@ -2029,7 +2141,7 @@ private suspend fun fetchFreshPlaylistCards(): List<ShelfItem>? = playlistsMutex
             } catch (_: Exception) {
                 null
             }
-            if (terminal == null || !terminal.succeeded || spotifySessionStamp() != pending.inFlight.session) {
+            if (terminal == null || !terminal.succeeded || listenerStamp() != pending.owner || spotifySessionStamp() != pending.inFlight.session) {
                 return@launch
             }
             val remainingRaw = if (terminal.tracks.size > pending.initialRawCount) {
@@ -2041,9 +2153,9 @@ private suspend fun fetchFreshPlaylistCards(): List<ShelfItem>? = playlistsMutex
                 .map(SpotifyHomeSource::songFor)
                 .filterNot(AppSettings::isSongBlocked)
             if (remainingSongs.isEmpty()) return@launch
+            cacheSpotifySongs(pending.owner, pending.inFlight.session, remainingSongs)
             remainingSongs.forEach { song ->
-                cacheSongs(listenerStamp(), listOf(song))
-                rememberAutoParent(song.videoId, pending.parentId)
+                rememberAutoParent(song.videoId, pending.parentId, pending.owner, pending.inFlight.session)
             }
             val remainingItems = remainingSongs.map { song ->
                 song.toMediaItem(parentBrowseId = pending.parentId).withAutoQueueToken(pending.queueToken, pending.inFlight.session)
@@ -2109,16 +2221,14 @@ private suspend fun fetchFreshPlaylistCards(): List<ShelfItem>? = playlistsMutex
                 }
             }
         }
-        val registered = synchronized(spotifyAccountSyncLock) {
-            if (spotifySessionStamp() != pending.inFlight.session) {
-                false
-            } else {
+        val registered = AppSettings.whileSpotifySession(pending.inFlight.session) {
+            synchronized(spotifyAccountSyncLock) {
                 synchronized(spotifyQueueAppendLock) {
                     pendingSpotifyQueueAppends[pending] = job
                 }
                 true
             }
-        }
+        } ?: false
         if (!registered) {
             job.cancel()
             return
@@ -12320,6 +12430,7 @@ if (locked() || hasStaleSpotifyAccount(mediaItems)) {
                             ytHome = ytHome,
                             updateCaches = false,
                             owner = owner,
+                            spotifySession = nowSession,
                         )
                         wrapChildrenAnswer(rebuilt)
                     }
@@ -12332,6 +12443,7 @@ if (locked() || hasStaleSpotifyAccount(mediaItems)) {
                         ytHome = ytHome,
                         updateCaches = true,
                         owner = owner,
+                        spotifySession = activeSpotifySession,
                     )
                 }
                 MEDIA_RECENTS_ID -> {
@@ -12347,7 +12459,7 @@ if (locked() || hasStaleSpotifyAccount(mediaItems)) {
                         cachedRecentsListing()
                     }
                     val songs = listing?.songs.orEmpty().filterNot(AppSettings::isSongBlocked)
-                    if (listing?.listener == owner.listener && listing.generation == owner.generation) cacheSongs(owner, songs)
+                    if (listing != null && listing.listener == owner.listener && listing.generation == owner.generation) cacheSongs(owner, songs)
                     if (listing != null && songs.isNotEmpty()) autoBrowseItems(
                         songs,
                         QueueSource(getString(R.string.auto_recents), PlaybackSourceType.HISTORY, parentId),
@@ -12421,7 +12533,7 @@ if (locked() || hasStaleSpotifyAccount(mediaItems)) {
                         }
                     }
                     val songs = listing?.songs.orEmpty().filterNot(AppSettings::isSongBlocked)
-                    if (listing?.listener == owner.listener && listing.generation == owner.generation) cacheSongs(owner, songs)
+                    if (listing != null && listing.listener == owner.listener && listing.generation == owner.generation) cacheSongs(owner, songs)
                     val songItems = if (listing != null && songs.isNotEmpty()) {
                         autoBrowseItems(
                             songs,
@@ -12475,7 +12587,7 @@ if (locked() || hasStaleSpotifyAccount(mediaItems)) {
                             cachedLikedListing()
                         }
                         val songs = listing?.songs.orEmpty().filterNot(AppSettings::isSongBlocked)
-                        if (listing?.listener == owner.listener && listing.generation == owner.generation) cacheSongs(owner, songs)
+                        if (listing != null && listing.listener == owner.listener && listing.generation == owner.generation) cacheSongs(owner, songs)
                         if (listing != null && songs.isNotEmpty()) {
                             autoBrowseItems(
                                 songs,
@@ -12646,12 +12758,19 @@ if (locked() || hasStaleSpotifyAccount(mediaItems)) {
                         parentId.startsWith("spotify_playlist:") -> {
                             val playlistId = parentId.removePrefix("spotify_playlist:")
                             val loaded = loadSpotifyPlaylistTracksWithStatus(playlistId)
-                            val songs = loaded.tracks
-                                .map(SpotifyHomeSource::songFor)
-                                .filterNot(AppSettings::isSongBlocked)
-                            cacheSongs(owner, songs)
-                            songs.forEach { song ->
-                                rememberAutoParent(song.videoId, parentId)
+                            val accountSession = loaded.session
+                            val songs = if (accountSession != null && spotifySessionStamp() == accountSession) {
+                                loaded.tracks
+                                    .map(SpotifyHomeSource::songFor)
+                                    .filterNot(AppSettings::isSongBlocked)
+                            } else {
+                                emptyList()
+                            }
+                            if (accountSession != null && songs.isNotEmpty()) {
+                                cacheSpotifySongs(owner, accountSession, songs)
+                                songs.forEach { song ->
+                                    rememberAutoParent(song.videoId, parentId, owner, accountSession)
+                                }
                             }
                             val pendingFetch = loaded.inFlight
                             if (loaded.status == SpotifyPlaylistLoadStatus.IN_PROGRESS && pendingFetch != null) {
@@ -12680,7 +12799,7 @@ if (locked() || hasStaleSpotifyAccount(mediaItems)) {
                                 }
                             }
                             if (songs.isNotEmpty()) {
-                                songs.map { it.toMediaItem(parentBrowseId = parentId) }
+                                songs.map { it.toMediaItem(parentBrowseId = parentId).withAutoSpotifySession(accountSession) }
                             } else {
                                 listOf(
                                     createInfoItem(
@@ -12693,15 +12812,18 @@ if (locked() || hasStaleSpotifyAccount(mediaItems)) {
                         }
                         parentId.startsWith("spotify_album:") -> {
                             val albumId = parentId.removePrefix("spotify_album:")
-                            val songs = loadSpotifyAlbumTracks(albumId)
+                            val spSession = spotifySessionStamp()
+                            val songs = loadSpotifyAlbumTracks(albumId, owner = owner, expectedSession = spSession)
                                 .map(SpotifyHomeSource::songFor)
                                 .filterNot(AppSettings::isSongBlocked)
-                            cacheSongs(owner, songs)
-                            songs.forEach { song ->
-                                rememberAutoParent(song.videoId, parentId)
+                            if (spotifySessionStamp() == spSession && songs.isNotEmpty()) {
+                                cacheSpotifySongs(owner, spSession, songs)
+                                songs.forEach { song ->
+                                    rememberAutoParent(song.videoId, parentId, owner, spSession)
+                                }
                             }
-                            if (songs.isNotEmpty()) {
-                                songs.map { it.toMediaItem(parentBrowseId = parentId) }
+                            if (spotifySessionStamp() == spSession && songs.isNotEmpty()) {
+                                songs.map { it.toMediaItem(parentBrowseId = parentId).withAutoSpotifySession(spSession) }
                             } else {
                                 listOf(
                                     createInfoItem(
@@ -12714,15 +12836,18 @@ if (locked() || hasStaleSpotifyAccount(mediaItems)) {
                         }
                         parentId.startsWith("spotify_artist:") -> {
                             val artistId = parentId.removePrefix("spotify_artist:")
-                            val songs = loadSpotifyArtistTracks(artistId)
+                            val spSession = spotifySessionStamp()
+                            val songs = loadSpotifyArtistTracks(artistId, owner = owner, expectedSession = spSession)
                                 .map(SpotifyHomeSource::songFor)
                                 .filterNot(AppSettings::isSongBlocked)
-                            cacheSongs(owner, songs)
-                            songs.forEach { song ->
-                                rememberAutoParent(song.videoId, parentId)
+                            if (spotifySessionStamp() == spSession && songs.isNotEmpty()) {
+                                cacheSpotifySongs(owner, spSession, songs)
+                                songs.forEach { song ->
+                                    rememberAutoParent(song.videoId, parentId, owner, spSession)
+                                }
                             }
-                            if (songs.isNotEmpty()) {
-                                songs.map { it.toMediaItem(parentBrowseId = parentId) }
+                            if (spotifySessionStamp() == spSession && songs.isNotEmpty()) {
+                                songs.map { it.toMediaItem(parentBrowseId = parentId).withAutoSpotifySession(spSession) }
                             } else {
                                 listOf(
                                     createInfoItem(
@@ -12799,9 +12924,14 @@ if (locked() || hasStaleSpotifyAccount(mediaItems)) {
                             }
                         }
                         else -> {
-                            val cachedSong = songCache[parentId]
-                            if (cachedSong != null && !AppSettings.isSongBlocked(cachedSong)) {
-                                listOf(cachedSong.toMediaItem(parentBrowseId = autoTrackParentById[parentId]))
+                            val cached = cachedSongEntry(parentId)
+                            if (cached != null && !AppSettings.isSongBlocked(cached.value.song)) {
+                                val parentBrowse = if (cached.shared) null else resolveAutoParent(parentId)
+                                listOf(
+                                    cached.value.song
+                                        .toMediaItem(parentBrowseId = parentBrowse)
+                                        .withAutoSpotifySession(cached.value.spotifySession),
+                                )
                             } else {
                                 emptyList()
                             }
@@ -12928,10 +13058,13 @@ if (locked() || hasStaleSpotifyAccount(mediaItems)) {
                             getString(R.string.auto_unavailable_subtitle),
                         )
                     } else {
-val cached = songCache.entry(mediaId)
-                        if (cached != null && !AppSettings.isSongBlocked(cached.value)) {
+                        val cached = cachedSongEntry(mediaId)
+                        if (cached != null && !AppSettings.isSongBlocked(cached.value.song)) {
                             fromSession = !cached.shared
-                            cached.value.toMediaItem(parentBrowseId = autoTrackParentById[mediaId])
+                            val parentBrowse = if (cached.shared) null else resolveAutoParent(mediaId)
+                            cached.value.song
+                                .toMediaItem(parentBrowseId = parentBrowse)
+                                .withAutoSpotifySession(cached.value.spotifySession)
                         } else if (
                             mediaId.startsWith("playlist:") ||
                             mediaId.startsWith("browse:") ||
@@ -13045,7 +13178,7 @@ val fromPlayer = withContext(Dispatchers.Main) {
             // The session these rows are read for: a write that lands after a switch is dropped.
             val owner = listenerStamp()
             val response = computeSearchResponse(query, owner)
-            if (owner != listenerStamp() || !storeSearchResponse(query, response, owner)) {
+            if (owner != listenerStamp() || response == null || !storeSearchResponse(query, response, owner)) {
                 session.notifySearchResultChanged(browser, query, 0, params)
                 return@future LibraryResult.ofVoid(params)
             }
@@ -13086,7 +13219,7 @@ val fromPlayer = withContext(Dispatchers.Main) {
                         )
                     }
                 })
-                ?: computeSearchResponse(query, owner).takeIf {
+                ?: computeSearchResponse(query, owner)?.takeIf {
                     owner == listenerStamp() && storeSearchResponse(query, it, owner)
                 }
             val items = if (owner == listenerStamp() && response != null) {
@@ -13104,6 +13237,7 @@ val fromPlayer = withContext(Dispatchers.Main) {
         private fun tagAndSchedulePartialSpans(
             resolved: List<MediaItem>,
             partialSpans: List<PartialSpotifySpan>,
+            owner: ListenerStamp,
         ): TaggedSpotifyBatch {
             val resolvedAccountKey = resolved.firstNotNullOfOrNull { item ->
                 item.mediaMetadata.extras?.getString(EXTRA_AUTO_SPOTIFY_TOKEN)
@@ -13130,6 +13264,7 @@ val fromPlayer = withContext(Dispatchers.Main) {
                     parentId = span.parentId,
                     initialRawCount = span.initialRawCount,
                     inFlight = span.inFlight,
+                    owner = owner,
                 )
             }
             toSchedule.forEach(::scheduleSpotifyPlaylistQueueCompletion)
@@ -13181,6 +13316,7 @@ val fromPlayer = withContext(Dispatchers.Main) {
             val batch = tagAndSchedulePartialSpans(
                 resolved = resolved,
                 partialSpans = partialSpans,
+                owner = owner,
             )
             if (
                 hasStaleSpotifyAccountItems(batch.items) ||
@@ -13235,6 +13371,7 @@ val fromPlayer = withContext(Dispatchers.Main) {
             val batch = tagAndSchedulePartialSpans(
                 resolved = resolved,
                 partialSpans = partialSpans,
+                owner = owner,
             )
             if (
                 hasStaleSpotifyAccountItems(batch.items) ||
@@ -13266,7 +13403,7 @@ val fromPlayer = withContext(Dispatchers.Main) {
                     session.isAutoCompanionController(controller) ||
                     session.isAutomotiveController(controller)
             val parent = tappedItem.mediaMetadata.extras?.getString(EXTRA_AUTO_PARENT)
-                ?: (if (allowAutoParentFallback) autoTrackParentById[tappedItem.mediaId] else null)
+                ?: (if (allowAutoParentFallback) resolveAutoParent(tappedItem.mediaId) else null)
                 ?: return null
             val tapped = tappedItem.mediaId
             val startPos = startPositionMs.coerceAtLeast(0L)
@@ -13315,13 +13452,13 @@ val fromPlayer = withContext(Dispatchers.Main) {
                 if (songs.isEmpty()) return null
                 if (songs.size <= 1 && pendingInFlight == null) return null
                 if (found < 0) return null
-                cacheSongs(owner, songs)
-                songs.forEach { song -> rememberAutoParent(song.videoId, parent) }
                 val index = if (found >= 0) found else 0
                 val positionMs = if (found >= 0) startPos else 0L
                 val finalPending = pendingInFlight
                 val accountSession = finalPending?.session ?: resolvingSession
                 if (spotifySessionStamp() != accountSession) return null
+                cacheSpotifySongs(owner, accountSession, songs)
+                songs.forEach { song -> rememberAutoParent(song.videoId, parent, owner, accountSession) }
                 val queueToken = if (finalPending != null) spotifyQueueTokenSeq.incrementAndGet() else 0L
                 val fullItems = songs.map { song ->
                     val item = song.toMediaItem(parentBrowseId = parent)
@@ -13337,6 +13474,7 @@ val fromPlayer = withContext(Dispatchers.Main) {
                         parentId = parent,
                         initialRawCount = rawTracks.size,
                         inFlight = finalPending,
+                        owner = owner,
                     ).also(::scheduleSpotifyPlaylistQueueCompletion)
                 } else {
                     null
@@ -13447,8 +13585,8 @@ val fromPlayer = withContext(Dispatchers.Main) {
             val remainingFetch = pending
             val accountSession = remainingFetch?.session ?: resolvingSession
             if (spotifySessionStamp() != accountSession) return emptyList()
-            cacheSongs(owner, songs)
-            songs.forEach { song -> rememberAutoParent(song.videoId, parentId) }
+            cacheSpotifySongs(owner, accountSession, songs)
+            songs.forEach { song -> rememberAutoParent(song.videoId, parentId, owner, accountSession) }
             if (remainingFetch != null && songs.isNotEmpty()) {
                 onPartialSpotifyPlaylist?.invoke(parentId, rawTracks.size, remainingFetch)
             }
@@ -13574,11 +13712,13 @@ return@withContext null
             val resolved = SessionRows<MediaItem>()
             var resolvedStart = 0
             fun addCached(
-                entry: ListenerScopedCache.Entry<Song>,
+                entry: ListenerScopedCache.Entry<CachedSongEntry>,
                 source: MediaItem,
                 otherwise: () -> MediaItem,
             ) {
-                val row = entry.value.toMediaItem().preservingAutoSpotifyAccountKey(source)
+                val row = entry.value.song.toMediaItem()
+                    .withAutoSpotifySession(entry.value.spotifySession)
+                    .preservingAutoSpotifyAccountKey(source)
                 if (entry.shared) resolved.add(row) else resolved.addForSession(row, otherwise())
             }
             for ((inputIndex, item) in mediaItems.withIndex()) {
@@ -13591,7 +13731,7 @@ return@withContext null
                 val id = item.mediaId
                 val searchQuery = item.requestMetadata.searchQuery
                 val spotifyUriRef = extractSpotifyUriRef(id, item.requestMetadata.mediaUri)
-                val cachedById = songCache.entry(id)
+                val cachedById = cachedSongEntry(id)
                 when {
                     AutoBrowseContexts.isAutoBrowseId(id) -> {
                         val selection = autoBrowseContexts.select(id, owner.listener)
@@ -13604,10 +13744,14 @@ return@withContext null
                         val (kind, spId) = spotifyUriRef
                         when (kind) {
                             "track" -> {
-                                val song = fetchSpotifyTrackById(spId)
-                                if (song != null && !AppSettings.isSongBlocked(song)) {
-                                    cacheSongs(owner, listOf(song))
-                                    resolved.addForSession(inputIndex, listOf(song.toMediaItem()))
+                                val spSession = spotifySessionStamp()
+                                val song = fetchSpotifyTrackById(spId, owner = owner, expectedSession = spSession)
+                                if (song != null && !AppSettings.isSongBlocked(song) && spotifySessionStamp() == spSession) {
+                                    cacheSpotifySongs(owner, spSession, listOf(song))
+                                    resolved.addForSession(
+                                        inputIndex,
+                                        listOf(song.toMediaItem().withAutoSpotifySession(spSession)),
+                                    )
                                 }
                             }
                             "playlist" -> {
@@ -13619,31 +13763,44 @@ return@withContext null
                                 resolved.addForSession(inputIndex, spItems)
                             }
                             "album" -> {
-                                val songs = loadSpotifyAlbumTracks(spId)
+                                val spSession = spotifySessionStamp()
+                                val songs = loadSpotifyAlbumTracks(spId, owner = owner, expectedSession = spSession)
                                     .map(SpotifyHomeSource::songFor)
                                     .filterNot(AppSettings::isSongBlocked)
-                                cacheSongs(owner, songs)
-                                resolved.addForSession(
-                                    inputIndex,
-                                    songs.map { it.toMediaItem(parentBrowseId = "spotify_album:$spId") },
-                                )
+                                if (spotifySessionStamp() == spSession) {
+                                    cacheSpotifySongs(owner, spSession, songs)
+                                    resolved.addForSession(
+                                        inputIndex,
+                                        songs.map {
+                                            it.toMediaItem(parentBrowseId = "spotify_album:$spId")
+                                                .withAutoSpotifySession(spSession)
+                                        },
+                                    )
+                                }
                             }
                             "artist" -> {
-                                val songs = loadSpotifyArtistTracks(spId)
+                                val spSession = spotifySessionStamp()
+                                val songs = loadSpotifyArtistTracks(spId, owner = owner, expectedSession = spSession)
                                     .map(SpotifyHomeSource::songFor)
                                     .filterNot(AppSettings::isSongBlocked)
-                                cacheSongs(owner, songs)
-                                resolved.addForSession(
-                                    inputIndex,
-                                    songs.map { it.toMediaItem(parentBrowseId = "spotify_artist:$spId") },
-                                )
+                                if (spotifySessionStamp() == spSession) {
+                                    cacheSpotifySongs(owner, spSession, songs)
+                                    resolved.addForSession(
+                                        inputIndex,
+                                        songs.map {
+                                            it.toMediaItem(parentBrowseId = "spotify_artist:$spId")
+                                                .withAutoSpotifySession(spSession)
+                                        },
+                                    )
+                                }
                             }
                         }
                     }
                     !searchQuery.isNullOrBlank() -> {
                         val q = searchQuery.trim()
                         val matchedFromSpotify = mutableListOf<MediaItem>()
-                        if (currentSpotifyToken() != null) {
+                        val spSession = spotifySessionStamp()
+                        if (spSession.token != null) {
                             if (q.contains("daylist", ignoreCase = true) || q.contains("day list", ignoreCase = true)) {
                                 matchedFromSpotify.addAll(
                                     resolveSpotifyPlaylistItems(
@@ -13653,18 +13810,25 @@ return@withContext null
                                     ),
                                 )
                             } else {
-                                val (spSongs, spPlaylists, spAlbums) = searchSpotify(q)
+                                val (spSongs, spPlaylists, spAlbums) = searchSpotify(q, expectedSession = spSession, owner = owner)
                                 val wantsPlaylist = q.contains("playlist", ignoreCase = true) ||
                                     q.contains("mix", ignoreCase = true)
                                 val wantsAlbum = q.contains("album", ignoreCase = true)
                                 when {
                                     wantsAlbum && spAlbums.isNotEmpty() -> {
                                         val albId = spAlbums.first().id
-                                        val songs = loadSpotifyAlbumTracks(albId)
+                                        val songs = loadSpotifyAlbumTracks(albId, owner = owner, expectedSession = spSession)
                                             .map(SpotifyHomeSource::songFor)
                                             .filterNot(AppSettings::isSongBlocked)
-                                        cacheSongs(owner, songs)
-                                        matchedFromSpotify.addAll(songs.map { it.toMediaItem(parentBrowseId = "spotify_album:$albId") })
+                                        if (spotifySessionStamp() == spSession) {
+                                            cacheSpotifySongs(owner, spSession, songs)
+                                            matchedFromSpotify.addAll(
+                                                songs.map {
+                                                    it.toMediaItem(parentBrowseId = "spotify_album:$albId")
+                                                        .withAutoSpotifySession(spSession)
+                                                },
+                                            )
+                                        }
                                     }
                                     wantsPlaylist && spPlaylists.isNotEmpty() -> {
                                         val plId = spPlaylists.first().id
@@ -13678,8 +13842,12 @@ return@withContext null
                                     }
                                     spSongs.isNotEmpty() -> {
                                         val songs = spSongs.filterNot(AppSettings::isSongBlocked)
-                                        cacheSongs(owner, songs)
-                                        matchedFromSpotify.addAll(songs.map { it.toMediaItem() })
+                                        if (spotifySessionStamp() == spSession) {
+                                            cacheSpotifySongs(owner, spSession, songs)
+                                            matchedFromSpotify.addAll(
+                                                songs.map { it.toMediaItem().withAutoSpotifySession(spSession) },
+                                            )
+                                        }
                                     }
                                     spPlaylists.isNotEmpty() -> {
                                         val plId = spPlaylists.first().id
@@ -13693,11 +13861,18 @@ return@withContext null
                                     }
                                     spAlbums.isNotEmpty() -> {
                                         val albId = spAlbums.first().id
-                                        val songs = loadSpotifyAlbumTracks(albId)
+                                        val songs = loadSpotifyAlbumTracks(albId, owner = owner, expectedSession = spSession)
                                             .map(SpotifyHomeSource::songFor)
                                             .filterNot(AppSettings::isSongBlocked)
-                                        cacheSongs(owner, songs)
-                                        matchedFromSpotify.addAll(songs.map { it.toMediaItem(parentBrowseId = "spotify_album:$albId") })
+                                        if (spotifySessionStamp() == spSession) {
+                                            cacheSpotifySongs(owner, spSession, songs)
+                                            matchedFromSpotify.addAll(
+                                                songs.map {
+                                                    it.toMediaItem(parentBrowseId = "spotify_album:$albId")
+                                                        .withAutoSpotifySession(spSession)
+                                                },
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -13843,7 +14018,7 @@ if (matchedFromSpotify.isNotEmpty()) {
                     // Known from the session's own reads, those details are the
                     // session's: after a switch the item goes as it was handed over.
                     cachedById != null -> {
-                        if (!AppSettings.isSongBlocked(cachedById.value)) {
+                        if (!AppSettings.isSongBlocked(cachedById.value.song)) {
                             addCached(cachedById, item) {
                                 (if (item.localConfiguration != null) item else item.toSong().toMediaItem())
                                     .preservingAutoSpotifyAccountKey(item)
@@ -13865,9 +14040,9 @@ if (matchedFromSpotify.isNotEmpty()) {
                                     thumbnailUrl = null,
                                 ).toMediaItem().preservingAutoSpotifyAccountKey(item)
                             }
-                            val cached = songCache.entry(videoId)
+                            val cached = cachedSongEntry(videoId)
                             if (cached != null) {
-                                if (!AppSettings.isSongBlocked(cached.value)) {
+                                if (!AppSettings.isSongBlocked(cached.value.song)) {
                                     addCached(cached, item, asHanded)
                                 }
                             } else {
@@ -14011,6 +14186,7 @@ private fun spotifyPlaylistToGridItem(playlist: SpotifyPlaylist): MediaItem =
         card: SpotifyCard,
         updateCaches: Boolean = true,
         owner: ListenerStamp = listenerStamp(),
+        spotifySession: AppSettings.SpotifySessionStamp? = null,
     ): MediaItem? = when (card.kind) {
         SpotifyCard.Kind.PLAYLIST -> {
             val playlistId = if (card.id == "tracks") SpotifyLibrary.LIKED_ID else card.id
@@ -14054,10 +14230,14 @@ private fun spotifyPlaylistToGridItem(playlist: SpotifyPlaylist): MediaItem =
                 null
             } else {
                 if (updateCaches) {
-                    cacheSongs(owner, listOf(song))
+                    if (spotifySession != null) {
+                        cacheSpotifySongs(owner, spotifySession, listOf(song))
+                    } else {
+                        cacheSongs(owner, listOf(song))
+                    }
                     clearAutoParent(song.videoId)
                 }
-                song.toMediaItem()
+                song.toMediaItem().withAutoSpotifySession(spotifySession)
             }
         }
         else -> null
@@ -14079,6 +14259,7 @@ private data class SpotifyHubBundle(
         ytHome: com.music.bitchord.data.model.HomeFeed?,
         updateCaches: Boolean,
         owner: ListenerStamp = listenerStamp(),
+        spotifySession: AppSettings.SpotifySessionStamp? = null,
     ): List<MediaItem> {
         val appName = getString(R.string.app_name)
         val out = mutableListOf<MediaItem>()
@@ -14101,7 +14282,7 @@ private data class SpotifyHubBundle(
 
         val jumpBackInTitle = getString(R.string.auto_jump_back_in)
         spHome?.shortcuts.orEmpty().forEach { card ->
-            spotifyCardToMediaItem(card, updateCaches = updateCaches, owner = owner)?.let { mediaItem ->
+            spotifyCardToMediaItem(card, updateCaches = updateCaches, owner = owner, spotifySession = spotifySession)?.let { mediaItem ->
                 if (seenIds.add(mediaItem.mediaId)) {
                     out += mediaItem.withGroupTitle(jumpBackInTitle)
                 }
@@ -14110,7 +14291,7 @@ private data class SpotifyHubBundle(
         spHome?.shelves.orEmpty().forEach { shelf ->
             val sectionTitle = shelf.title.ifBlank { madeForYouTitle }
             shelf.cards.forEach { card ->
-                spotifyCardToMediaItem(card, updateCaches = updateCaches, owner = owner)?.let { mediaItem ->
+                spotifyCardToMediaItem(card, updateCaches = updateCaches, owner = owner, spotifySession = spotifySession)?.let { mediaItem ->
                     if (seenIds.add(mediaItem.mediaId)) {
                         out += mediaItem.withGroupTitle(sectionTitle)
                     }
@@ -14386,7 +14567,7 @@ private data class SpotifyHubBundle(
         if (spotifySessionStamp() != expectedSession) {
             return Triple(emptyList(), emptyList(), emptyList())
         }
-        cacheSongs(owner, songs)
+        cacheSpotifySongs(owner, expectedSession, songs)
         return Triple(songs, playlists, albums)
     }
 
@@ -14410,9 +14591,10 @@ private data class SpotifyHubBundle(
     private suspend fun computeSearchResponse(
         query: String,
         owner: ListenerStamp = listenerStamp(),
-    ): CachedSearchResponse {
+    ): CachedSearchResponse? {
         val spSessionAtStart = spotifySessionStamp()
         val (spSongs, spPlaylists, spAlbums) = searchSpotify(query, expectedSession = spSessionAtStart, owner = owner)
+        if (spotifySessionStamp() != spSessionAtStart) return null
         val spTotal = spSongs.size + spPlaylists.size + spAlbums.size
         return if (spTotal > 0) {
             CachedSearchResponse(
@@ -14429,13 +14611,13 @@ private data class SpotifyHubBundle(
             )
         } else {
             val ytCookieAtStart = com.music.bitchord.data.innertube.Innertube.cookie
-            val spAtYtStart = spotifySessionStamp()
             val (songs, browses) = searchAll(query, owner)
+            if (spotifySessionStamp() != spSessionAtStart) return null
             CachedSearchResponse(
                 provider = SearchProvider.YOUTUBE,
                 accountKey = ytCookieAtStart,
-                spotifyAccountKey = spAtYtStart.token,
-                spotifySessionStamp = spAtYtStart,
+                spotifyAccountKey = spSessionAtStart.token,
+                spotifySessionStamp = spSessionAtStart,
                 listenerStamp = owner,
                 ytSongs = songs,
                 ytBrowses = browses,
@@ -14457,7 +14639,14 @@ private data class SpotifyHubBundle(
             autoSearchCache.remove(key)
         }
         autoSearchCache[query] = response
-        response.spotify?.songs?.let { cacheSongs(owner, it) }
+        response.spotify?.songs?.let { spSongs ->
+            val spSession = response.spotifySessionStamp
+            if (spSession != null) {
+                cacheSpotifySongs(owner, spSession, spSongs)
+            } else {
+                cacheSongs(owner, spSongs)
+            }
+        }
         if (response.ytSongs.isNotEmpty() || response.ytBrowses.isNotEmpty()) {
             storeSearchResults(owner, query, response.ytSongs, response.ytBrowses)
         } else {
@@ -14477,6 +14666,7 @@ private data class SpotifyHubBundle(
             trimmed.contains("daylist", ignoreCase = true)
         return if (response.provider == SearchProvider.SPOTIFY && response.spotify != null) {
             val snap = response.spotify
+            val spSession = response.spotifySessionStamp
             val playlistsTitle = getString(R.string.playlists)
             val albumsTitle = getString(R.string.albums)
             val songsTitle = getString(R.string.songs)
@@ -14488,11 +14678,15 @@ private data class SpotifyHubBundle(
                 .map { spotifyAlbumToGridItem(it).asPlayableSearchItem(albumsTitle) }
             val trackLimit = if (playlistItems.isNotEmpty() || albumItems.isNotEmpty()) 5 else 10
             val eligibleSongs = snap.songs.filterNot(AppSettings::isSongBlocked)
-            cacheSongs(owner, eligibleSongs)
+            if (spSession != null) {
+                cacheSpotifySongs(owner, spSession, eligibleSongs)
+            } else {
+                cacheSongs(owner, eligibleSongs)
+            }
             eligibleSongs.forEach { clearAutoParent(it.videoId) }
             val trackItems = eligibleSongs
                 .take(trackLimit)
-                .map { it.toMediaItem().withGroupTitle(songsTitle) }
+                .map { it.toMediaItem().withAutoSpotifySession(spSession).withGroupTitle(songsTitle) }
             if (wantsPlaylistFirst) {
                 playlistItems + trackItems + albumItems
             } else {

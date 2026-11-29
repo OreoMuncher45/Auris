@@ -99,14 +99,29 @@ object SpotifyLibrary {
      * after each page, so a thousand-song playlist fills in as it loads
      * rather than appearing all at once at the end.
      */
+    data class TracksResult(
+        val tracks: List<SpotifyTrack>,
+        val complete: Boolean,
+    )
+
     suspend fun tracks(
         playlistId: String,
         onPage: (List<SpotifyTrack>) -> Unit = {},
-    ): List<SpotifyTrack> = withContext(Dispatchers.IO) {
-        val run: suspend () -> List<SpotifyTrack> = {
+    ): List<SpotifyTrack> = tracksWithStatus(playlistId, onPage).tracks
+
+    /**
+     * Same as [tracks], returning whether pagination reached the reported total
+     * or a terminal empty page rather than stopping early at [MAX_PAGES].
+     */
+    suspend fun tracksWithStatus(
+        playlistId: String,
+        onPage: (List<SpotifyTrack>) -> Unit = {},
+    ): TracksResult = withContext(Dispatchers.IO) {
+        val run: suspend () -> TracksResult = {
             val collected = mutableListOf<SpotifyTrack>()
             var offset = 0
             var pages = 0
+            var complete = false
             while (pages < MAX_PAGES) {
                 val page = if (playlistId == LIKED_ID) {
                     likedPage(offset)
@@ -117,10 +132,16 @@ object SpotifyLibrary {
                 offset += page.raw
                 onPage(collected.toList())
                 pages++
-                if (page.raw == 0) break
+                if (page.raw == 0) {
+                    complete = true
+                    break
+                }
                 val total = page.total
                 if (total != null) {
-                    if (offset >= total) break
+                    if (offset >= total) {
+                        complete = true
+                        break
+                    }
                 } else {
                     // The playlist never said how long it is, and that is not a
                     // licence to stop after the first page. A page that came
@@ -133,7 +154,7 @@ object SpotifyLibrary {
                     // its pages and a capped page is always short.
                 }
             }
-            collected
+            TracksResult(tracks = collected, complete = complete)
         }
         if (SpotifyGraphQL.hasBoundSession()) {
             run()

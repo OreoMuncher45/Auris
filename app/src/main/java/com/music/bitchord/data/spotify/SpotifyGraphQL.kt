@@ -200,8 +200,16 @@ internal object SpotifyGraphQL {
                 // A stale token is worth one more try with a fresh one; a second
                 // refusal is a refusal.
                 if (!error.unauthorised) throw error
-                ensureSessionCurrent()
-                SpotifyToken.invalidate()
+                val expected = currentCoroutineContext()[ExpectedSession]?.stamp
+                if (expected != null) {
+                    val invalidated = AppSettings.whileSpotifySession(expected) {
+                        SpotifyToken.invalidate()
+                        true
+                    }
+                    if (invalidated == null) throw SessionChangedException()
+                } else {
+                    SpotifyToken.invalidate()
+                }
                 val fresh = tokenWithinDeadline() ?: throw error
                 ensureSessionCurrent()
                 queryWithToken(operation, variables, fresh)
@@ -453,9 +461,12 @@ internal object SpotifyGraphQL {
         put("Referer", "https://open.spotify.com/")
         put("User-Agent", CANVAS_UA)
         put("accept-language", languageTag())
-        val remainingMs = currentCoroutineContext()[CallDeadline]?.remainingMs()
-        SpotifyToken.clientVersion(remainingMs)?.let { put("spotify-app-version", it) }
-        SpotifyToken.clientToken()?.let { put("Client-Token", it) }
+        val versionRemainingMs = currentCoroutineContext()[CallDeadline]?.remainingMs()
+        SpotifyToken.clientVersion(versionRemainingMs)?.let { put("spotify-app-version", it) }
+        val clientTokenRemainingMs = currentCoroutineContext()[CallDeadline]?.remainingMs()
+        if (clientTokenRemainingMs == null || clientTokenRemainingMs > 0L) {
+            SpotifyToken.clientToken(clientTokenRemainingMs)?.let { put("Client-Token", it) }
+        }
     }
 
     /** How long to hold off after a 429 that named no wait. */

@@ -1360,27 +1360,21 @@ object AppSettings {
     @Volatile private var spotifySessionGenerationValue = 0L
     @Volatile private var lastObservedSpotifyCookie: String? = null
 
-    fun spotifySessionStamp(): SpotifySessionStamp = synchronized(spotifySessionLock) {
-        val current = spotifySpdcToken.value.takeIf { it.isNotBlank() }
-        if (lastObservedSpotifyCookie != current) {
-            lastObservedSpotifyCookie = current
-            spotifySessionGenerationValue++
-        }
-        SpotifySessionStamp(current, spotifySessionGenerationValue)
-    }
-
-    fun <T> whileSpotifySession(stamp: SpotifySessionStamp, block: () -> T): T? =
+    fun <T> withSpotifySessionLock(block: (SpotifySessionStamp) -> T): T =
         synchronized(spotifySessionLock) {
             val current = spotifySpdcToken.value.takeIf { it.isNotBlank() }
             if (lastObservedSpotifyCookie != current) {
                 lastObservedSpotifyCookie = current
                 spotifySessionGenerationValue++
             }
-            if (current == stamp.token && spotifySessionGenerationValue == stamp.generation) {
-                block()
-            } else {
-                null
-            }
+            block(SpotifySessionStamp(current, spotifySessionGenerationValue))
+        }
+
+    fun spotifySessionStamp(): SpotifySessionStamp = withSpotifySessionLock { it }
+
+    fun <T> whileSpotifySession(stamp: SpotifySessionStamp, block: () -> T): T? =
+        withSpotifySessionLock { live ->
+            if (live == stamp) block() else null
         }
 
     // -- Discord Rich Presence -------------------------------------------
