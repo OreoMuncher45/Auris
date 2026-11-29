@@ -124,3 +124,12 @@ internal fun isAccountPrivateSearchKey(key: String): Boolean {
     val filter = key.substringAfter(':', "").substringBefore(':')
     return SearchFilter.entries.any { it.requiresAuth && it.name == filter }
 }
+
+/**
+ * Whether the sign-in message that typing into the Library filter put up
+ * ([shown]) comes down on a change of listener: once one can search again,
+ * with words still in the field and nothing submitted (a submitted search is
+ * asked again instead). Signed out still, it stays.
+ */
+internal fun typingSignInEnds(shown: Boolean, needsSignIn: Boolean, query: String, submitted: Boolean): Boolean =
+    shown && !needsSignIn && query.isNotBlank() && !submitted

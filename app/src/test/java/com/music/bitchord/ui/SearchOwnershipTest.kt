@@ -200,4 +200,15 @@ class SearchOwnershipTest {
         }
         assertTrue(result.exceptionOrNull() is Innertube.ListenerChangedException)
     }
+
+    @Test
+    fun `the typing-only sign-in message comes down once signed in, and only then`() {
+        assertTrue(typingSignInEnds(shown = true, needsSignIn = false, query = "song", submitted = false))
+        // Still signed out: it stays.
+        assertFalse(typingSignInEnds(shown = true, needsSignIn = true, query = "song", submitted = false))
+        // Field cleared, or a submitted search that is asked again instead.
+        assertFalse(typingSignInEnds(shown = true, needsSignIn = false, query = " ", submitted = false))
+        assertFalse(typingSignInEnds(shown = true, needsSignIn = false, query = "song", submitted = true))
+        assertFalse(typingSignInEnds(shown = false, needsSignIn = false, query = "song", submitted = false))
+    }
 }

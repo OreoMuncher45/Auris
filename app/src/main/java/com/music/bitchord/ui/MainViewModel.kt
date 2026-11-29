@@ -3610,8 +3610,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             _typeaheadResults.value = emptyList()
             // The same message a submitted Library search shows, while typing too.
             _results.value = librarySignInState()
+            typingSignInShown = true
             return
         }
+        typingSignInShown = false
         // While typing, surface text completions — the pipeline already feeds
         // them through [suggestRequests] and publishes results via typeahead.
         suggestRequests.tryEmit(newValue)
@@ -3772,6 +3774,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun onSearchListenerChanged() = reissueSearch(reissues = 0)
 
+    /**
+     * The sign-in message is up because the listener typed into the Library
+     * filter signed out, with nothing submitted: no [lastSearchRequest] to ask
+     * again once they sign in, so [reissueSearch] takes the message down and
+     * lets typing go on itself.
+     */
+    private var typingSignInShown = false
+
     /** What the Library filter shows while signed out: why there is nothing to search. */
     private fun librarySignInState(): UiState<List<SearchResult>> = UiState.Error(text(R.string.library_sign_in_description))
 
@@ -3791,6 +3801,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         searchCache.snapshot().keys
             .filter(::isAccountPrivateSearchKey)
             .forEach { searchCache.remove(it) }
+        if (typingSignInEnds(typingSignInShown, libraryNeedsSignIn(), _query.value, searchSubmitted)) {
+            typingSignInShown = false
+            _results.value = null
+            suggestRequests.tryEmit(_query.value)
+        }
         val last = lastSearchRequest ?: return
         if (!last.filter.requiresAuth) return
         if (_query.value.isBlank()) {
