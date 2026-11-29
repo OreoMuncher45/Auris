@@ -216,4 +216,28 @@ class ReplayBestPartTest {
         // Unknown length: nothing to clamp against.
         assertEquals(BestPart.snap(170_000L, listOf(171_000L)), BestPart.place(170_000L, listOf(171_000L), durationMs = 0L))
     }
+
+    /**
+     * A quiet stretch makes any wiggle a big ratio: the bump at 80..85 has a
+     * larger relative rise but too little absolute lift. Ranked on rise first,
+     * it hid the real bump at 20..25 and the whole curve was thrown away.
+     */
+    @Test
+    fun aTallerBumpWithTooLittleLiftDoesNotHideOneThatQualifies() {
+        val heat = Heatmap(
+            segment,
+            List(100) { i ->
+                val base = if (i < 60) 0.5f else 0.05f
+                val bump = when (i) {
+                    in 20..25 -> 0.15f
+                    in 80..85 -> 0.025f
+                    else -> 0f
+                }
+                base + bump
+            },
+        )
+        val start = BestPart.peakMs(heat, durationMs = 240_000)
+        assertNotNull("the qualifying bump is found", start)
+        assertTrue("started at $start", start!! in 17 * segment..21 * segment)
+    }
 }
