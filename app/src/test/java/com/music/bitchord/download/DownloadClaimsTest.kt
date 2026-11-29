@@ -248,4 +248,24 @@ class DownloadClaimsTest {
         assertFalse(Downloads.isInFlight("dc1"))
         assertEquals(null, Downloads.active.value["dc1"])
     }
+
+    /**
+     * The pass's own download failed and its worker finished before the
+     * rollback: no newer ask exists, so the rollback takes back that failure.
+     */
+    @Test
+    fun `a rollback takes back the pass's own failure after its worker finished`() = runBlocking {
+        Downloads.preferCachedCopy(listOf("dc1"))
+        val enqueued = Downloads.enqueueBatch(app, listOf(song("dc1")), from = "Liked Music", automatic = true)
+        val claim = Downloads.takeNextClaim()!!
+        Downloads.beforePrepareForTest = { error("no route") }
+        withTimeout(5_000) { Downloads.run(app, claim.song, claim) }
+        Downloads.onIdle("dc1", claim.number)
+        assertTrue("the pass's download failed", Downloads.active.value["dc1"] is DownloadState.Failed)
+
+        Downloads.withdraw(enqueued)
+
+        assertEquals("the pass's own failure is taken back", null, Downloads.active.value["dc1"])
+        assertTrue(DownloadSession.state.value.items.none { it.videoId == "dc1" })
+    }
 }

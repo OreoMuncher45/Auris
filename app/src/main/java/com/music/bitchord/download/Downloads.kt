@@ -358,8 +358,17 @@ object Downloads {
      * read by a worker when it claims the track. A cancelled job clears the
      * row only while the stamp is still the one it claimed under, so a newer
      * ask's row (queued, running or failed) is never erased by an older job's
-     * late cleanup; see [clearCancelled]. Dropped with the track's other
-     * books in [dropUnderLock] and by a worker that finished its own claim.
+     * late cleanup; see [clearCancelled]. Kept as long as the track's
+     * [admissions] entry, and dropped with it in [dropUnderLock]: a row a
+     * finished worker left (its failure, say) still belongs to the ask that
+     * stamped it, until a newer ask stamps over it.
+     *
+     * The one ownership rule, for [withdraw] and [clearCancelled] alike: a
+     * row is the ask's whose stamp is current. [withdraw] takes a track back
+     * only while its admission is the pass's own, nobody joined it, and its
+     * stamp is still the current one; a cancelled run clears only while the
+     * stamp it claimed under is current. The states it covers are pinned in
+     * `DownloadClaimsTest`'s state table.
      * Under [lock].
      */
     private val rowStamps = HashMap<String, Long>()
@@ -886,6 +895,7 @@ object Downloads {
         val jobs = synchronized(lock) {
             val jobs = ours.mapNotNull { id ->
                 val admission = admissions[id]
+                // The row is the pass's only while its stamp is current: see [rowStamps].
                 if (admission == null || admission.adopted || admission.token != enqueued.tokens[id] ||
                     rowStamps[id] != admission.rowStamp
                 ) {
@@ -1963,7 +1973,6 @@ object Downloads {
             if (holds(videoId, claim)) {
                 running.remove(videoId)
                 claims.remove(videoId)
-                rowStamps.remove(videoId)
             }
         }
     }
