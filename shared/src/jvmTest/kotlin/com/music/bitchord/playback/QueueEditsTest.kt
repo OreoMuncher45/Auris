@@ -269,9 +269,11 @@ class QueueEditsTest {
         // A new queue: fresh entries throughout, even for the same tracks.
         val replaced = listOf("now", "a", "c").map { QueueEdits.identity(it, "new-$it") }
         assertEquals(false, removal.belongsTo(replaced))
-        // Rows without entry ids give nothing to tell by: the offer stands.
+        // Rows without entry ids: told by the rows around them instead. The
+        // same queue keeps the offer; one without what was playing ends it.
         val bareRemoval = QueueEdits.capture(listOf(bare("now"), bare("a")), listOf(1))
-        assertEquals(true, bareRemoval.belongsTo(emptyList()))
+        assertEquals(true, bareRemoval.belongsTo(listOf(QueueEdits.identity(bare("now")))))
+        assertEquals(false, bareRemoval.belongsTo(emptyList()))
     }
 
     @Test
@@ -341,5 +343,28 @@ class QueueEditsTest {
         // A new queue in its place.
         val replaced = listOf("x", "y", "z").map { QueueEdits.identity(bare(it)) }
         assertEquals(false, removal.belongsTo(replaced) { replaced.drop(1) })
+    }
+
+    @Test
+    fun anUndoInAQueueWithoutEntryIdsEndsWhenOneSongIsPlayedOnItsOwnInItsPlace() {
+        fun bare(id: String) = Song(videoId = id, title = id, artist = "", thumbnailUrl = null, queueTier = QueueTier.CONTEXT, queueEntryId = null)
+        val timeline = listOf("h1", "now", "a", "b").map(::bare)
+        val removal = QueueEdits.capture(timeline, listOf(2))
+        // A one-off replacement: one song, no upcoming Context rows at all.
+        assertEquals(false, removal.belongsTo(listOf(QueueEdits.identity(bare("x")))) { emptyList() })
+        // Playback moved on in the same queue: what was playing is history now, still there.
+        val same = listOf("h1", "now", "b").map { QueueEdits.identity(bare(it)) }
+        assertEquals(true, removal.belongsTo(same) { listOf(QueueEdits.identity(bare("b"))) })
+    }
+
+    @Test
+    fun anUndoOfTheLastRowKeepsTheContextRowsAheadOfIt() {
+        val timeline = listOf("now", "a", "b").map { song(it) }
+        val removal = QueueEdits.capture(timeline, listOf(2))
+        val live = listOf("now", "a").map { QueueEdits.identity(song(it)) }
+        assertEquals(true, removal.belongsTo(live) { listOf(QueueEdits.identity(song("a"))) })
+        // A station's fresh rows still end it.
+        val station = QueueEdits.identity("r1", "new-r1")
+        assertEquals(false, removal.belongsTo(live + station) { listOf(station) })
     }
 }

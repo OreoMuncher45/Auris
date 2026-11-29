@@ -36,11 +36,18 @@ object QueueEdits {
          * Set when no kept row after the removal could witness it: the
          * witness is the row before it (what is playing, after a removal of
          * everything upcoming) or there is none (rows without entry ids). A
-         * station keeps that row and its history, so then the rows that came
-         * after the removal are what tell the queues apart: these, and
-         * nothing else, from the same context.
+         * station keeps that row and its history, so then the rows the queue
+         * held are what tell the queues apart: these — every row there was,
+         * kept or removed — and nothing else, from the same context.
          */
         val upcomingAtCapture: Set<String>? = null,
+        /**
+         * With [upcomingAtCapture]: the rows just before the removal (what
+         * was playing, and its history nearest first), entry ids or not. A
+         * replacement that brings no Context rows at all — one song played on
+         * its own — still drops them all.
+         */
+        val behindAtCapture: Set<String> = emptySet(),
     ) {
         /**
          * Whether [live] (identities of the rows now in the queue) is still
@@ -56,6 +63,7 @@ object QueueEdits {
         fun belongsTo(live: Collection<String>, upcomingContext: () -> Collection<String> = { emptyList() }): Boolean {
             if (witnesses.isNotEmpty() && witnesses.none { it in live }) return false
             val seen = upcomingAtCapture ?: return true
+            if (behindAtCapture.isNotEmpty() && behindAtCapture.none { it in live }) return false
             return upcomingContext().all { it in seen }
         }
     }
@@ -139,11 +147,14 @@ object QueueEdits {
             }
             if (witnesses.isEmpty()) {
                 timeline.getOrNull(first - 1)?.queueEntryId?.let { witnesses += identity(timeline[first - 1]) }
-                // Only reached when no row after the removal has an entry id,
-                // so its rows are walked once more at most.
-                val upcoming = HashSet<String>()
-                for (k in first until timeline.size) upcoming += identity(timeline[k])
-                return Removal(rows, witnesses, upcoming)
+                // Every row, kept ones before the removal too: a Context row
+                // that stays ahead of a removed tail is the same queue's.
+                val upcoming = HashSet<String>(timeline.size * 2)
+                for (song in timeline) upcoming += identity(song)
+                val behind = LinkedHashSet<String>()
+                var k = first - 1
+                while (k >= 0 && behind.size < UNDO_WITNESSES) behind += identity(timeline[k--])
+                return Removal(rows, witnesses, upcoming, behind)
             }
         }
         return Removal(rows, witnesses)
