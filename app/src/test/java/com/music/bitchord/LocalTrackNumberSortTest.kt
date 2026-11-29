@@ -93,4 +93,16 @@ class LocalTrackNumberSortTest {
             songs.sortedForLibrary(LocalMusicSort.TRACK_NUMBER).map { it.videoId },
         )
     }
+
+    @Test
+    fun discsInTheirOwnFoldersSortAsOneReleaseByDisc() {
+        fun at(id: String, disc: Int, track: Int, folder: String) =
+            song(id, id, track = track, disc = disc).copy(localPath = "/music/Album/$folder/$id.mp3")
+        // "Disc 10" sorts before "Disc 2" as a folder name; by disc it comes last.
+        val songs = listOf(at("d10t1", 10, 1, "Disc 10"), at("d2t1", 2, 1, "Disc 2"), at("d1t1", 1, 1, "CD1"))
+        assertEquals(
+            listOf("d1t1", "d2t1", "d10t1"),
+            songs.sortedForLibrary(LocalMusicSort.TRACK_NUMBER).map { it.videoId },
+        )
+    }
 }

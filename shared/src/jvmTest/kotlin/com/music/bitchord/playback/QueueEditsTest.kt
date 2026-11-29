@@ -262,10 +262,10 @@ class QueueEditsTest {
 
     @Test
     fun anUndoBelongsToItsQueueUntilThatQueueIsReplaced() {
-        val timeline = listOf("now", "a", "b", "c").map { song(it) }
+        val timeline = listOf("now", "a", "b", "c", "d").map { song(it) }
         val removal = QueueEdits.capture(timeline, listOf(2))
         // An ordinary edit to the same queue: one witness is gone, one stays.
-        assertEquals(true, removal.belongsTo(listOf("now", "a").map { QueueEdits.identity(song(it)) }))
+        assertEquals(true, removal.belongsTo(listOf("now", "a", "d").map { QueueEdits.identity(song(it)) }))
         // A new queue: fresh entries throughout, even for the same tracks.
         val replaced = listOf("now", "a", "c").map { QueueEdits.identity(it, "new-$it") }
         assertEquals(false, removal.belongsTo(replaced))
@@ -300,5 +300,17 @@ class QueueEditsTest {
         // A row was queued by hand since; c1 must not jump ahead of it.
         val after = listOf(song("now"), song("u", QueueTier.USER_QUEUE), song("c2"))
         assertEquals(listOf("now", "u", "c1", "c2"), ids(apply(after, QueueEdits.restorePlan(removal, after, 0))))
+    }
+
+    @Test
+    fun anUndoSurvivesHistoryTrimmingButNotAStationReplacingTheTail() {
+        val timeline = listOf("h1", "h2", "now", "a", "b", "c").map { song(it) }
+        val removal = QueueEdits.capture(timeline, listOf(3))
+        // History trimmed, and playback moved on a row: the rows after the removal are all still there.
+        assertEquals(true, removal.belongsTo(listOf("now", "b", "c").map { QueueEdits.identity(song(it)) }))
+        // A station keeps what is playing and its history, and replaces everything after it.
+        val station = listOf("h1", "h2", "now").map { QueueEdits.identity(song(it)) } +
+            listOf("r1", "r2").map { QueueEdits.identity(it, "new-$it") }
+        assertEquals(false, removal.belongsTo(station))
     }
 }

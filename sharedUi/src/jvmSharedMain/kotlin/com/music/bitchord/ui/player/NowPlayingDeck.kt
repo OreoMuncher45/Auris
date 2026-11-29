@@ -55,7 +55,8 @@ internal fun PlayerActionsFooter(
 ) {
     PlayerActionRow(
         lyricsOpen = panels.lyricsOpen,
-        queueOpen = panels.queueOpen,
+        // A queue row mid-drag counts as the queue open: its gesture must not skip the track.
+        queueOpen = panels.queueOpen || panels.queueDragging,
         shuffleEnabled = shuffleEnabled,
         repeatMode = repeatMode,
         autoplayEnabled = autoplayEnabled,

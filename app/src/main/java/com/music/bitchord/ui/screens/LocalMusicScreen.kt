@@ -1530,6 +1530,18 @@ internal fun Song.matchesSearch(query: String): Boolean =
         artist.contains(query, ignoreCase = true) ||
         albumName?.contains(query, ignoreCase = true) == true
 
+private val DISC_FOLDER = Regex("(?i)(disc|disk|cd)\\s*\\d+")
+
+/**
+ * The folder that stands for a release: a file's own folder, or its parent
+ * when that folder is a disc of it ("Album/Disc 2", "Album/CD1"), so a
+ * release's discs sort as one album by disc number rather than as folders.
+ */
+internal fun releaseFolder(path: String?): String {
+    val folder = path?.substringBeforeLast('/', "").orEmpty()
+    return if (DISC_FOLDER.matches(folder.substringAfterLast('/'))) folder.substringBeforeLast('/', "") else folder
+}
+
 internal fun List<Song>.sortedForLibrary(order: LocalMusicSort): List<Song> = when (order) {
     LocalMusicSort.TITLE_ASC -> sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.title })
     LocalMusicSort.TITLE_DESC -> sortedWith(compareByDescending<Song> { it.title.lowercase(Locale.ROOT) })
@@ -1548,7 +1560,7 @@ internal fun List<Song>.sortedForLibrary(order: LocalMusicSort): List<Song> = wh
             .thenBy(String.CASE_INSENSITIVE_ORDER) { it.albumName.orEmpty() }
             // Two releases can share a name ("Greatest Hits"); their folders
             // keep them apart, or their tracks interleave A1, B1, A2, B2.
-            .thenBy { it.localPath?.substringBeforeLast('/').orEmpty() }
+            .thenBy { releaseFolder(it.localPath) }
             // Untagged after tagged across the whole album, not per disc: a
             // file tagged only with disc 1 must not sort ahead of disc 2's tracks.
             .thenBy { it.trackNumber == null }

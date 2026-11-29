@@ -2526,10 +2526,12 @@ internal class ModellessResults {
         for ((trackId, entry) in entries) {
             if (!entries.remove(trackId, entry)) continue
             if (!results.remove(trackId, entry.analysis)) continue
+            // Whatever kind of result it was, the provisional mark went with
+            // it: a whole-track result can carry one too.
+            provisional.remove(trackId)
             val key = entry.copyKey ?: continue
             measured.remove(trackId, key)
             if (entry.headPrefix != null) {
-                provisional.remove(trackId)
                 headAttempts.remove(headAttemptKey(trackId, key), entry.headPrefix)
             } else {
                 tried.remove(key)

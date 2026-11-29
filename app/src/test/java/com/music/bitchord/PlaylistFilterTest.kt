@@ -21,4 +21,12 @@ class PlaylistFilterTest {
 
     @Test
     fun accentsDoNotMatter() = assertEquals(listOf("Beyoncé mix"), find("beyonce"))
+
+    @Test
+    fun greekFinalSigmaMatchesEitherWay() {
+        val greek = listOf("Μουσική", "Κόσμος")
+        assertEquals(listOf("Μουσική"), filterPlaylists(greek, "ΜΟΥΣ") { it })
+        assertEquals(listOf("Μουσική"), filterPlaylists(greek, "μουσ") { it })
+        assertEquals(listOf("Κόσμος"), filterPlaylists(greek, "κοσμοσ") { it })
+    }
 }

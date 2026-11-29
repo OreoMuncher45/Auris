@@ -6,9 +6,13 @@ import java.util.Locale
 private val MARKS = Regex("\\p{M}+")
 private val SPACES = Regex("\\s+")
 
-/** Lower case with accents and marks dropped, so "Beyoncé" is found by "beyonce". */
+/**
+ * Lower case with accents and marks dropped, so "Beyoncé" is found by
+ * "beyonce". Greek final sigma folds to σ, so "ΜΟΥΣ" and "μουσ" both find
+ * "Μουσική".
+ */
 private fun folded(text: String): String =
-    Normalizer.normalize(text, Normalizer.Form.NFKD).replace(MARKS, "").lowercase(Locale.ROOT)
+    Normalizer.normalize(text, Normalizer.Form.NFKD).replace(MARKS, "").lowercase(Locale.ROOT).replace('ς', 'σ')
 
 /**
  * Add to playlist's Find a playlist: the playlists whose name holds every word

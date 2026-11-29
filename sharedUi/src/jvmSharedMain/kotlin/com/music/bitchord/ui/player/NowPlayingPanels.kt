@@ -363,6 +363,7 @@ internal fun PortraitQueuePane(
             },
     ) {
         InlineQueue(
+            open = panels.queueOpen,
             queue = queue,
             currentIndex = queueIndex,
             autoplayEnabled = autoplayEnabled,
