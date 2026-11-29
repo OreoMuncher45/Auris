@@ -1582,6 +1582,7 @@
     <string name="automix_model_download">Tải xuống (%1$d MB)</string>
     <string name="automix_model_ready">Đã tải xuống, dùng %1$d MB trên thiết bị này.</string>
     <string name="automix_models_failed">Không thể tải mô hình. Hãy kiểm tra kết nối và thử lại.</string>
+    <string name="automix_model_delete_failed">Không thể xóa toàn bộ mô hình. Một phần vẫn chiếm dung lượng; hãy thử lại.</string>
     <string name="automix_model_delete_title">Xóa mô hình Automix?</string>
     <string name="automix_model_delete_warning">Thao tác này giải phóng %1$d MB và tắt Automix. Bật lại Automix sẽ tải lại mô hình.</string>
     <string name="song_info">Thông tin bài hát</string>

@@ -1103,6 +1103,24 @@ private fun tabletSizedPlayer(windowWidth: Dp): Boolean =
 fun landscapePlayerAvailable(windowWidth: Dp, windowHeight: Dp): Boolean =
     windowWidth > windowHeight && windowWidth >= LANDSCAPE_PLAYER_MIN_WIDTH
 
+/**
+ * Whether the player shows a Canvas clip now: beside the cover in landscape; in
+ * portrait as the banner while it is mounted, or in the sleeve until the
+ * collapse passes half.
+ */
+internal fun canvasOnScreen(
+    hasCanvas: Boolean,
+    landscape: Boolean,
+    heroMode: Boolean,
+    heroClipMounted: Boolean,
+    collapsePastHalf: Boolean,
+): Boolean = when {
+    !hasCanvas -> false
+    landscape -> true
+    heroMode -> heroClipMounted
+    else -> !collapsePastHalf
+}
+
 /** How long the player stands under the lyrics untouched before standing down. */
 internal const val LYRICS_CONTROLS_IDLE_MS = 5_000L
 /** Default Spotify Canvas delay before its optional automatic collapse. */
@@ -1412,6 +1430,9 @@ fun NowPlayingScreen(
     val haptics = rememberHaptics()
     // The Best Part pill leaves composition under panels; this screen stays for every track.
     LaunchedEffect(song.videoId) { bestPartTrackChanged(song.videoId) }
+    // Heard detection lives here rather than in the pill, which leaves
+    // composition whenever a panel covers the artwork.
+    BestPartHeardWatcher(song.videoId, position)
 
     // The size of the copy of the cover this player draws: the width of the
     // window it is drawn in, capped at the largest rung on the ladder — see
@@ -1829,11 +1850,6 @@ fun NowPlayingScreen(
     val coverEntry = remember(song.videoId, song.queueEntryId, queue, queueIndex) {
         coverOccurrence(song, queue, queueIndex)
     }
-    val autoMixGate = autoMixStillArtworkGate(coverEntry, canvasShown = canvas != null)
-    val autoMixCover = rememberAutoMixCover(coverEntry, art, autoMixGate)
-    val autoMixFrames: () -> AutoMixCoverFrames? = remember(autoMixCover, coverEntry, autoMixGate) {
-        { autoMixCover.framesFor(coverEntry, autoMixGate) }
-    }
     // Sticky, unlike [PlayerArtwork.loaded]: the banner is the shape of the player rather
     // than a property of the track in it. Waiting on each new cover would
     // collapse the banner into a card and blow it back out on every skip —
@@ -1891,6 +1907,24 @@ fun NowPlayingScreen(
         heroClipMounted?.source == CanvasSource.SPOTIFY
     val clipPortrait = !clipFullscreen &&
         heroClipMounted != null && canvasAspect > 0f && canvasAspect < 1f
+
+    // A reveal stands down only for a Canvas actually on screen: landscape
+    // shows any clip beside the cover; portrait shows it as the banner while
+    // that is mounted (see [heroClipMounted]) or in the sleeve until the
+    // collapse passes half. A clip the lyrics or queue panel has unmounted
+    // leaves the still cover, which reveals as usual.
+    val canvasDisplayed = canvasOnScreen(
+        hasCanvas = canvas != null,
+        landscape = landscapePlayerAvailable(windowWidth, windowHeight),
+        heroMode = heroMode,
+        heroClipMounted = heroClipMounted != null,
+        collapsePastHalf = collapse.pastHalf,
+    )
+    val autoMixGate = autoMixStillArtworkGate(coverEntry, canvasShown = canvasDisplayed)
+    val autoMixCover = rememberAutoMixCover(coverEntry, art, autoMixGate)
+    val autoMixFrames: () -> AutoMixCoverFrames? = remember(autoMixCover, coverEntry, autoMixGate) {
+        { autoMixCover.framesFor(coverEntry, autoMixGate) }
+    }
 
     // The ink follows the sleeve's secondary colour, lightened or deepened by
     // how bright the cover is. The backdrop keeps the artwork's own colours,
@@ -2539,6 +2573,7 @@ fun NowPlayingScreen(
                         lyrics = { lyrics },
                         lyricsUnavailable = { lyricsUnavailable },
                         onSeek = onSeek,
+                        controlsLocked = { controlsLocked },
                         modifier = pillModifier,
                     )
                 },
@@ -3236,6 +3271,7 @@ fun NowPlayingScreen(
                             onSeek = onSeek,
                             // Faded out with Spotify's controls, it must not take taps.
                             interactive = { spotifyChromeAlpha > 0f },
+                            controlsLocked = { controlsLocked },
                             modifier = pillModifier,
                         )
                     },

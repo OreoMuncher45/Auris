@@ -74,8 +74,11 @@ object AutomixModels {
         data object Ready : State
         /** Not on disk, and nothing fetching them: Automix is off, or has not asked yet. */
         data object Missing : State
-        data class Downloading(val fraction: Float) : State
+        /** [bytes] is this transfer's size: only what is missing, so a Retry after one model landed is smaller. */
+        data class Downloading(val fraction: Float, val bytes: Long) : State
         data object Failed : State
+        /** A Delete left part of the models on disk; they still take space and Delete can be tried again. */
+        data object DeleteFailed : State
     }
 
     private val _state = MutableStateFlow<State>(State.Missing)
@@ -107,6 +110,9 @@ object AutomixModels {
         }
         if (ALL.all(::isPresent)) _state.value = State.Ready
         scope.launch {
+            // An older build that unpacked the models from the APK could stop
+            // mid-copy and leave its staging file behind; nothing writes those now.
+            filesDir?.let { deleteAll(stagingLeftovers(it)) }
             var wasOn = false
             combine(
                 AppSettings.smartFadeEnabled,
@@ -144,12 +150,6 @@ object AutomixModels {
     fun download() = request(force = true, explicit = true)
 
     /**
-     * Settings' Delete: removes both models (and any half-finished download)
-     * to free the space. Refused while a download is running. The caller turns
-     * Automix off first; with it off, only Download / Retry fetches them again
-     * (see [fetchGate]).
-     */
-    /**
      * Bumped each time the models are deleted. A pass that reads the models as
      * ready before and after but saw this change in between ran (part of the
      * way) without them, and is treated as model-less.
@@ -158,6 +158,18 @@ object AutomixModels {
     var generation: Int = 0
         private set
 
+    /** Whether both models are ready, and in which [generation]: one coherent reading. */
+    data class Readiness(val ready: Boolean, val generation: Int)
+
+    /** [state] and [generation] read together; [delete] changes both under the same lock. */
+    fun readiness(): Readiness = synchronized(lock) { Readiness(_state.value == State.Ready, generation) }
+
+    /**
+     * Settings' Delete: removes both models (and any half-finished download)
+     * to free the space. Refused while a download is running. The caller turns
+     * Automix off first; with it off, only Download / Retry fetches them again
+     * (see [fetchGate]).
+     */
     fun delete(): Boolean {
         val left = synchronized(lock) {
             if (job?.isActive == true) return false
@@ -165,13 +177,17 @@ object AutomixModels {
             val left = deleteAll(
                 ALL.flatMap { model ->
                     listOfNotNull(fileFor(model), fileFor(model)?.let { File(it.parentFile, "${model.fileName}.part") })
-                },
+                } + (filesDir?.let(::stagingLeftovers) ?: emptyList()),
             )
             failedAt = 0L
             retryJob?.cancel()
             // What is on disk now, not what was asked for: a model that could
             // not be removed is still there for the trackers to open.
-            _state.value = if (ALL.all(::isPresent)) State.Ready else State.Missing
+            _state.value = when {
+                ALL.all(::isPresent) -> State.Ready
+                left.isNotEmpty() -> State.DeleteFailed
+                else -> State.Missing
+            }
             left
         }
         if (left.isNotEmpty()) {
@@ -186,6 +202,13 @@ object AutomixModels {
     internal fun deleteAll(files: List<File>): List<File> = files.filter { file -> !file.delete() && file.exists() }
 
     private fun fileFor(model: Model): File? = filesDir?.let { File(it, model.fileName) }
+
+    /**
+     * Staging copies (`<model>.unpack-<n>`) an older build's APK extractor left
+     * in [dir] when it stopped mid-copy. Never a final model file.
+     */
+    internal fun stagingLeftovers(dir: File): List<File> =
+        dir.listFiles { file -> ALL.any { file.name.startsWith("${it.fileName}.unpack-") } }?.toList().orEmpty()
 
     /** Where an extracted model records the digest of the weights it was unpacked from. */
     private fun digestFileOf(file: File): File = File(file.parentFile, "${file.name}.sha256")
@@ -283,6 +306,10 @@ object AutomixModels {
     ): FetchGate = when {
         explicit -> if (offline) FetchGate.OFFLINE else FetchGate.FETCH
         !automixOn -> FetchGate.HOLD
+        // Offline mode holds a fetch nobody tapped for, even on a connection
+        // [downloadsAllowedNow] would allow: at launch the manual switch is on
+        // before [AppSettings.effectiveOffline] has caught up.
+        offline -> FetchGate.HOLD
         !downloadsAllowedNow() -> FetchGate.HOLD
         else -> FetchGate.FETCH
     }
@@ -291,11 +318,12 @@ object AutomixModels {
         val missing = ALL.filterNot(::isPresent)
         val total = missing.sumOf { it.bytes }.toFloat()
         var done = 0L
-        _state.value = State.Downloading(0f)
+        val bytes = missing.sumOf { it.bytes }
+        _state.value = State.Downloading(0f, bytes)
         try {
             for (model in missing) {
                 fetch(model) { read ->
-                    _state.value = State.Downloading(((done + read) / total).coerceIn(0f, 1f))
+                    _state.value = State.Downloading(((done + read) / total).coerceIn(0f, 1f), bytes)
                 }
                 done += model.bytes
             }

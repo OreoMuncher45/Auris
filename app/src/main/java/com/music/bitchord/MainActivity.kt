@@ -111,6 +111,7 @@ import com.music.bitchord.ui.LocalPageHidden
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import com.music.bitchord.ui.player.bestPartPlayedAgain
 import com.music.bitchord.ui.player.bestPartTrackChanged
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -1304,6 +1305,19 @@ internal fun BitChordApp(
         snapshotFlow { player.song?.videoId }.collect { id ->
             id?.let(::bestPartTrackChanged)
         }
+    }
+    // Repeat One plays the same track again: a new play, which offers its best
+    // part again. Only Media3's repeat transition counts, never a seek back.
+    DisposableEffect(controller) {
+        val repeatListener = object : Player.Listener {
+            override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) {
+                if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) {
+                    mediaItem?.mediaId?.let(::bestPartPlayedAgain)
+                }
+            }
+        }
+        controller?.addListener(repeatListener)
+        onDispose { controller?.removeListener(repeatListener) }
     }
     // A resume in a party is performed on the instant the server schedules, not
     // when it was pressed, and nothing about the player moves in between — so
