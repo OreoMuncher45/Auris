@@ -47,7 +47,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -148,6 +147,9 @@ fun LyricsSourcesDialog(
         // [ReorderableSourceList] itself, since the edge auto-scroll needs
         // both.
         ReorderableSourceList(
+            // What the card has left once the rows below are measured: on a
+            // short or landscape window the list gives way, not Reset and Done.
+            modifier = Modifier.weight(1f, fill = false),
             order = savedOrder,
             selected = selected,
             onReorder = AppSettings::setLyricsSourceOrder,
@@ -342,6 +344,7 @@ private fun ReorderableSourceList(
     selected: Set<LyricsSource>,
     onReorder: (List<LyricsSource>) -> Unit,
     onToggle: (LyricsSource) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     var liveOrder by remember(order) { mutableStateOf(order) }
     var draggedSource by remember { mutableStateOf<LyricsSource?>(null) }
@@ -438,15 +441,12 @@ private fun ReorderableSourceList(
         }
     }
 
-    // A share of the screen rather than a fixed height alone: on a short
-    // screen the fixed cap left the card taller than the room it had, and the
-    // last rows were cut off below the buttons instead of scrolled to.
-    val screenHeight = LocalConfiguration.current.screenHeightDp.dp
-    val maxHeight = (screenHeight * 0.42f).coerceIn(180.dp, SOURCES_MAX_HEIGHT)
-
+    // Capped, and given only the room the card has left by the caller's
+    // weight: a share of the screen with a floor still pushed the rows below
+    // off a short screen.
     Column(
-        modifier = Modifier
-            .heightIn(max = maxHeight)
+        modifier = modifier
+            .heightIn(max = SOURCES_MAX_HEIGHT)
             .clipToBounds()
             // Measured outside [verticalScroll] on purpose: inside it, this
             // would report the full, unclipped height of every row stacked up
