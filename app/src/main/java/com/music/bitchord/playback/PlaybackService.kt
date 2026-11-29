@@ -1551,7 +1551,7 @@ class PlaybackService : MediaLibraryService() {
             // stage switches to that track on its own at the boundary.
             activeLoudness().nextMediaId = nextMediaIdOf(exoPlayer)
             if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) {
-                crossfade?.checkAutoMixVisualTimeline(exoPlayer)
+                crossfade?.onQueueChanged(exoPlayer)
                 castPlayback.onLocalQueueChanged()
                 saveQueueSnapshot(exoPlayer)
                 refreshCustomLayouts()
@@ -2408,7 +2408,9 @@ class PlaybackService : MediaLibraryService() {
             } else {
                 emptyList()
             }
-            if (activePlayer.currentMediaItem?.mediaId != currentItem.mediaId || !sameContinuation ||
+            // The same queue row, not the same song: a duplicate of it
+            // elsewhere in the queue has its own entry id.
+            if (activePlayer.currentMediaItem?.queueKey() != currentItem.queueKey() || !sameContinuation ||
                 !queueOnlyGrewByContinuation(originalManualQueue, activeManualQueue, addedSince)
             ) {
                 return@launch
@@ -9944,7 +9946,9 @@ class PlaybackService : MediaLibraryService() {
                     order = AppSettings.lyricsSourceOrder.value,
                     prioritizeSyllableSync = AppSettings.prioritizeSyllableSync.value,
                 )
-                lines = found?.lines?.takeIf(EmbeddedLyrics::isSynced) ?: embedded ?: found?.lines
+                // Only timed lines: plain words can't follow the position,
+                // and [TrackLyrics.publish] would drop them anyway.
+                lines = found?.lines?.takeIf(EmbeddedLyrics::isSynced)
             }
             withContext(Dispatchers.Main) {
                 if (serviceLyrics.publish(trackId, lines) && player?.isPlaying == true) {

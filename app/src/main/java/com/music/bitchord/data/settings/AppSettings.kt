@@ -1592,8 +1592,6 @@ object AppSettings {
         lowEndDevice = runCatching {
             context.getSystemService(ActivityManager::class.java)?.isLowRamDevice == true
         }.getOrDefault(false)
-        offlineModeFlow.value =
-            runCatching { prefs.getBoolean(KEY_OFFLINE_MODE, false) }.getOrDefault(false)
         com.music.bitchord.data.spotify.LocalPlaylistStore.init(context)
         // Once, on the first launch with BitChord's Automix engine: the old
         // engine's analysis store and profiles go, and its engine switch with
@@ -1609,10 +1607,33 @@ object AppSettings {
         // the network has gone, and from that moment not one request leaves
         // the device — not the player's, not the library's, not the lyrics
         // provider's, not the scrobbler's.
+        //
+        // The collected value only says *that* the verdict changed: it was
+        // captured before this coroutine ran, and [readAll] may have written a
+        // newer one since. Applying it could reopen the network an import had
+        // just closed, so the verdict is recomputed from its sources instead.
         networkScope.launch {
-            effectiveOffline.collect { offline ->
-                com.music.bitchord.data.NetworkPolicy.offline = offline
-            }
+            effectiveOffline.collect { publishOffline() }
+        }
+    }
+
+    private val offlinePublishLock = Any()
+
+    /**
+     * Writes the offline verdict to [com.music.bitchord.data.NetworkPolicy],
+     * read off the switch and the detector as they are now.
+     *
+     * The one writer of it, and under a lock: two writers that each read the
+     * sources then write could land in the other order, the stale answer
+     * last. Under the lock the later write always reads the sources later,
+     * and a source that changes after it wakes [effectiveOffline]'s collector
+     * to publish again. Two volatile reads and an uncontended lock.
+     */
+    @androidx.annotation.VisibleForTesting
+    internal fun publishOffline() {
+        synchronized(offlinePublishLock) {
+            com.music.bitchord.data.NetworkPolicy.offline =
+                offlineModeFlow.value || !streamingAvailableFlow.value
         }
     }
 
@@ -1636,6 +1657,14 @@ object AppSettings {
     }
 
     private fun readAll() {
+        // First, and straight to the network layer too: an import that turns
+        // Automix on also wakes the model download, which must already be
+        // refused if the backup was taken in offline mode. The flow alone
+        // reaches [NetworkPolicy] a coroutine hop later, through
+        // [effectiveOffline].
+        offlineModeFlow.value =
+            runCatching { prefs.getBoolean(KEY_OFFLINE_MODE, false) }.getOrDefault(false)
+        publishOffline()
         migrateSingleQuality()
         audioQualityWifi.value = readQuality(KEY_QUALITY_WIFI)
         audioQualityCellular.value = readQuality(KEY_QUALITY_CELLULAR)

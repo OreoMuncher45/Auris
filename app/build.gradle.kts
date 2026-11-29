@@ -605,6 +605,11 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-test-manifest")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
     androidTestImplementation("androidx.test.ext:junit:1.3.0")
+    // The legacy MediaBrowserCompat client Android Auto browses with, for
+    // AutoSearchBrowserSwitchTest. Already in the app at runtime (media3-session
+    // depends on it, runtime scope only); this puts the same version on the
+    // test's compile classpath.
+    androidTestImplementation("androidx.media:media:1.7.0")
     // A self-signed certificate for the loopback server in
     // SflxDecryptedPlaybackTest: the app's network policy refuses cleartext,
     // and the test should not loosen it. Pinned to the runtime's OkHttp.
