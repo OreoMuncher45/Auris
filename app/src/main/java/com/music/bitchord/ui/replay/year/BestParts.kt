@@ -44,10 +44,13 @@ object BestParts {
      * Whether a pick is kept for the rest of the process. Only one made after
      * the curve request answered: a stale curve returned because its refresh
      * failed is used for this call but asked for again next time, as is a
-     * chorus picked without the curve, and a fallback never is.
+     * chorus picked without the curve, and a fallback never is. Nor is any pick
+     * made without the track's length: with no length the last half minute
+     * can't be kept clear, and a later call that knows it must pick again.
      */
-    internal fun settles(source: BestPartStart.Source, heatAnswered: Boolean): Boolean =
-        heatAnswered && (source == BestPartStart.Source.HEATMAP || source == BestPartStart.Source.LYRICS)
+    internal fun settles(source: BestPartStart.Source, heatAnswered: Boolean, lengthKnown: Boolean): Boolean =
+        lengthKnown && heatAnswered &&
+            (source == BestPartStart.Source.HEATMAP || source == BestPartStart.Source.LYRICS)
 
 
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
@@ -119,7 +122,7 @@ object BestParts {
         // A fallback is not remembered: the network may be back next time. Nor
         // is anything picked while the curve didn't answer, a stale curve
         // whose refresh failed included: the fresh one may be there next time.
-        if (settles(result.source, heatAnswered)) starts[song.videoId] = result
+        if (settles(result.source, heatAnswered, lengthKnown = length > 0)) starts[song.videoId] = result
         result
     }
 
