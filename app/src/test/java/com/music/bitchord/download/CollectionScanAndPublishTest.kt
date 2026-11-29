@@ -81,4 +81,37 @@ class CollectionScanAndPublishTest {
         assertTrue(result.isEmpty())
         assertFalse(scanned)
     }
+
+    /**
+     * First Liked Music fill: "gone" was read as on disk, then deleted during
+     * the playlist request. It must stay out of the saved collection, so the
+     * next pass, which sees it missing from disk, fetches it.
+     */
+    @Test
+    fun `a first fill leaves a track deleted during the request out, and the next pass fetches it`() = runTest {
+        val remote = listOf(song("new"), song("kept"), song("gone"))
+        val onDiskThen = setOf("kept", "gone")
+        val missing = missingFromPlaylist(remote, onDiskThen, deletedByHand = emptySet())
+        val candidates = onDiskNotRecorded(remote, onDiskThen, emptySet(), emptySet())
+        val unrecorded = stillOnDisk(candidates) { it == "kept" }
+        val vanished = candidates.map { it.videoId }.toSet() - unrecorded.map { it.videoId }.toSet()
+
+        val saved = filedThisPass(firstFill = true, remote, missing, unrecorded, vanished).map { it.videoId }
+        assertEquals(listOf("new", "kept"), saved)
+
+        val nextPass = missingFromPlaylist(remote, onDisk = setOf("new", "kept"), deletedByHand = emptySet(), alreadyRequested = saved.toSet())
+        assertEquals(listOf("gone"), nextPass.map { it.videoId })
+    }
+
+    @Test
+    fun `a later pass files what it asked for and what is still on disk`() {
+        val filed = filedThisPass(
+            firstFill = false,
+            remote = listOf(song("a"), song("b"), song("c")),
+            missing = listOf(song("a")),
+            unrecorded = listOf(song("b")),
+            vanished = setOf("c"),
+        )
+        assertEquals(listOf("a", "b"), filed.map { it.videoId })
+    }
 }
