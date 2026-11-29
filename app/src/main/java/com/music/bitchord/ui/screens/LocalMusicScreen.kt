@@ -1530,7 +1530,12 @@ internal fun Song.matchesSearch(query: String): Boolean =
         artist.contains(query, ignoreCase = true) ||
         albumName?.contains(query, ignoreCase = true) == true
 
-private val DISC_FOLDER = Regex("(?i)(disc|disk|cd)\\s*\\d+")
+private val DISC_FOLDER = Regex("(?i)(?:disc|disk|cd)\\s*(\\d+)")
+
+/** The disc a "Disc N" / "CD N" folder names, for a file whose tags give none. */
+internal fun discFromFolder(path: String?): Int? =
+    DISC_FOLDER.matchEntire(path?.substringBeforeLast('/', "")?.substringAfterLast('/').orEmpty())
+        ?.groupValues?.get(1)?.toIntOrNull()
 
 /**
  * The folder that stands for a release: a file's own folder, or its parent
@@ -1564,7 +1569,8 @@ internal fun List<Song>.sortedForLibrary(order: LocalMusicSort): List<Song> = wh
             // Untagged after tagged across the whole album, not per disc: a
             // file tagged only with disc 1 must not sort ahead of disc 2's tracks.
             .thenBy { it.trackNumber == null }
-            .thenBy { it.discNumber ?: 1 }
+            // A disc tag wins; without one, a Disc N folder says which disc.
+            .thenBy { it.discNumber ?: discFromFolder(it.localPath) ?: 1 }
             .thenBy { it.trackNumber ?: Int.MAX_VALUE }
             .thenBy(String.CASE_INSENSITIVE_ORDER) { it.title },
     )

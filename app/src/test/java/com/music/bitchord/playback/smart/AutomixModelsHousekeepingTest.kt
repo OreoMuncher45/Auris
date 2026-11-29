@@ -57,4 +57,16 @@ class AutomixModelsHousekeepingTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test
+    fun `a download stopped mid-file still counts as something Delete can free`() {
+        val dir = Files.createTempDirectory("automix-models").toFile()
+        try {
+            assertEquals(false, AutomixModels.anyOnDiskIn(dir))
+            File(dir, "${AutomixModels.BEAT.fileName}.part").writeText("x")
+            assertEquals(true, AutomixModels.anyOnDiskIn(dir))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }

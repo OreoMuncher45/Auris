@@ -105,4 +105,15 @@ class LocalTrackNumberSortTest {
             songs.sortedForLibrary(LocalMusicSort.TRACK_NUMBER).map { it.videoId },
         )
     }
+
+    @Test
+    fun discFoldersOrderDiscsWhenTheTagsHaveNone() {
+        fun at(id: String, track: Int, folder: String) =
+            song(id, id, track = track).copy(localPath = "/music/Album/$folder/$id.mp3")
+        val songs = listOf(at("cd2t1", 1, "CD2"), at("cd1t2", 2, "CD1"), at("cd2t2", 2, "CD2"), at("cd1t1", 1, "CD1"))
+        assertEquals(
+            listOf("cd1t1", "cd1t2", "cd2t1", "cd2t2"),
+            songs.sortedForLibrary(LocalMusicSort.TRACK_NUMBER).map { it.videoId },
+        )
+    }
 }

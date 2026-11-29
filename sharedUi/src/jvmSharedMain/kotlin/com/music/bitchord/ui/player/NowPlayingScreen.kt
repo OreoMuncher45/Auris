@@ -1105,8 +1105,8 @@ fun landscapePlayerAvailable(windowWidth: Dp, windowHeight: Dp): Boolean =
 
 /**
  * Whether the player shows a Canvas clip now: beside the cover in landscape; in
- * portrait as the banner while it is mounted, or in the sleeve until the
- * collapse passes half.
+ * portrait as the banner or in the sleeve, until the collapse passes half —
+ * past that the banner, though still mounted, has faded to nothing.
  */
 internal fun canvasOnScreen(
     hasCanvas: Boolean,
@@ -1117,7 +1117,7 @@ internal fun canvasOnScreen(
 ): Boolean = when {
     !hasCanvas -> false
     landscape -> true
-    heroMode -> heroClipMounted
+    heroMode -> heroClipMounted && !collapsePastHalf
     else -> !collapsePastHalf
 }
 
