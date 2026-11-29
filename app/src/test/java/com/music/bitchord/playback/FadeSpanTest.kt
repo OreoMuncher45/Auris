@@ -2,6 +2,7 @@ package com.music.bitchord.playback
 
 import androidx.media3.common.C
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class FadeSpanTest {
@@ -35,6 +36,20 @@ class FadeSpanTest {
         // Under way, the whole lead counts, as it always has.
         assertEquals(300f, FadeSpan.leadPastStart(leadMs = 300f, sinceStartMs = 0f), 0f)
         assertEquals(300f, FadeSpan.leadPastStart(leadMs = 300f, sinceStartMs = 4_000f), 0f)
+    }
+
+    @Test
+    fun theArmedOutgoingFilterWaitsForTheAudibleFade() {
+        // A 16 s plan to 180 s with 10 s covered: the audible fade is 174..180 s.
+        val (audible, _) = FadeSpan.audible(fadeMs = 16_000L, cueMs = 10_000L, coveredLeadInMs = 10_000L)
+        // Armed at 165 s, inside the lead-in, with a 500 ms sink lead: no filter yet.
+        assertTrue(FadeSpan.armedOutgoingAt(165_000L, 500L, 180_000L, audible) <= 0f)
+        // Measured from the planned 164 s start, it was already a sixteenth in.
+        assertTrue(FadeSpan.armedOutgoingAt(165_000L, 500L, 180_000L, 16_000L) > 0f)
+        // The lead's half second before the audible start is where it begins to move.
+        assertEquals(0f, FadeSpan.armedOutgoingAt(173_500L, 500L, 180_000L, audible), 1e-6f)
+        assertEquals(0.5f, FadeSpan.armedOutgoingAt(176_500L, 500L, 180_000L, audible), 1e-6f)
+        assertEquals(0f, FadeSpan.armedOutgoingAt(176_500L, 500L, 0L, audible), 0f)
     }
 
     @Test

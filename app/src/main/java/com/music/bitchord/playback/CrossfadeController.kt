@@ -2033,11 +2033,9 @@ class CrossfadeController(
         // fade starts — otherwise the incoming track's first seconds are heard
         // unfiltered. The outgoing sink crosses into the blend its lead before
         // the listener does, and its filter has to start moving then.
-        val outgoingAt = if (fadeMs > 0L && fadeEndMs > 0L) {
-            (out.currentPosition + tracks.outgoingLeadMs() - (fadeEndMs - fadeMs)).toFloat() / fadeMs
-        } else {
-            0f
-        }
+        // From the audible start: a covered lead-in is not part of the fade,
+        // so the outgoing filter waits for the audible part, as in [driveFade].
+        val outgoingAt = FadeSpan.armedOutgoingAt(out.currentPosition, tracks.outgoingLeadMs(), fadeEndMs, audibleFadeMs)
         rideFilters(0f, outgoingAt.takeIf { it > 0f }?.coerceAtMost(1f))
         if (rampSteps > 0) rampOutgoing(out)
 
@@ -5168,6 +5166,15 @@ internal object FadeSpan {
      */
     fun leadPastStart(leadMs: Float, sinceStartMs: Float): Float =
         (leadMs + minOf(0f, sinceStartMs)).coerceAtLeast(0f)
+
+    /**
+     * Where the outgoing sink is in the fade while it is still armed: its
+     * [positionMs] plus its [leadMs] against a [fadeMs] fade (the audible one)
+     * ending at [fadeEndMs], as a fraction; at or below 0 before it starts, and
+     * 0 when either is unknown.
+     */
+    fun armedOutgoingAt(positionMs: Long, leadMs: Long, fadeEndMs: Long, fadeMs: Long): Float =
+        if (fadeMs > 0L && fadeEndMs > 0L) (positionMs + leadMs - (fadeEndMs - fadeMs)).toFloat() / fadeMs else 0f
 
     fun audible(fadeMs: Long, cueMs: Long, coveredLeadInMs: Long): Pair<Long, Long> {
         val leadIn = coveredLeadInMs.coerceIn(0L, (fadeMs - 1L).coerceAtLeast(0L))
