@@ -828,6 +828,16 @@ class CrossfadeController(
      */
     fun onQueueChanged(player: ExoPlayer) {
         checkAutoMixVisualTimeline(player)
+        replanPausedMarker(player)
+    }
+
+    /**
+     * Plans the seek bar's Automix marker again on the next tick, for a paused,
+     * idle [player] whose pair just changed — a queue edit, or a skip to
+     * another track. The paused ticker may have stopped, and even running it
+     * waits out [PAUSED_MARKER_STEP_MS] since its last plan.
+     */
+    private fun replanPausedMarker(player: ExoPlayer) {
         if (phase != Phase.IDLE || player.isPlaying || !AppSettings.smartFadeEnabled.value) return
         pausedMarkerAt = 0L
         ensureTicker()
@@ -861,6 +871,9 @@ class CrossfadeController(
                 }
                 Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT -> cancelAutoMixVisual()
             }
+            // Paused, a skip to another track leaves the marker planned for the
+            // old pair until play: no isPlaying change restarts the ticker.
+            listeningTo?.let { replanPausedMarker(it) }
         }
 
         override fun onPlayerError(error: PlaybackException) = bail()
@@ -2421,6 +2434,16 @@ class CrossfadeController(
     /** Which pair [mixViewJob] is decoding, so a tick does not start it twice. */
     private var mixWavePair: String? = null
 
+    /**
+     * The windows [mixViewJob] is decoding. A replan of the same pair can move
+     * them past what that decode covers; it is then restarted, not left to
+     * publish the old window.
+     */
+    private var mixWaveRequest: MixWaveRequest? = null
+
+    /** Bumped for each [mixViewJob], so one that was replaced publishes nothing. */
+    private var mixWaveGeneration = 0
+
     /** The media ids [mixViewJob] has still to decode, which the popup shows as skeletons. */
     /** Each deck's waveform still decoding: per deck, since one song can be on both. */
     private var pendingOutWave = false
@@ -2472,9 +2495,12 @@ class CrossfadeController(
         val inReady = !wantIn || waveFailedRecently(inItem.mediaId) ||
             incomingWave?.covers(inItem.mediaId, analysisFor(inItem).measuredOn, inFrom + MIX_PREFETCH_PAD_SECONDS, inTo - MIX_PREFETCH_PAD_SECONDS) == true
         if (outReady && inReady) return
-        if (mixViewJob?.isActive == true && mixWavePair == pair) return
+        val request = MixWaveRequest(pair, outFrom, outTo, inFrom, inTo, decodeOut = !outReady, decodeIn = !inReady)
+        if (mixViewJob?.isActive == true && mixWaveRequest?.serves(request, MIX_PREFETCH_PAD_SECONDS) == true) return
         mixViewJob?.cancel()
         mixWavePair = pair
+        mixWaveRequest = request
+        val generation = ++mixWaveGeneration
         pendingOutWave = !outReady
         pendingInWave = !inReady
         republishWaves()
@@ -2500,15 +2526,21 @@ class CrossfadeController(
                     )
                     bands?.let { MixDeckWave(item.mediaId, rendition, from, to, it) }
                 }
+            // A decode can outlive the cancel that replaced it: what it brings
+            // back is then for a window no longer planned, and is dropped.
             if (!outReady) {
-                outgoingWave = wave(outItem, outDurationMs, outFrom, outTo)
-                if (outgoingWave == null) failedWaveAt[outItem.mediaId] = SystemClock.elapsedRealtime()
+                val decoded = wave(outItem, outDurationMs, outFrom, outTo)
+                if (generation != mixWaveGeneration) return@launch
+                outgoingWave = decoded
+                if (decoded == null) failedWaveAt[outItem.mediaId] = SystemClock.elapsedRealtime()
                 pendingOutWave = false
                 republishWaves()
             }
             if (!inReady) {
-                incomingWave = wave(inItem, inDurationMs, inFrom, inTo)
-                if (incomingWave == null) failedWaveAt[inItem.mediaId] = SystemClock.elapsedRealtime()
+                val decoded = wave(inItem, inDurationMs, inFrom, inTo)
+                if (generation != mixWaveGeneration) return@launch
+                incomingWave = decoded
+                if (decoded == null) failedWaveAt[inItem.mediaId] = SystemClock.elapsedRealtime()
                 pendingInWave = false
                 republishWaves()
             }
@@ -2748,6 +2780,8 @@ class CrossfadeController(
         mixViewJob?.cancel()
         mixViewJob = null
         mixWavePair = null
+        mixWaveRequest = null
+        mixWaveGeneration++
         mixViewIds = null
         outgoingWave = null
         incomingWave = null
@@ -5080,4 +5114,39 @@ internal object FadeSpan {
     }
 
     private const val MIN_VIEW_SECONDS = 0.5
+}
+
+/**
+ * One mix-popup waveform decode: the [pair] it is for and, per deck it decodes,
+ * the stretch in seconds — [outFrom]..[outTo] and [inFrom]..[inTo], each padded
+ * by the prefetch's slack either side.
+ */
+internal class MixWaveRequest(
+    val pair: String,
+    val outFrom: Double,
+    val outTo: Double,
+    val inFrom: Double,
+    val inTo: Double,
+    val decodeOut: Boolean,
+    val decodeIn: Boolean,
+) {
+    /**
+     * Whether this decode, still running, already brings [next] what it needs:
+     * the same pair, and every deck [next] wants decoded is being decoded here
+     * over a window holding [next]'s, less its [pad] — the margin a decoded
+     * wave is reused within, so a plan nudging by less than that keeps the
+     * decode going rather than restarting it every tick.
+     */
+    fun serves(next: MixWaveRequest, pad: Double): Boolean {
+        fun holds(decoding: Boolean, from: Double, to: Double, nextFrom: Double, nextTo: Double) =
+            decoding && from <= nextFrom + pad + SLACK && to >= nextTo - pad - SLACK
+        return pair == next.pair &&
+            (!next.decodeOut || holds(decodeOut, outFrom, outTo, next.outFrom, next.outTo)) &&
+            (!next.decodeIn || holds(decodeIn, inFrom, inTo, next.inFrom, next.inTo))
+    }
+
+    private companion object {
+        /** As [MixDeckWave.covers] allows. */
+        const val SLACK = 0.05
+    }
 }
