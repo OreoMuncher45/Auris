@@ -141,8 +141,9 @@ internal fun BestPartPill(
     val haptics = rememberHaptics()
     val currentInteractive by rememberUpdatedState(interactive)
     val tappable by remember { derivedStateOf { currentInteractive() } }
+    val shown = bestPartPillShown(hasTarget = at != null, ahead = ahead, heard = heard, mixing = mixing)
     AnimatedVisibility(
-        visible = at != null && ahead && !heard && !mixing,
+        visible = shown,
         enter = fadeIn(tween(BEST_PART_FADE_MS)),
         exit = fadeOut(tween(BEST_PART_FADE_MS)),
         modifier = modifier,
@@ -154,7 +155,9 @@ internal fun BestPartPill(
                 .clip(CircleShape)
                 .background(PILL_FILL)
                 .border(1.dp, PILL_RIM, CircleShape)
-                .clickable(enabled = tappable, role = Role.Button) {
+                // Not while it fades out either: the exit fade still draws it, and a
+                // tap then would seek back to a part already passed or heard.
+                .clickable(enabled = tappable && shown, role = Role.Button) {
                     val target = at ?: return@clickable
                     if (bestPartTapped(song.videoId, target, locked = controlsLocked(), onSeek = onSeek)) {
                         haptics.play(Haptic.Tap)
@@ -258,6 +261,18 @@ internal suspend fun watchBestPartHeard(videoId: String, targetMs: Long, positio
  * seek, as portrait's does with its faded chrome.
  */
 internal fun dockedPillTakesTaps(dockFade: Float): Boolean = dockFade > 0f
+
+/** Whether the pill is up: a target, still ahead, not yet heard, and no mix under way. */
+internal fun bestPartPillShown(hasTarget: Boolean, ahead: Boolean, heard: Boolean, mixing: Boolean): Boolean =
+    hasTarget && ahead && !heard && !mixing
+
+/**
+ * Whether the portrait pill takes taps: only while Spotify's controls show it
+ * ([chromeAlpha] above 0), and not while a queue or lyrics panel is open or
+ * being dragged, or the player is collapsing, when it sits under or fades with them.
+ */
+internal fun portraitPillTakesTaps(chromeAlpha: Float, panelUp: Boolean, collapsing: Boolean): Boolean =
+    chromeAlpha > 0f && !panelUp && !collapsing
 
 internal fun isBestPartHeard(videoId: String): Boolean = heardBestPartOf == videoId
 
