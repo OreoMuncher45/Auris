@@ -1655,7 +1655,7 @@
     <string name="download_liked_songs">Télécharger les titres likés</string>
     <string name="download_liked_songs_subtitle">Télécharge tes titres likés et chaque titre que tu likeras désormais</string>
     <string name="show_best_part">Bouton Best Part</string>
-    <string name="show_best_part_subtitle">Passer au passage le plus réécouté d’un morceau</string>
+    <string name="show_best_part_subtitle">Passer au meilleur moment d’un morceau : le plus réécouté, ou le refrain</string>
     <string name="addon_backup_header">Backup</string>
     <string name="addon_backup_footer">Addons, extensions, their settings and sign-ins, in one file locked with a password you choose. Keep it to restore everything after a reinstall.</string>
     <string name="export_addons">Export add-ons</string>

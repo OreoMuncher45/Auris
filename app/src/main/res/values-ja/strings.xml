@@ -1632,7 +1632,7 @@
     <string name="download_liked_songs">高く評価した曲をダウンロード</string>
     <string name="download_liked_songs_subtitle">高く評価した曲と、今後高く評価するすべての曲をダウンロードします</string>
     <string name="show_best_part">Best Part ボタン</string>
-    <string name="show_best_part_subtitle">曲の中で最も繰り返し再生された部分へジャンプ</string>
+    <string name="show_best_part_subtitle">曲のいちばん良い部分へジャンプ：最も繰り返し再生された部分、またはサビ</string>
     <string name="addon_backup_header">Backup</string>
     <string name="addon_backup_footer">Addons, extensions, their settings and sign-ins, in one file locked with a password you choose. Keep it to restore everything after a reinstall.</string>
     <string name="export_addons">Export add-ons</string>

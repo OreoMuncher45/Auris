@@ -1654,7 +1654,7 @@
     <string name="download_liked_songs">Lieblingssongs herunterladen</string>
     <string name="download_liked_songs_subtitle">Lädt deine „Mag ich“-Musik und jeden Song herunter, den du ab jetzt likest</string>
     <string name="show_best_part">Best-Part-Taste</string>
-    <string name="show_best_part_subtitle">Zum meistwiederholten Teil eines Songs springen</string>
+    <string name="show_best_part_subtitle">Zum besten Teil eines Songs springen: dem meistwiederholten oder dem Refrain</string>
     <string name="addon_backup_header">Backup</string>
     <string name="addon_backup_footer">Addons, extensions, their settings and sign-ins, in one file locked with a password you choose. Keep it to restore everything after a reinstall.</string>
     <string name="export_addons">Export add-ons</string>

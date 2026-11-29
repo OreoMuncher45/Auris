@@ -1659,7 +1659,7 @@
     <string name="download_liked_songs">הורדת שירים שאהבת</string>
     <string name="download_liked_songs_subtitle">מוריד את המוזיקה שאהבת וכל שיר שתאהב מעכשיו</string>
     <string name="show_best_part">כפתור Best Part</string>
-    <string name="show_best_part_subtitle">מעבר לחלק בשיר שמושמע שוב הכי הרבה</string>
+    <string name="show_best_part_subtitle">מעבר לחלק הטוב ביותר בשיר: זה שמושמע שוב הכי הרבה, או הפזמון</string>
     <string name="addon_backup_header">Backup</string>
     <string name="addon_backup_footer">Addons, extensions, their settings and sign-ins, in one file locked with a password you choose. Keep it to restore everything after a reinstall.</string>
     <string name="export_addons">Export add-ons</string>
