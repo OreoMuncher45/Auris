@@ -29,6 +29,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -36,6 +37,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import java.util.concurrent.ConcurrentHashMap
@@ -418,9 +420,17 @@ object Downloads {
                     if (admittedUnder(id, generation)) kept += id
                 } else if (attempt.waiters > 1) {
                     attempt.waiters--
+                    // A worker already took it off the queue: it is downloading,
+                    // whatever the other waiters' starts answer.
+                    if (id !in pending && admittedUnder(id, generation)) kept += id
                 } else {
                     starting.remove(id)
-                    if (pending.remove(id) != null) dropped += id
+                    when {
+                        pending.remove(id) != null -> dropped += id
+                        // Claimed by a worker already running before this start
+                        // failed: it is downloading, so it was admitted.
+                        admittedUnder(id, generation) -> kept += id
+                    }
                 }
             }
             kept to dropped
@@ -954,12 +964,15 @@ object Downloads {
         songs: List<Song>,
         keepSwitch: Boolean = false,
         switchOn: () -> Boolean = { true },
+        askedByListener: Boolean = true,
     ) {
         if (songs.isEmpty()) return
         val ids = songs.map { it.videoId }.distinct()
         // Liked Music downloaded with the page's own button: the listener
-        // asked for it kept, which the sync reads from the setting.
-        if (!keepSwitch && switchOn() && samePlaylist(target.id, YtMusicRepository.LIKED_MUSIC) &&
+        // asked for it kept, which the sync reads from the setting. Only a
+        // listener's ask writes it: the sync's own fill never does, or an
+        // Off made while it ran could be turned back On.
+        if (askedByListener && !keepSwitch && switchOn() && samePlaylist(target.id, YtMusicRepository.LIKED_MUSIC) &&
             !AppSettings.downloadLikedSongs.value
         ) {
             AppSettings.setDownloadLikedSongs(true)
@@ -1060,6 +1073,17 @@ object Downloads {
         record.videoIds.forEach { videoId -> if (delete(context, videoId)) any = true }
         forgetCollection(id)
         return any
+    }
+
+    /**
+     * Whether [videoId]'s saved file exists right now, asked of the store
+     * afresh rather than through the existence memo: for a caller about to
+     * record the track as already here, a file deleted a moment ago must
+     * read as gone.
+     */
+    internal suspend fun stillOnDisk(context: Context, videoId: String): Boolean = withContext(Dispatchers.IO) {
+        val uriString = _saved.value[videoId] ?: _savedMetadata.value[videoId]?.uri ?: return@withContext false
+        DownloadStore.exists(context, uriString.toUri())
     }
 
     /** How long [deleteCollection] waits for a cancelled download to wind down. */
@@ -1482,7 +1506,7 @@ object Downloads {
      */
     private val listingGeneration = AtomicInteger(0)
     private val allSongsCache = AtomicReference<Pair<Int, List<Song>>?>(null)
-    private val collectionSongsCache = ConcurrentHashMap<String, Pair<Int, List<Song>>>()
+    private val collectionSongsCache = CollectionListingCache()
 
     /** Chunk size for progressive verification; see [verifiedDownloadedSongs]. */
     private const val VERIFY_CHUNK_SIZE = 200
@@ -1658,22 +1682,27 @@ object Downloads {
     suspend fun getCollectionSongs(context: Context, collectionId: String): List<Song> =
         withContext(Dispatchers.IO) {
             val gen = listingGeneration.get()
-            collectionSongsCache[collectionId]?.takeIf { it.first == gen }
-                ?.let { return@withContext it.second }
-            verifiedCollectionSongs(context, collectionId).also {
-                collectionSongsCache[collectionId] = gen to it
-            }
+            // The record this scan is for: a cached list is good only for the
+            // same files (generation) and the same tracks (the record's list).
+            val ids = _collections.value[collectionId]?.videoIds
+            // The scan walks exactly the list captured here, never a second
+            // read of the record, so what is cached is what was scanned.
+            collectionSongsCache.scanAndCache(
+                id = collectionId,
+                generation = gen,
+                ids = ids,
+                currentIds = { _collections.value[collectionId]?.videoIds },
+            ) { scanned -> verifiedCollectionSongs(context, scanned) }
         }
 
-    private suspend fun verifiedCollectionSongs(context: Context, collectionId: String): List<Song> =
+    private suspend fun verifiedCollectionSongs(context: Context, videoIds: List<String>): List<Song> =
         withContext(Dispatchers.IO) {
-            val record = _collections.value[collectionId] ?: return@withContext emptyList()
             val metadata = _savedMetadata.value
             val saved = _saved.value
             val metadataByUri = metadata.values.associateBy { it.uri }
             val seenUris = HashSet<String>()
 
-            record.videoIds.mapNotNull { videoId ->
+            videoIds.mapNotNull { videoId ->
                 val uriString = saved[videoId] ?: metadata[videoId]?.uri ?: return@mapNotNull null
                 if (!seenUris.add(uriString)) return@mapNotNull null
                 val uri = uriString.toUri()
@@ -2035,7 +2064,11 @@ object Downloads {
                 // concurrent album workers from exposing untagged tracks.
                 MediaTagger.embed(context, destination.tagUri, track, route.extension, words, cover)
                 val artworkUri = MediaTagger.persistArtwork(context, track.thumbnailUrl, cover)
-                val savedUri = destination.commit()
+                // Tagging and the commit do not suspend, so a cancel that came
+                // while they ran (a release being deleted, whose wait for this
+                // job may already have given up) is honoured here: the catch
+                // below aborts the file instead of it being published.
+                val savedUri = publishUnlessCancelled(currentCoroutineContext()) { destination.commit() }
                 pending = null
                 remember(song, track, savedUri, route.downloadFormat, artworkUri)
                 DownloadSession.done(id)
@@ -2682,3 +2715,60 @@ internal class CoalescingWriter(
         }
     }
 }
+
+/**
+ * Runs [publish] unless [context]'s job was cancelled first. For work whose
+ * last steps do not suspend: a cancel that arrived during them is honoured
+ * before the result becomes visible, instead of after.
+ */
+internal inline fun <T> publishUnlessCancelled(context: kotlin.coroutines.CoroutineContext, publish: () -> T): T {
+    context.ensureActive()
+    return publish()
+}
+
+/**
+ * A downloaded collection's verified song list, cached per collection and
+ * good only for the files it was checked against ([Downloads]'s listing
+ * generation) and the record's track list it was scanned from.
+ */
+internal class CollectionListingCache {
+    private class Entry(val generation: Int, val ids: List<String>?, val songs: List<Song>)
+
+    private val entries = ConcurrentHashMap<String, Entry>()
+
+    fun get(id: String, generation: Int, ids: List<String>?): List<Song>? =
+        entries[id]?.takeIf { it.generation == generation && !Downloads.collectionListingChanged(it.ids, ids) }?.songs
+
+    /**
+     * The cached list for [ids], or a scan of exactly [ids] (published only
+     * while [currentIds] still lists them). An empty record scans nothing.
+     */
+    suspend fun scanAndCache(
+        id: String,
+        generation: Int,
+        ids: List<String>?,
+        currentIds: () -> List<String>?,
+        scan: suspend (List<String>) -> List<Song>,
+    ): List<Song> {
+        get(id, generation, ids)?.let { return it }
+        if (ids == null) return emptyList()
+        return scan(ids).also { put(id, generation, ids, it, currentIds) }
+    }
+
+    /** Stores [songs] only while [currentIds] still lists what was scanned. */
+    fun put(id: String, generation: Int, ids: List<String>?, songs: List<Song>, currentIds: () -> List<String>?) {
+        if (Downloads.collectionListingChanged(ids, currentIds())) return
+        entries[id] = Entry(generation, ids, songs)
+    }
+
+    fun remove(id: String) {
+        entries.remove(id)
+    }
+
+    fun clear() = entries.clear()
+
+    fun isEmpty(): Boolean = entries.isEmpty()
+
+    val keys: Set<String> get() = entries.keys
+}
+
