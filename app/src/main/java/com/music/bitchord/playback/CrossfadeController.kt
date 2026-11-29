@@ -1188,11 +1188,25 @@ class CrossfadeController(
         // A queue restored paused is not prepared yet, so the player has no
         // duration until play: the runtime the item was queued with stands in,
         // then the analysed one.
-        val item = player.currentMediaItem ?: return
-        val duration = player.duration.takeIf { it != C.TIME_UNSET && it > 0L }
-            ?: queuedDurationMs(item).takeIf { it > 0L }
-            ?: (analysisFor(item).duration * 1000).roundToLong().takeIf { it > 0L }
-            ?: return
+        //
+        // With none of them there is nothing to place a marker on, and the one
+        // showing is the previous pair's — a paused skip onto a track with no
+        // known length — so it goes. Cleared here, in the tick that would have
+        // replanned it, rather than when the replan is asked for: a pair whose
+        // length is known has its marker overwritten in this same tick (equal
+        // windows are not even re-emitted), so a queue edit that leaves the
+        // pair alone never blinks it. And the same pair never loses a length
+        // it had: this chain is the playing path's, plus the analysis.
+        val item = player.currentMediaItem
+        val duration = item?.let { current ->
+            player.duration.takeIf { it != C.TIME_UNSET && it > 0L }
+                ?: queuedDurationMs(current).takeIf { it > 0L }
+                ?: (analysisFor(current).duration * 1000).roundToLong().takeIf { it > 0L }
+        }
+        if (duration == null) {
+            AppSettings.smartTransitionWindow.value = null
+            return
+        }
         considerSmartTransition(duration, markerOnly = true)
     }
 
