@@ -1,5 +1,6 @@
 package com.music.bitchord.ui
 
+import com.music.bitchord.data.innertube.Innertube
 import com.music.bitchord.data.model.SearchFilter
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -21,7 +22,7 @@ class SearchLoadMoreTest {
     private data class Session(val query: String, val ticket: SearchTicket, val continuation: String?)
 
     private var generation = 1L
-    private val ownership = SearchOwnership { generation }
+    private val ownership = SearchOwnership({ Innertube.ListenerStamp(null, generation) }) { generation }
 
     private inner class FakeHost : SearchLoadMore.Host<Session, String> {
         override var shown: Session? = null
