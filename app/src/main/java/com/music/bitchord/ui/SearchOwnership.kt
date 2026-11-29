@@ -86,6 +86,16 @@ internal fun <S> cachedSearchUsable(key: String, answeredFor: S?, now: S): Boole
 internal fun shouldReissueSearch(owns: Boolean, isNewest: Boolean): Boolean = !owns && isNewest
 
 /**
+ * How many times in a row a search is asked again only because its
+ * credentials moved under it. One scope install needs one; a 403 that each
+ * recovery answers with another generation would otherwise loop.
+ */
+internal const val MAX_CREDENTIAL_REISSUES = 2
+
+/** Whether a search already asked again [reissues] times for moved credentials may be asked once more. */
+internal fun mayReissueForCredentials(reissues: Int): Boolean = reissues < MAX_CREDENTIAL_REISSUES
+
+/**
  * Whether a finished load-more releases the loading-more flag. It does when
  * it settled while still owning its search (published, or failed), and when
  * its search is still the one shown but lost ownership, before or during the

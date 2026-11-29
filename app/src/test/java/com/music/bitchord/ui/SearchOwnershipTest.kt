@@ -167,4 +167,13 @@ class SearchOwnershipTest {
         // A catalogue search carries none: its answer is anyone's.
         assertNull(stamped.issue(SearchFilter.SONGS).stamp)
     }
+
+    @Test
+    fun `a search whose credentials keep moving is asked again a bounded number of times`() {
+        // One scope install: asked again once.
+        assertTrue(mayReissueForCredentials(0))
+        assertTrue(mayReissueForCredentials(MAX_CREDENTIAL_REISSUES - 1))
+        // A 403 every recovery answers with another generation: it stops.
+        assertFalse(mayReissueForCredentials(MAX_CREDENTIAL_REISSUES))
+    }
 }
