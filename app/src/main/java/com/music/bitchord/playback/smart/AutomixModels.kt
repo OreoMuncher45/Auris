@@ -88,27 +88,81 @@ object AutomixModels {
 
     private const val TAG = "AutomixModels"
 
-    /** After a failed fetch, how long an analysis pass waits before trying again on its own. */
-    private const val RETRY_AFTER_MS = 2 * 60_000L
-
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /** Guards [machine], and with it every decision: see [transition]. */
     private val lock = Any()
     @Volatile private var filesDir: File? = null
-    private var job: Job? = null
-    private var failedAt = 0L
 
-    /** The one fetch attempt waiting for a failure's cooldown to run out. */
+    /** Every decision's state; read and replaced only inside [transition] (or [delete], under the same lock). */
+    private var machine = ModelsMachine.State()
+
+    /** The running transfer, for the coroutine handle only: whether one runs is [machine]'s to say. */
+    private var job: Job? = null
+
+    /** The one retry timer, armed and cancelled by [ModelsMachine.Effect]s. */
     private var retryJob: Job? = null
 
-    /** A request kept while a transfer ran: merged flags, and the [generation] it was asked in. */
-    private data class PendingRequest(val force: Boolean, val explicit: Boolean, val generation: Int)
+    /** The running transfer's progress, shown while [machine] is downloading. */
+    @Volatile private var downloadFraction = 0f
+    @Volatile private var downloadBytes = 0L
 
     /**
-     * A request that came in while a transfer was running, merged: run once
-     * the transfer ends, so one that ended early (offline mode, a failure) is
-     * asked about again rather than dropped — unless a Delete came since.
+     * Applies [event] to [machine] under the lock, publishes the new state and
+     * carries out what it asks for. The one place state changes: two events
+     * never interleave, so every ordering of a stop, a tap, a change of
+     * setting and a Delete is one the machine (and its test) decides.
+     *
+     * [verified] is read before the lock: the caller decides how far it may
+     * check on its thread (a tap reads known hashes only; a transfer or a
+     * tracker may hash).
      */
-    private var pendingRequest: PendingRequest? = null
+    private fun transition(event: ModelsMachine.Event, verified: Boolean = ALL.all(::knownPresent)) {
+        synchronized(lock) {
+            val (next, effects) = ModelsMachine.reduce(machine, env(verified), event)
+            machine = next
+            publish()
+            effects.forEach(::perform)
+        }
+    }
+
+    private fun env(verified: Boolean) = ModelsMachine.Env(
+        automixOn = AppSettings.smartFadeEnabled.value,
+        // The manual switch read directly as well: it is restored as
+        // AppSettings starts, but [AppSettings.effectiveOffline] reads false
+        // until its combine first runs, and the install-time request at launch
+        // came in before that and fetched the models with offline mode on.
+        offline = offlineNow(),
+        connectionAllows = AppSettings.downloadsAllowedNow,
+        verified = verified,
+        now = SystemClock.elapsedRealtime(),
+    )
+
+    private fun publish() {
+        _state.value = when (machine.phase) {
+            ModelsMachine.Phase.READY -> State.Ready
+            ModelsMachine.Phase.MISSING -> State.Missing
+            ModelsMachine.Phase.FAILED -> State.Failed
+            ModelsMachine.Phase.DELETE_FAILED -> State.DeleteFailed
+            ModelsMachine.Phase.DOWNLOADING -> State.Downloading(downloadFraction, downloadBytes)
+        }
+    }
+
+    private fun perform(effect: ModelsMachine.Effect) {
+        when (effect) {
+            is ModelsMachine.Effect.StartTransfer -> startTransfer()
+            is ModelsMachine.Effect.ArmRetry -> {
+                retryJob?.cancel()
+                retryJob = scope.launch {
+                    delay(effect.delayMs)
+                    transition(ModelsMachine.Event.RetryDue(effect.generation))
+                }
+            }
+            ModelsMachine.Effect.CancelRetry -> retryJob?.cancel()
+            // Answered by [delete] itself, which asked.
+            ModelsMachine.Effect.DeleteFiles, ModelsMachine.Effect.RefuseDelete -> Unit
+        }
+    }
 
     /**
      * Called once at launch. Settles whether the models are already here and,
@@ -126,29 +180,17 @@ object AutomixModels {
             // behind; nothing writes or reads either now.
             filesDir?.let { deleteAll(extractorLeftovers(it)) }
             // Off the main thread (install runs from Application.onCreate): the
-            // first check of each model hashes it. Published under the lock
-            // delete() holds, after checking again: a delete during the hash
-            // has emptied the disk and set Missing, which a stale Ready must not
-            // overwrite. The recheck is two stats per model, the hashes cached.
-            if (ALL.all(::isPresent)) {
-                synchronized(lock) { if (ALL.all(::isPresent)) _state.value = State.Ready }
-            }
-            var wasOn = false
+            // first check of each model hashes it.
+            val verified = ALL.all(::isPresent)
+            transition(ModelsMachine.Event.Launched(verified), verified)
+            var wasOn: Boolean? = null
             combine(
                 AppSettings.smartFadeEnabled,
                 AppSettings.meteredConnection,
                 AppSettings.wifiOnlyDownloads,
                 AppSettings.effectiveOffline,
-            ) { on, _, _, offline -> on to offline }.collect { (on, offline) ->
-                // Switching Automix on is the user asking for it now, so a
-                // recent failure does not hold this attempt back; a change of
-                // connection is not, so it keeps the retry spacing. A Download
-                // the listener tapped that offline mode cut short is still
-                // theirs: it carries on once the connection is back, AutoMix
-                // on or off.
-                resumeRequest(on, wasOn, offline, resumeExplicit)?.let { (force, explicit) ->
-                    request(force = force, explicit = explicit)
-                }
+            ) { on, _, _, _ -> on }.collect { on ->
+                transition(ModelsMachine.Event.SettingsChanged(wasOn = wasOn ?: false))
                 wasOn = on
             }
         }
@@ -167,51 +209,27 @@ object AutomixModels {
         // Both or neither: a beat grid from one model beside a heuristic vocal
         // mask is a result the analyser would only have to measure again.
         if (ALL.all(::isPresent)) return file.absolutePath
-        // A pair that was ready and no longer checks out (a file truncated or
-        // removed behind the app's back) stops being ready now, whether or not
-        // a download may run: a pass that saw Ready on both sides of this
-        // would otherwise save its model-less result as final. The generation
-        // moves too, so a repair before the pass ends cannot hide the loss.
-        synchronized(lock) {
-            if (_state.value == State.Ready) {
-                generation++
-                _state.value = State.Missing
-            }
-        }
-        request(force = false, explicit = false)
+        // A pair that no longer checks out stops being usable now, in a new
+        // generation, whether or not a download may run ([ModelsMachine]).
+        transition(ModelsMachine.Event.Lost, verified = false)
         throw FileNotFoundException("${model.fileName} has not been downloaded yet")
     }
 
     /** Settings' Download / Retry: fetch whatever is missing now, whether or not Automix is on. */
-    fun download() = request(force = true, explicit = true)
+    fun download() = transition(ModelsMachine.Event.Ask(force = true, explicit = true))
 
     /**
-     * Bumped each time the models are deleted. A pass that reads the models as
-     * ready before and after but saw this change in between ran (part of the
-     * way) without them, and is treated as model-less.
+     * Moves on with each Delete and each confirmed loss. A pass that reads the
+     * models as ready before and after but saw this change in between ran
+     * (part of the way) without them, and is treated as model-less.
      */
-    @Volatile
-    var generation: Int = 0
-        private set
+    val generation: Int get() = synchronized(lock) { machine.generation }
 
     /** Whether both models are ready, and in which [generation]: one coherent reading. */
     data class Readiness(val ready: Boolean, val generation: Int)
 
-    /** [state] and [generation] read together; [delete] changes both under the same lock. */
-    fun readiness(): Readiness = synchronized(lock) {
-        Readiness(readyFor(_state.value, survivorsUsable), generation)
-    }
-
-    /**
-     * After a Delete that could not remove everything: whether what stayed is
-     * still the whole, verified pair, which the trackers can go on opening
-     * while the row reports the failed delete.
-     */
-    private var survivorsUsable = false
-
-    /** Whether the models count as ready in [state]: Ready, or a failed Delete that left both intact. */
-    internal fun readyFor(state: State, survivorsUsable: Boolean): Boolean =
-        state == State.Ready || (state == State.DeleteFailed && survivorsUsable)
+    /** Readiness and [generation] read together, under the lock every change takes. */
+    fun readiness(): Readiness = synchronized(lock) { Readiness(machine.ready, machine.generation) }
 
     /** What [delete] did. */
     enum class DeleteOutcome {
@@ -224,35 +242,29 @@ object AutomixModels {
 
     /**
      * Settings' Delete: removes both models (and any half-finished download)
-     * to free the space. Refused while a download is running. The caller turns
-     * Automix off first; with it off, only Download / Retry fetches them again
-     * (see [fetchGate]).
+     * to free the space. Refused while a download is running. [onAccepted]
+     * (Settings turns AutoMix off there) runs only for a Delete that goes
+     * ahead, in the same step under the lock: requests it sets off wait and
+     * find AutoMix off.
      */
     fun delete(onAccepted: () -> Unit = {}): DeleteOutcome {
         val left = synchronized(lock) {
-            // The check and the acceptance are one step: no transfer can start
-            // in between, and [onAccepted] (Settings turns AutoMix off there)
-            // runs only for a Delete that goes ahead. Requests it sets off wait
-            // on this lock and find AutoMix off.
-            if (job?.isActive == true) return DeleteOutcome.REFUSED
+            val (accepted, effects) = ModelsMachine.reduce(machine, env(verified = false), ModelsMachine.Event.DeleteAsked)
+            if (ModelsMachine.Effect.RefuseDelete in effects) return DeleteOutcome.REFUSED
+            machine = accepted
+            effects.forEach(::perform)
             onAccepted()
-            generation++
-            resumeExplicit = false
             val targets = ALL.flatMap { model ->
                 listOfNotNull(fileFor(model), fileFor(model)?.let { File(it.parentFile, "${model.fileName}.part") })
             } + (filesDir?.let(::extractorLeftovers) ?: emptyList())
             val left = deleteAll(targets)
-            failedAt = 0L
-            retryJob?.cancel()
             // Only what went is forgotten: a file Delete could not remove is
-            // unchanged, and its known hash still vouches for it.
+            // unchanged, and its known hash still vouches for it. Known hashes
+            // only: Delete is a tap, so nothing is hashed here.
             targets.filterNot(left::contains).forEach(verified::forget)
-            // A Delete that left anything behind says so, even when what stayed
-            // is still the whole pair: the trackers may go on using it
-            // ([readiness]), but the space was not freed. Read from known
-            // hashes only: Delete is a tap, so nothing is hashed here.
-            survivorsUsable = left.isNotEmpty() && ALL.all(::knownPresent)
-            _state.value = if (left.isNotEmpty()) State.DeleteFailed else State.Missing
+            transition(
+                ModelsMachine.Event.Deleted(anyLeft = left.isNotEmpty(), survivorsVerified = ALL.all(::knownPresent)),
+            )
             left
         }
         if (left.isNotEmpty()) {
@@ -329,101 +341,73 @@ object AutomixModels {
     }
 
     /**
-     * Starts a fetch of whatever is missing. [explicit] is a tap in settings,
-     * which only offline mode refuses; anything else needs Automix on and
-     * waits for a connection the Wi-Fi-only download setting allows.
+     * Runs the transfer the machine started. Its end, whatever it was, goes
+     * back through [transition] as [ModelsMachine.Event.Ended] — from the
+     * `finally`, so a cancelled job still ends — with the pair checked off
+     * this thread.
      */
-    private fun request(force: Boolean, explicit: Boolean) {
-        synchronized(lock) {
-            if (filesDir == null) return
-            if (job?.isActive == true) {
-                val kept = pendingRequest
-                pendingRequest = PendingRequest(
-                    force = force || kept?.force == true,
-                    explicit = explicit || kept?.explicit == true,
-                    generation = generation,
-                )
-                return
+    private fun startTransfer() {
+        val explicit = machine.transferExplicit
+        // Started only once it is [job], so it can never end before the assignment.
+        val transfer = scope.launch(start = CoroutineStart.LAZY) {
+            var outcome = ModelsMachine.Outcome.FAILED
+            try {
+                outcome = fetchMissing(explicit)
+            } finally {
+                transition(ModelsMachine.Event.Ended(outcome), verified = ALL.all(::isPresent))
             }
-            if (ALL.all(::knownPresent)) {
-                _state.value = State.Ready
-                return
-            }
-            when (
-                fetchGate(
-                    explicit = explicit,
-                    automixOn = AppSettings.smartFadeEnabled.value,
-                    // The manual switch read directly as well: it is restored
-                    // as AppSettings starts, but [AppSettings.effectiveOffline]
-                    // reads false until its combine first runs, and the
-                    // install-time request at launch came in before that and
-                    // fetched the models with offline mode on.
-                    offline = offlineNow(),
-                    downloadsAllowedNow = { AppSettings.downloadsAllowedNow },
-                )
-            ) {
-                FetchGate.OFFLINE -> {
-                    _state.value = State.Failed
-                    return
+        }
+        job = transfer
+        transfer.start()
+    }
+
+    private fun fetchMissing(explicit: Boolean): ModelsMachine.Outcome {
+        val missing = ALL.filterNot(::isPresent)
+        // All there once hashed: nothing to fetch, and no Downloading to show.
+        if (missing.isEmpty()) return ModelsMachine.Outcome.SUCCESS
+        val total = missing.sumOf { it.bytes }.toFloat()
+        var done = 0L
+        downloadBytes = missing.sumOf { it.bytes }
+        downloadFraction = 0f
+        transition(ModelsMachine.Event.Progress)
+        return try {
+            for (model in missing) {
+                fetch(model, explicit) { read ->
+                    downloadFraction = ((done + read) / total).coerceIn(0f, 1f)
+                    transition(ModelsMachine.Event.Progress)
                 }
-                FetchGate.HOLD -> return
-                FetchGate.FETCH -> Unit
+                done += model.bytes
             }
-            if (!force) {
-                val wait = cooldownLeft(failedAt, SystemClock.elapsedRealtime())
-                if (wait > 0) {
-                    // Nothing else is sure to ask again once it runs out: a
-                    // track with a usable DSP-only result never opens a
-                    // tracker. So one attempt waits for it; [request] then
-                    // rechecks AutoMix, the connection and what is missing.
-                    if (retryJob?.isActive != true) {
-                        retryJob = scope.launch {
-                            delay(wait)
-                            request(force = false, explicit = false)
-                        }
-                    }
-                    return
-                }
-            }
-            // Started only once it is [job], so its `finally` can never run
-            // before the assignment and see a job that is not itself.
-            val transfer = scope.launch(start = CoroutineStart.LAZY) {
-                try {
-                    fetchMissing(explicit)
-                } finally {
-                    // Under the lock, in one step: the transfer stops counting
-                    // as running, and the request kept meanwhile is taken and
-                    // run. A request after this sees no transfer and starts its
-                    // own; none can land in between and be left behind, and no
-                    // Delete can slip in before the replay. One kept from
-                    // before a Delete is dropped: the models were removed on
-                    // purpose. (The lock is reentrant, so [request] may take it.)
-                    synchronized(lock) {
-                        job = null
-                        val next = pendingRequest
-                        pendingRequest = null
-                        if (next != null && next.generation == generation) {
-                            request(force = next.force, explicit = next.explicit)
-                        }
-                    }
-                }
-            }
-            job = transfer
-            transfer.start()
+            Log.i(TAG, "Automix models ready")
+            ModelsMachine.Outcome.SUCCESS
+        } catch (e: OfflineStop) {
+            // Not a failure: no cooldown and no retry timer. The machine owes a
+            // tapped Download a resume once the connection is back.
+            Log.i(TAG, "Automix model download stopped: offline mode on")
+            ModelsMachine.Outcome.OFFLINE_STOP
+        } catch (e: HeldStop) {
+            // An automatic fetch the connection no longer allows (Wi-Fi only,
+            // now on a metered network): stopped, not failed. What finished
+            // stays; a change of connection asks again.
+            Log.i(TAG, "Automix model download held: the connection no longer allows it")
+            ModelsMachine.Outcome.HELD
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Automix model download failed", e)
+            ModelsMachine.Outcome.FAILED
         }
     }
 
     /** How long a failure at [failedAt] still holds back a fetch nobody tapped for; 0 once it does not. */
-    internal fun cooldownLeft(failedAt: Long, now: Long): Long =
-        if (failedAt == 0L) 0L else (RETRY_AFTER_MS - (now - failedAt)).coerceAtLeast(0L)
+    internal fun cooldownLeft(failedAt: Long, now: Long): Long = ModelsMachine.cooldownLeft(failedAt, now)
 
     internal enum class FetchGate { FETCH, HOLD, OFFLINE }
 
     /**
-     * Whether a [request] may start a fetch. Only a tap on Download / Retry or
-     * Automix being on asks for the models: a tracker that finds none while
-     * Automix is off (an analysis already queued when it was switched off, or
-     * one after Delete) must not fetch the 32 MB the listener just removed.
+     * Whether a fetch may go out: the same rules [ModelsMachine] applies, for
+     * the transfer's own checks between models and reads. Only a tap on
+     * Download / Retry or Automix being on asks for the models.
      */
     internal fun fetchGate(
         explicit: Boolean,
@@ -433,70 +417,12 @@ object AutomixModels {
     ): FetchGate = when {
         explicit -> if (offline) FetchGate.OFFLINE else FetchGate.FETCH
         !automixOn -> FetchGate.HOLD
-        // Offline mode holds a fetch nobody tapped for, even on a connection
-        // [downloadsAllowedNow] would allow: at launch the manual switch is on
-        // before [AppSettings.effectiveOffline] has caught up.
         offline -> FetchGate.HOLD
         !downloadsAllowedNow() -> FetchGate.HOLD
         else -> FetchGate.FETCH
     }
 
-    private fun fetchMissing(explicit: Boolean) {
-        val missing = ALL.filterNot(::isPresent)
-        // All there once hashed: nothing to fetch, and no Downloading to show.
-        if (missing.isEmpty()) {
-            _state.value = State.Ready
-            return
-        }
-        val total = missing.sumOf { it.bytes }.toFloat()
-        var done = 0L
-        val bytes = missing.sumOf { it.bytes }
-        _state.value = State.Downloading(0f, bytes)
-        try {
-            for (model in missing) {
-                fetch(model, explicit) { read ->
-                    _state.value = State.Downloading(((done + read) / total).coerceIn(0f, 1f), bytes)
-                }
-                done += model.bytes
-            }
-            synchronized(lock) {
-                failedAt = 0L
-                resumeExplicit = false
-            }
-            _state.value = State.Ready
-            Log.i(TAG, "Automix models ready")
-        } catch (e: OfflineStop) {
-            // Not a failure: no cooldown and no retry timer. Turning offline
-            // mode off again asks for the models through [install]'s collector,
-            // which carries a tapped Download on even with AutoMix off.
-            Log.i(TAG, "Automix model download stopped: offline mode on")
-            if (explicit) resumeExplicit = true
-            _state.value = if (ALL.all(::isPresent)) State.Ready else State.Missing
-        } catch (e: HeldStop) {
-            // An automatic fetch the connection no longer allows (Wi-Fi only,
-            // now on a metered network): stopped, not failed. What finished
-            // stays; the collector asks again when the connection allows it.
-            Log.i(TAG, "Automix model download held: the connection no longer allows it")
-            _state.value = if (ALL.all(::isPresent)) State.Ready else State.Missing
-        } catch (e: Exception) {
-            resumeExplicit = false
-            Log.w(TAG, "Automix model download failed", e)
-            synchronized(lock) {
-                failedAt = SystemClock.elapsedRealtime()
-                // The retry is armed here, from the failure, for the end of its
-                // cooldown: nothing else is sure to ask again. One timer, for
-                // the latest failure; [request] rechecks the gate when it runs.
-                retryJob?.cancel()
-                retryJob = scope.launch {
-                    delay(RETRY_AFTER_MS)
-                    request(force = false, explicit = false)
-                }
-            }
-            _state.value = State.Failed
-        }
-    }
-
-    /** Offline mode as [request] reads it: the manual switch, or the effective state once it has caught up. */
+    /** Offline mode as a fetch reads it: the manual switch, or the effective state once it has caught up. */
     private fun offlineNow(): Boolean = AppSettings.offlineMode.value || AppSettings.effectiveOffline.value
 
     /** A transfer stopped because offline mode came on; the partial file goes like any other. */
@@ -504,26 +430,6 @@ object AutomixModels {
 
     /** An automatic transfer stopped because the connection no longer allows it; not a failure. */
     internal class HeldStop : IOException("automatic download no longer allowed on this connection")
-
-    /**
-     * A tapped Download that offline mode cut short: resumed by [install]'s
-     * collector once the connection is back. Cleared by a finished or failed
-     * transfer and by [delete].
-     */
-    @Volatile private var resumeExplicit = false
-
-    /**
-     * What [install]'s collector asks for on a change of AutoMix or the
-     * connection, as (force, explicit), or nothing. AutoMix switched on forces
-     * past a recent failure; a tapped Download that was interrupted is asked
-     * for again as explicit, with AutoMix on or off, once not offline.
-     */
-    internal fun resumeRequest(on: Boolean, wasOn: Boolean, offline: Boolean, resumeExplicit: Boolean): Pair<Boolean, Boolean>? =
-        when {
-            on -> (!wasOn || (resumeExplicit && !offline)) to (resumeExplicit && !offline)
-            resumeExplicit && !offline -> true to true
-            else -> null
-        }
 
     /** Whether an automatic fetch may still go out now; an explicit one keeps the metered-connection override. */
     private fun automaticStillAllowed(): Boolean =
@@ -561,6 +467,10 @@ object AutomixModels {
                             // between reads, rather than finish a download the
                             // listener has just said not to make.
                             if (offlineNow()) throw OfflineStop()
+                            // And an automatic one the connection stopped
+                            // allowing (Wi-Fi gone to metered) mid-file: a few
+                            // flag reads per 64 KB, nothing more.
+                            if (!explicit && !automaticStillAllowed()) throw HeldStop()
                             val n = input.read(buffer)
                             if (n < 0) break
                             output.write(buffer, 0, n)
