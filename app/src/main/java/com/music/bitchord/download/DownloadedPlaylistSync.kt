@@ -305,7 +305,13 @@ object DownloadedPlaylistSync {
             // record — one the queue refused on an earlier pass and that
             // arrived by another path since. Not fetched, but filed, so the
             // record says what the release really holds.
-            val unrecorded = onDiskNotRecorded(remote, onDisk, deleted, recorded)
+            // `onDisk` was read before the playlist request, which can take
+            // seconds: a file deleted meanwhile must not be filed as here, or
+            // no later pass would fetch it. Checked afresh, track by track,
+            // and only for the few this would record without downloading.
+            val unrecorded = stillOnDisk(onDiskNotRecorded(remote, onDisk, deleted, recorded)) {
+                Downloads.stillOnDisk(context, it)
+            }
             // Liked Music kept by the setting, with no record yet: the first
             // fill. Filed whole, like a tap on the page's download button, so
             // the liked songs already on the device are in it too.
@@ -550,4 +556,12 @@ internal fun likedSwitchReconciliation(recordOn: Boolean, settingOn: Boolean, se
         settingChosen -> LikedSwitchFix.RECORD_OFF
         else -> LikedSwitchFix.SETTING_ON
     }
+
+/**
+ * The tracks of [candidates] whose files [exists] still finds. A track whose
+ * file is gone is left out, so it stays unrecorded and a later pass can
+ * download it again.
+ */
+internal suspend fun stillOnDisk(candidates: List<Song>, exists: suspend (String) -> Boolean): List<Song> =
+    if (candidates.isEmpty()) candidates else candidates.filter { exists(it.videoId) }
 
