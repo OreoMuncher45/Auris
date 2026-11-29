@@ -246,18 +246,25 @@ internal fun PlaybackSettings(
                     onClick = { confirmDeleteAutomixModel = true },
                     trailing = {},
                 )
-                AutomixModels.State.Missing -> SettingsRow(
-                    icon = Icons.Rounded.Download,
-                    title = automixModelTitle,
-                    subtitleContent = {
-                        SubtitleWithAction(
-                            stringResource(R.string.automix_model_missing),
-                            stringResource(R.string.automix_model_download, modelMb),
-                        )
-                    },
-                    onClick = AutomixModels::download,
-                    trailing = {},
-                )
+                AutomixModels.State.Missing -> {
+                    // One model kept from an interrupted download still takes
+                    // space: Delete beside Download, as on the failed row.
+                    val partial = remember(model) { AutomixModels.anyOnDisk() }
+                    SettingsRow(
+                        icon = Icons.Rounded.Download,
+                        title = automixModelTitle,
+                        subtitleContent = {
+                            SubtitleWithAction(
+                                stringResource(R.string.automix_model_missing),
+                                stringResource(R.string.automix_model_download, modelMb),
+                                secondAction = if (partial) stringResource(R.string.delete) else null,
+                                onSecondAction = { confirmDeleteAutomixModel = true },
+                            )
+                        },
+                        onClick = AutomixModels::download,
+                        trailing = {},
+                    )
+                }
             }
         }
         val automixPerformanceTitle = stringResource(R.string.automix_performance)
@@ -443,9 +450,15 @@ internal fun PlaybackSettings(
                 (AutomixModels.totalBytes / 1_000_000).toInt(),
             ),
             confirmLabel = stringResource(R.string.delete),
-            onConfirm = {
+            onConfirm = onConfirm@{
                 confirmDeleteAutomixModel = false
+                // A transfer that started since the dialog opened refuses the
+                // delete; leave AutoMix as it was rather than switch it off for
+                // nothing. The row is showing the download.
+                if (AutomixModels.state.value is AutomixModels.State.Downloading) return@onConfirm
                 AppSettings.setSmartFadeEnabled(false)
+                // False with files left behind publishes DeleteFailed, which the
+                // row reports with Delete still on offer.
                 AutomixModels.delete()
             },
             onDismiss = { confirmDeleteAutomixModel = false },
