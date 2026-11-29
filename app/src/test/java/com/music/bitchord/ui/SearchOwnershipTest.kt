@@ -18,7 +18,7 @@ import org.junit.Test
 class SearchOwnershipTest {
 
     private var generation = 0L
-    private val ownership = SearchOwnership { generation }
+    private val ownership = SearchOwnership({ Innertube.ListenerStamp(null, generation) }) { generation }
 
     /** What the view model does on a change of listener. */
     private fun listenerChanged() {
@@ -212,5 +212,15 @@ class SearchOwnershipTest {
         assertFalse(typingSignInEnds(shown = false, needsSignIn = false, query = "song", submitted = false))
         // Under Spotify (or the device Library) YouTube's typeahead never restarts.
         assertFalse(typingSignInEnds(shown = true, needsSignIn = false, query = "song", submitted = false, youTubeSource = false))
+    }
+
+    @Test
+    fun `a ticket whose stamp is stale when issued is not owned, so the newest search is asked again`() {
+        // A scope install published generation 1 between the stamp's read and the check.
+        val stale = SearchOwnership({ Innertube.ListenerStamp("a", 0L) }) { 1L }
+        val ticket = stale.issue(SearchFilter.LIBRARY)
+        assertEquals(0L, ticket.credentials)
+        assertFalse(stale.owns(ticket))
+        assertTrue(shouldReissueSearch(stale.owns(ticket), stale.isNewest(ticket)))
     }
 }
