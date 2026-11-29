@@ -132,3 +132,14 @@ fun Player.moveQueueRowsToUser(
     addMediaItems(move.insertAt.coerceIn(0, mediaItemCount), move.songs.map { it.toMediaItem() })
     return true
 }
+
+/**
+ * Whether an item added through the session is one of the queue's own rows
+ * handed back by a queue-screen edit (a move into Next in queue, an Undo):
+ * only those carry a queue entry id. A browse row, a search or a plain track
+ * id carries none, and keeps the service's catalogue resolution. Checked
+ * after the service's own browse and folder ids.
+ */
+internal fun isHandedBackQueueRow(queueEntryId: String?, searchQuery: CharSequence?): Boolean =
+    queueEntryId != null && searchQuery.isNullOrBlank()
+
