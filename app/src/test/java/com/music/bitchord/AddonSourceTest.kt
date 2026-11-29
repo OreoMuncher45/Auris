@@ -1360,4 +1360,20 @@ class AddonSourceTest {
         )
         assertFalse(AddonClient.normalizeBase("https://a.example.com/").endsWith("/"))
     }
+
+    @Test
+    fun cacheKeysKeepParameterBoundaries() {
+        // Map.toString() renders both as {title=x, artist=y}.
+        val one = AddonClient.cacheKey("q", mapOf("title" to "x, artist=y"))
+        val two = AddonClient.cacheKey("q", mapOf("title" to "x", "artist" to "y"))
+        assertFalse(one == two)
+        assertFalse(
+            AddonClient.cacheKey("a|1:b", emptyMap()) == AddonClient.cacheKey("a", mapOf("b" to "")),
+        )
+        assertFalse(AddonClient.cacheKey("q", mapOf("a" to "b=c")) == AddonClient.cacheKey("q", mapOf("a=b" to "c")))
+        assertEquals(
+            AddonClient.cacheKey("q", mapOf("quality" to "LOSSLESS")),
+            AddonClient.cacheKey("q", mapOf("quality" to "LOSSLESS")),
+        )
+    }
 }

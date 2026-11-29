@@ -171,7 +171,8 @@ class AnalysisStore(
                 known[trackId] = true
             }
         }.onFailure { AnalysisLog.warn("Could not store analysis for $trackId", it) }
-        prune()
+        // Housekeeping, not part of the write: a failure here must not escape save.
+        runCatching { prune() }.onFailure { AnalysisLog.warn("Could not prune the analysis store", it) }
     }
 
     /**
@@ -327,7 +328,7 @@ class AnalysisStore(
                 mixOutCandidates = analysis.mixOutCandidates.map(StoredCue::of),
                 energyCurve = analysis.energyCurve.map(StoredEnergy::of),
                 lowEnergyCurve = analysis.lowEnergyCurve.map(StoredEnergy::of),
-                vocalActivityMask = analysis.vocalActivityMask.map(::round),
+                vocalActivityMask = analysis.vocalActivityMask.map { roundKeepingSide(it, VOCAL_ACTIVE_THRESHOLD) },
                 vocalProbability = analysis.vocalProbability,
                 headBeats = analysis.headBeats?.let(StoredBeats::of),
                 tailBeats = analysis.tailBeats?.let(StoredBeats::of),
@@ -439,12 +440,16 @@ class AnalysisStore(
          * re-analysis costs seconds, and a beat grid interpreted under the wrong
          * assumptions is silently wrong for the life of the file.
          *
-         * 4: earlier builds with the models downloaded on first use saved
+         * 4: the vocal mask keeps each sample on its side of the active
+         * threshold ([roundKeepingSide]); a schema-3 entry may hold 0.25 for a
+         * clear 0.2496, which would read as sung.
+         * 5: earlier builds with the models downloaded on first use saved
          * results measured before the models arrived (a DSP-only grid and
-         * vocal mask) as if they were final. Nothing marks those entries, so
-         * every schema-3 entry is measured again on its next request.
+         * vocal mask) as if they were final. Nothing marks those entries — a
+         * schema-4 one may be such a result — so every older entry is
+         * measured again on its next request.
          */
-        const val SCHEMA_VERSION = 4
+        const val SCHEMA_VERSION = 5
 
         /** A few thousand tracks' worth, at tens of kilobytes each. */
         const val MAX_ENTRIES = 2_000
@@ -452,5 +457,15 @@ class AnalysisStore(
         /** Milliseconds is finer than anything downstream distinguishes. */
         fun round(value: Double): Double =
             if (value.isFinite()) Math.round(value * 1000.0) / 1000.0 else 0.0
+
+        /**
+         * [round], but never across [threshold]: the planner compares the vocal
+         * mask against it, and 0.2496 rounding to 0.25 would turn a clear sample
+         * sung. A value below it stays a step below.
+         */
+        fun roundKeepingSide(value: Double, threshold: Double): Double {
+            val rounded = round(value)
+            return if (value.isFinite() && value < threshold && rounded >= threshold) threshold - 0.001 else rounded
+        }
     }
 }

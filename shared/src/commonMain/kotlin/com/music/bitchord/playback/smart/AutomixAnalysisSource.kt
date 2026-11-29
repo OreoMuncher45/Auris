@@ -5,9 +5,10 @@ package com.music.bitchord.playback.smart
  *
  * Playback may deliberately use a source substitute (including JioSaavn), but
  * its cache entry is not interchangeable with the YouTube recording that the
- * analysis fetcher owns. The plain video id is the cache key pinned to that
- * YouTube copy; suffixed keys (`#alt`, `#hifi`, ...) belong to substitutes or
- * upgrades.
+ * analysis fetcher owns. The analyser's own copy ([analysisCacheKey]) is
+ * always YouTube's; the player's plain entry ([playbackKey]) usually is, but
+ * not by construction (see [isCanonicalYouTubeRendition]); suffixed keys
+ * (`#alt`, `#hifi`, ...) belong to substitutes or upgrades.
  */
 object AutomixAnalysisSource {
     const val OPUS_QUERY_PARAMETER = "automix_opus"
@@ -33,12 +34,27 @@ object AutomixAnalysisSource {
     fun scopedTrackId(trackId: String, rendition: String? = this.rendition()): String =
         if (rendition == null) trackId else "$trackId#$rendition"
 
+    /**
+     * Whether [cacheKey] holds YouTube's own recording of [videoId] under
+     * [rendition].
+     *
+     * The analyser's copy ([analysisCacheKey]) is trusted by name: only the
+     * Opus read, which resolves YouTube and nothing else, ever fills it. The
+     * player's entry ([playbackKey]) is not. Playback files under it whenever
+     * substitution is off, and a substitute pinned before the switch (a
+     * JioSaavn copy, say) is still served then, so its bytes land under the
+     * plain key. [servedByYouTube] is the entry's recorded origin, which is
+     * what says whose bytes it actually holds; an entry with none recorded is
+     * not taken on trust.
+     */
     fun isCanonicalYouTubeRendition(
         videoId: String?,
         cacheKey: String,
+        servedByYouTube: Boolean,
         rendition: String? = this.rendition(),
     ): Boolean =
-        videoId == null || cacheKey == playbackKey(videoId, rendition) || cacheKey == analysisCacheKey(videoId, rendition)
+        videoId == null || cacheKey == analysisCacheKey(videoId, rendition) ||
+            (servedByYouTube && cacheKey == playbackKey(videoId, rendition))
 
     /**
      * The key Auris's cache files the analyser's own Opus copy under: a sibling
@@ -71,8 +87,8 @@ object AutomixAnalysisSource {
      * source and can be a different cut, so a caller must check its length
      * against the track's before using it, and prefer a canonical copy.
      */
-    fun isAnalysisRendition(videoId: String?, cacheKey: String): Boolean =
-        isCanonicalYouTubeRendition(videoId, cacheKey) || isAnalysisSubstitute(videoId, cacheKey)
+    fun isAnalysisRendition(videoId: String?, cacheKey: String, servedByYouTube: Boolean): Boolean =
+        isCanonicalYouTubeRendition(videoId, cacheKey, servedByYouTube) || isAnalysisSubstitute(videoId, cacheKey)
 
     fun isAnalysisSubstitute(videoId: String?, cacheKey: String, rendition: String? = this.rendition()): Boolean =
         videoId != null && cacheKey == analysisSubstituteKey(videoId, rendition)

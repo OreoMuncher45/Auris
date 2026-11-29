@@ -1654,7 +1654,7 @@
     <string name="download_liked_songs">Lieblingssongs herunterladen</string>
     <string name="download_liked_songs_subtitle">Lädt deine „Mag ich“-Musik und jeden Song herunter, den du ab jetzt likest</string>
     <string name="show_best_part">Best-Part-Taste</string>
-    <string name="show_best_part_subtitle">Zum meistwiederholten Teil eines Songs springen</string>
+    <string name="show_best_part_subtitle">Zum besten Teil eines Songs springen: dem meistwiederholten oder dem Refrain</string>
     <string name="automix_art_transition">Art transition</string>
     <string name="automix_art_transition_subtitle">Smoothly blends cover art between tracks during AutoMix.</string>
     <string name="automix_mini_art_transition">Mini-player art transition</string>

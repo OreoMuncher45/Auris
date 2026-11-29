@@ -303,7 +303,9 @@ class FloatDspChainTest {
         chain.mixing = true
         val mixed = block()
         chain.process(mixed)
-        assertTrue("A loop-mix block must stay under the limiter ceiling (got ${peakOf(mixed)})", peakOf(mixed) <= 0.985f + 1e-5f)
+        val mixedPeak = peakOf(mixed)
+        assertTrue("A loop-mix block must stay under the limiter ceiling (got $mixedPeak)", mixedPeak <= 0.985f + 1e-5f)
+        assertTrue("The limiter should turn the summed overs down, not mute them (got $mixedPeak)", mixedPeak > 0.5f)
     }
 
     // ── TransitionFilterProcessor Float32 Tests ─────────────────────────────

@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -19,7 +20,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import coil3.Image
 import coil3.PlatformContext
+import coil3.SingletonImageLoader
 import coil3.compose.LocalPlatformContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImagePainter
@@ -229,6 +232,19 @@ internal class PlayerArtwork(
     val lastCover: MemoryCache.Key? get() = shown ?: holdOver
 
     /**
+     * The last track's cover again, from the memory cache, for a go at this
+     * one that fails — see [holdsOverOnError].
+     *
+     * Built once per cover rather than per request, so a retry allocates
+     * nothing new for it. The singleton loader is the one `AsyncImage` draws
+     * with when it is handed no loader of its own, so its cache is the one the
+     * placeholder came from.
+     */
+    private val holdOverOnError: (ImageRequest) -> Image? = { request ->
+        holdOver?.let { SingletonImageLoader.get(request.context).memoryCache?.get(it)?.image }
+    }
+
+    /**
      * The one request for this cover, built once.
      *
      * Built once rather than inline at the sleeve, because Coil compares models
@@ -248,6 +264,12 @@ internal class PlayerArtwork(
         playerCoverRequest(context, url, artPx)
             // Not part of the cache key, so the mesh and the palette still share it.
             .placeholderMemoryCacheKey(holdOver)
+            // Without it a failed go dropped the painter to nothing, and the
+            // sleeve blanked between the failure and the retry that put the
+            // last cover back as its placeholder — a flash of the empty tile
+            // between two frames of the same held-over picture. Not part of the
+            // cache key either.
+            .apply { if (holdsOverOnError(url, attempt, holdOver)) this.error(holdOverOnError) }
             // What makes a retry a new request as far as Coil's model comparison
             // is concerned. Only from the second go onwards, so the ordinary
             // request stays byte-identical to the one the mesh and the palette
@@ -311,6 +333,18 @@ internal fun playerCoverRequest(context: PlatformContext, url: String?, artPx: I
         // non-square cover then missed the memory cache and decoded twice.
         .scale(Scale.FILL)
 
+/**
+ * Whether a failed go at a cover keeps the last track's cover on the sleeve
+ * rather than dropping to the empty tile.
+ *
+ * Only while a retry is still to come: the hold-over is there to bridge the
+ * gap until this cover loads, and once the retries are spent — or there is no
+ * cover to retry at all — the sleeve settles on the empty tile exactly as it
+ * always has, rather than going on showing another song's cover.
+ */
+internal fun holdsOverOnError(url: String?, attempt: Int, holdOver: MemoryCache.Key?): Boolean =
+    url != null && holdOver != null && attempt < ART_RETRIES
+
 @Composable
 internal fun rememberPlayerArtwork(remoteArt: String?, artPx: Int): PlayerArtwork {
     val context = LocalPlatformContext.current
@@ -320,8 +354,15 @@ internal fun rememberPlayerArtwork(remoteArt: String?, artPx: Int): PlayerArtwor
     // its URL keeps the same address at every size, and the copy to decode
     // still changes with the window.
     val art = remember(artUrl, artPx) {
-        PlayerArtwork(artUrl, context, artPx, last[0]?.lastCover).also { last[0] = it }
+        PlayerArtwork(artUrl, context, artPx, last[0]?.lastCover)
     }
+    // Published only once the composition that built [art] has been applied: a
+    // pass that is discarded — one that started on the next cover and was
+    // superseded before it committed — would otherwise leave the holder on a
+    // cover that never reached the screen, and the track after it would stand
+    // on that one's (empty) [PlayerArtwork.lastCover] instead of the cover
+    // actually showing.
+    SideEffect { last[0] = art }
     LaunchedEffect(artUrl, art.failed) {
         // A track with no artwork at all fails immediately and would fail
         // identically three more times: there is no request to make, so there is

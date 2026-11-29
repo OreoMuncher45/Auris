@@ -52,6 +52,22 @@ object BestParts {
         lengthKnown && heatAnswered &&
             (source == BestPartStart.Source.HEATMAP || source == BestPartStart.Source.LYRICS)
 
+    /**
+     * Whether a kept [start] still serves a call that knows the track is
+     * [durationMs] long: the start was settled against the length known then,
+     * and a shorter one would put it inside the last [BestPart.SKIP_TAIL_MS],
+     * or make the track too short to have a best part at all.
+     */
+    internal fun fits(start: BestPartStart, durationMs: Long): Boolean =
+        durationMs <= 0 ||
+            (durationMs >= BestPart.MIN_SONG_MS && start.startMs <= durationMs - BestPart.SKIP_TAIL_MS)
+
+    /**
+     * The track's length as the caller or the song's own row knows it, or 0:
+     * what a kept start is checked against before it is reused.
+     */
+    internal fun knownLength(song: Song, durationMs: Long): Long =
+        durationMs.takeIf { it > 0 } ?: song.durationText.durationMillis().takeIf { it > 0 } ?: 0L
 
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
@@ -91,15 +107,16 @@ object BestParts {
         durationMs: Long = 0L,
         lyrics: (suspend () -> List<LyricLine>?)? = null,
     ): BestPartStart = withContext(Dispatchers.Default) {
-        starts[song.videoId]?.let { return@withContext it }
+        // A kept start is held to the same length the pick below would be.
+        val knownLength = knownLength(song, durationMs)
+        starts[song.videoId]?.takeIf { fits(it, knownLength) }?.let { return@withContext it }
         ensureLoaded(context)
         // The Replay's songs come off the listening files, which keep no
         // length, and a lyrics lookup can't match without one. The curve covers
         // the whole video, so its length stands in: which is why the words are
         // asked for after the curve rather than alongside it.
         val (heat, heatAnswered) = heatmapFor(song)
-        val length = durationMs.takeIf { it > 0 }
-            ?: song.durationText.durationMillis().takeIf { it > 0 }
+        val length = knownLength.takeIf { it > 0 }
             ?: heat?.durationMs
             ?: 0L
         val lines = if (lyrics != null) {
