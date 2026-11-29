@@ -515,4 +515,81 @@ class PlannerReviewFixesTest {
         assertTrue(!p.blocked, "blocked: ${p.reason}")
         assertEquals(TransitionStyle.DJ_FILTER, p.transitionStyle, p.reason)
     }
+
+    @Test
+    fun anUnmixableFadeOpensEarlierOverTheLeadInTheSkipCapCues() {
+        // Unmixable (tempi no stretch meets, both sung) into a 60 s song silent until 20 s:
+        // the cap cues it at 14 s, six seconds of lead-in silence before it sounds.
+        val out = track(120.0).copy(vocalProbability = 0.9)
+        val capped = track(160.0, duration = 60.0).copy(audibleStartTime = 20.0, vocalProbability = 0.9)
+        val p = plan(out, capped)
+        assertTrue("unmixable-pair" in p.policyReasons, "reasons ${p.policyReasons}")
+        assertTrue(p.incomingCueTime <= latestIncomingCue(60.0) + 1e-9, "cue ${p.incomingCueTime}")
+        val silence = 20.0 - p.incomingCueTime
+        assertTrue(silence > 0.0, "the cap must cue into the lead-in for this test: cue ${p.incomingCueTime}")
+        assertEquals(out.contentEndTime, p.transitionEnd, 1e-9)
+        assertEquals(p.transitionEnd - p.transitionStart, p.fadeSeconds, 1e-9)
+        // The incoming song sounds for the whole 6 s fade asked for, before the outgoing content ends.
+        assertEquals(6.0, p.transitionEnd - (p.transitionStart + silence), 1e-9)
+
+        // No cap, no lead-in to cover: the plain 6 s fade at the content end, cued where it sounds.
+        val uncapped = plan(out, track(160.0).copy(audibleStartTime = 20.0, vocalProbability = 0.9))
+        assertTrue("unmixable-pair" in uncapped.policyReasons, "reasons ${uncapped.policyReasons}")
+        assertEquals(20.0, uncapped.incomingCueTime, 1e-9)
+        assertEquals(6.0, uncapped.fadeSeconds, 1e-9)
+    }
+
+    @Test
+    fun anAdvancedFilterRideNeverStretchesAnUntrustedIncomingGrid() {
+        // 130 against 120 is inside the stretch window, but the incoming grid is a guess.
+        val untrusted = track(130.0).copy(beatConfidence = 0.4)
+        val p = plan(track(120.0), untrusted)
+        assertEquals(TransitionStyle.DJ_FILTER, p.transitionStyle, p.reason)
+        assertEquals(1.0, p.incomingPlaybackRate, "an untrusted incoming tempo is not stretched to")
+        // A trusted opening on another tempo than the song-wide one vouches for neither.
+        val drifting = track(130.0).let { it.copy(headBeats = BeatSide(it.downbeats, it.downbeats, 140.0, 0.9)) }
+        val q = plan(track(120.0), drifting)
+        assertNotEquals(TransitionStyle.DJ_BLEND, q.transitionStyle, q.reason)
+        assertEquals(1.0, q.incomingPlaybackRate)
+        // Trusted: still stretched.
+        val trusted = plan(track(120.0), track(130.0))
+        assertEquals(120.0 / 130.0, trusted.incomingPlaybackRate, 1e-3)
+    }
+
+    @Test
+    fun aFixedPhraseNeverStretchesAnUntrustedIncomingGrid() {
+        val p = plan(track(120.0), track(130.0).copy(beatConfidence = 0.4), phraseBars = PHRASE_BARS_SHORT)
+        assertTrue(p.reason.contains("phrase-8-bar"), "reason ${p.reason}")
+        assertEquals(1.0, p.incomingPlaybackRate, "an untrusted incoming tempo is not stretched to")
+        val trusted = plan(track(120.0), track(130.0), phraseBars = PHRASE_BARS_SHORT)
+        assertTrue(trusted.reason.contains("phrase-8-bar"), "reason ${trusted.reason}")
+        assertEquals(120.0 / 130.0, trusted.incomingPlaybackRate, 1e-3)
+    }
+
+    @Test
+    fun anUnmatchedMixNeverHandsOffBeforeItsCue() {
+        // Tempi too far apart to blend, so the filter mix cues the audible start at 20 s;
+        // the drop is ranked at the very start, which put the handoff at 0.0, before the cue.
+        val next = track(160.0).copy(
+            audibleStartTime = 20.0,
+            mixInTime = 0.0,
+            mixInCandidates = listOf(MixCandidate(0.0, 1.0, "drop")),
+        )
+        for (advanced in listOf(false, true)) {
+            val p = planTransition(
+                analysis = track(120.0),
+                nextAnalysis = next,
+                currentTime = 100.0,
+                duration = 200.0,
+                mode = CrossfadeMode.SMART,
+                advanced = advanced,
+            )
+            assertEquals(TransitionStyle.DJ_FILTER, p.transitionStyle, "advanced=$advanced: ${p.reason}")
+            assertEquals(20.0, p.incomingCueTime, 1e-9, "advanced=$advanced")
+            assertTrue(
+                p.incomingHandoffTime >= p.incomingCueTime,
+                "advanced=$advanced: handoff ${p.incomingHandoffTime} before cue ${p.incomingCueTime}",
+            )
+        }
+    }
 }

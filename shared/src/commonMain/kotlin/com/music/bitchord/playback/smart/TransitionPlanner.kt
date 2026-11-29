@@ -508,6 +508,12 @@ private fun cappedIncomingCue(cue: Double, nextAnalysis: TrackAnalysis, nextLeng
     return max(0.0, cue - shift)
 }
 
+/**
+ * The most incoming lead-in silence the unmixable crossfade opens earlier to
+ * cover when the skip cap cues the song before it makes sound.
+ */
+private const val MAX_UNMIXABLE_LEAD_IN_SECONDS = 12.0
+
 /** Where the incoming track first makes sound, so the fade is not cued into its lead-in silence. */
 private fun incomingStartPoint(analysis: TrackAnalysis): Double =
     listOfNotNull(analysis.audibleStartTime, analysis.pickupTime, analysis.firstBeat)
@@ -632,8 +638,11 @@ private fun phraseBarPlan(
     val nextBpm = nextAnalysis.bpm.orZero()
     val alignedIncomingBpm = alignTempoOctave(outgoingBpm, nextBpm)
     val tempoFar = nextBpm > 0 && !stretchReachable(outgoingBpm, nextBpm)
+    // Stretched only to an incoming tempo its grid vouches for: an untrusted
+    // grid's BPM is a guess, and a filter mix gains nothing from meeting it.
+    val stretchable = nextBpm > 0 && !tempoFar && incomingGridTrusted(nextAnalysis)
     val mediaRatio =
-        if (nextBpm > 0 && !tempoFar) roundRate(1.0 / normalizedTempoRatio(outgoingBpm, nextBpm)) else 1.0
+        if (stretchable) roundRate(1.0 / normalizedTempoRatio(outgoingBpm, nextBpm)) else 1.0
     val incomingPlaybackRate = incomingRateFor(mediaRatio, advanced)
     val outgoingPlaybackRate = outgoingRateFor(mediaRatio, advanced)
     val incomingBeatSeconds = if (alignedIncomingBpm > 0) 60.0 / alignedIncomingBpm else beatSeconds
@@ -1343,13 +1352,26 @@ private class PairTraits(analysis: TrackAnalysis, nextAnalysis: TrackAnalysis) {
         // at the exit barely moves the whole window's score, and a blend
         // phase-locked across it would land off the beat.
         (analysis.tailBeats?.confidence ?: analysis.beatConfidence.orZero()) >= MIN_BEATMATCH_CONFIDENCE &&
-        (nextAnalysis.headBeats?.confidence ?: nextAnalysis.beatConfidence.orZero()) >= MIN_BEATMATCH_CONFIDENCE
+        incomingGridTrusted(nextAnalysis)
+
+    /** The stretch window meets the tempi and the incoming grid vouches for its tempo. */
+    val incomingStretchable = !tempoFar && incomingGridTrusted(nextAnalysis)
 
     /** Whether the outgoing grid is trusted enough to place a transition's edges on. */
     val outgoingGrid = currentBpm > 0 && analysis.beatConfidence.orZero() >= MIN_DJ_CONFIDENCE
     val outgoingMeanEnergy = meanEnergy(analysis.energyCurve)
     val incomingMeanEnergy = meanEnergy(nextAnalysis.energyCurve)
 }
+
+/**
+ * Whether the incoming song's grid is trusted enough to stretch or phase-align
+ * against ([MIN_BEATMATCH_CONFIDENCE]): judged on its opening, where it is
+ * mixed in, when the model measured one, and only while that opening keeps the
+ * song-wide tempo the stretch is computed from.
+ */
+private fun incomingGridTrusted(nextAnalysis: TrackAnalysis): Boolean =
+    (nextAnalysis.headBeats?.confidence ?: nextAnalysis.beatConfidence.orZero()) >= MIN_BEATMATCH_CONFIDENCE &&
+        !openingTempoDisagrees(nextAnalysis)
 
 private fun meanEnergy(curve: List<EnergySample>): Double {
     var sum = 0.0
@@ -1457,9 +1479,11 @@ private fun adaptiveOverlap(
         overlap = if (traits != null) wholeBars(overlap, beatSeconds, maximumOverlap) else overlap,
         transitionBeats = transitionBeats,
         // The timeline ratio the blend runs at; [mixPlan] splits it between
-        // the two players. Advanced stretches anything a speed-up can meet.
+        // the two players. Advanced stretches anything a speed-up can meet,
+        // onto an incoming grid trusted to beat-match on: a filter ride into
+        // an untrusted one keeps the incoming song at its own speed.
         incomingPlaybackRate = when {
-            traits != null -> if (traits.tempoFar) 1.0 else roundRate(1 / ratio)
+            traits != null -> if (traits.incomingStretchable) roundRate(1 / ratio) else 1.0
             1 / ratio in MIN_INCOMING_RATE..MAX_INCOMING_RATE -> roundRate(1 / ratio)
             else -> 1.0
         },
@@ -1671,9 +1695,16 @@ private fun planTransitionInner(
     // crossfade at the real end of the song, into the incoming intro, is what
     // sounds right for these.
     if (isUnmixablePair(analysis, nextAnalysis)) {
-        val transitionStart = max(0.0, finalMixAnchor - standardFade)
         // Capped before the vocal overlap is measured, so it describes what will play.
-        val incomingCueTime = cappedIncomingCue(incomingStartPoint(nextAnalysis), nextAnalysis, nextLength)
+        val audibleStart = incomingStartPoint(nextAnalysis)
+        val incomingCueTime = cappedIncomingCue(audibleStart, nextAnalysis, nextLength)
+        // The cap can cue the incoming song inside its lead-in silence. The fade
+        // then opens that much earlier, so the incoming song is sounding by the
+        // outgoing content end and the fade is heard over the incoming audio,
+        // not into silence. Bounded so a pathological lead-in never turns it
+        // into a minutes-long fade.
+        val leadInSilence = clamp(audibleStart - incomingCueTime, 0.0, MAX_UNMIXABLE_LEAD_IN_SECONDS)
+        val transitionStart = max(0.0, finalMixAnchor - standardFade - leadInSilence)
         val started = playbackTime >= transitionStart
         return capIncomingSkip(
             TransitionPlan(
@@ -2027,11 +2058,17 @@ private fun mixPlan(
     // The skip cap first, so the vocal check and the gesture it picks describe
     // the audio that will really play in the overlap.
     val cappedCueTime = cappedIncomingCue(finalIncomingCueTime, nextAnalysis, nextLength)
-    val cappedHandoffTime = if (cappedCueTime == finalIncomingCueTime) {
-        scheduledHandoffTime
-    } else {
-        max(cappedCueTime, scheduledHandoffTime - (finalIncomingCueTime - cappedCueTime))
-    }
+    // Never before the cue: the arrangement lands on what plays from the cue on.
+    // An unmatched pair cues its audible start but hands off at the ranked drop,
+    // which can be earlier (a drop ranked at 0.0, or inside a long lead-in).
+    val cappedHandoffTime = max(
+        cappedCueTime,
+        if (cappedCueTime == finalIncomingCueTime) {
+            scheduledHandoffTime
+        } else {
+            scheduledHandoffTime - (finalIncomingCueTime - cappedCueTime)
+        },
+    )
     val hasBassContent = analysis.lowEnergyCurve.isNotEmpty() || nextAnalysis.lowEnergyCurve.isNotEmpty()
     val measuredVocalOverlap = plannedVocalOverlap(
         analysis = analysis,
