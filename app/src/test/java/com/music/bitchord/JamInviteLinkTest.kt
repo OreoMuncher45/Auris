@@ -659,5 +659,15 @@ class JamInviteLinkTest {
         assertEquals("Job A's late publication must be dropped", "https://server-b.example.com", currentEffective)
         assertEquals(ServerConnectionState.CustomOnline(25L), currentState)
     }
-}
 
+    /** A '?' inside the fragment is not a query: it must not pick the server. */
+    @Test
+    fun `a server named only in the fragment is ignored`() {
+        val base = "https://bitchord.kushagrasingh.in/invite/ABC123"
+        val inFragment = JamInviteLink.parseInvite("$base#top?server=https%3A%2F%2Fother.example")
+        assertEquals("ABC123", inFragment?.code)
+        assertNull(inFragment?.serverUrl)
+        val real = JamInviteLink.parseInvite("$base?server=https%3A%2F%2Fother.example#top")
+        assertEquals("https://other.example", real?.serverUrl)
+    }
+}

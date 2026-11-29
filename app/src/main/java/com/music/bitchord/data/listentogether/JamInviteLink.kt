@@ -58,7 +58,9 @@ object JamInviteLink {
         // The code is read by the shared parser itself, so a link resolves to the same code here
         // as on desktop, and a link it refuses is refused here too.
         JamInvite.parse(value)?.let { code ->
-            val query = value.trim().substringAfter('?', "").substringBefore('#')
+            // The fragment goes first: a '?' after the '#' is fragment text,
+            // not a query, and must not name a server.
+            val query = value.trim().substringBefore('#').substringAfter('?', "")
             return ParsedJamInvite(code = code, serverUrl = serverOf(query))
         }
 
