@@ -144,6 +144,7 @@ object AutomixModels {
     )
 
     private fun publish() {
+        _usable.value = machine.ready
         _state.value = when (machine.phase) {
             ModelsMachine.Phase.READY -> State.Ready
             ModelsMachine.Phase.MISSING -> State.Missing
@@ -242,6 +243,24 @@ object AutomixModels {
 
     /** Readiness and [generation] read together, under the lock every change takes. */
     fun readiness(): Readiness = synchronized(lock) { Readiness(machine.ready, machine.generation) }
+
+    /**
+     * [readiness] after checking the pair is still on disk and intact, for an
+     * analysis pass about to classify what it measured. A tracker opens its
+     * model after [path] returns, so a file that went in that gap is only seen
+     * here: reported as a loss (a new generation) before the reading is taken.
+     * Off the main thread: stats and the hash cache, a hash only for a file
+     * that changed.
+     */
+    fun confirmedReadiness(): Readiness {
+        if (!ALL.all(::isPresent)) transition(ModelsMachine.Event.Lost)
+        return readiness()
+    }
+
+    private val _usable = MutableStateFlow(false)
+
+    /** Whether the trackers may use the models now, for the settings row (which shows Download beside a failed Delete when not). */
+    val usable: StateFlow<Boolean> = _usable.asStateFlow()
 
     /** What [delete] did. */
     enum class DeleteOutcome {

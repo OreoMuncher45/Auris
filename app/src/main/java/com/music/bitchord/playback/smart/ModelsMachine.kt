@@ -50,6 +50,12 @@ internal object ModelsMachine {
         val retryToken: Int = 0,
         /** The last token handed out, for timers and transfers alike. */
         val lastToken: Int = 0,
+        /**
+         * A transfer's end whose pair was UNKNOWN: the outcome (and whether a
+         * tap started it), finished once [Effect.Reverify] answers.
+         */
+        val endAwaiting: Outcome? = null,
+        val endAwaitingExplicit: Boolean = false,
     ) {
         val phase: Phase
             get() = when {
@@ -134,7 +140,12 @@ internal object ModelsMachine {
         // However it was noticed, a pair that stops being usable does so in a
         // new generation, once.
         val moved = if (s.ready && !next.ready && next.generation == s.generation) {
-            next.copy(generation = s.generation + 1, pending = null)
+            val gen = s.generation + 1
+            // A request kept by this very step goes with it into the new
+            // generation (it was asked after the loss, not before); one kept
+            // earlier is from the generation that just ended and is dropped.
+            val kept = next.pending?.takeIf { it != s.pending }?.copy(generation = gen)
+            next.copy(generation = gen, pending = kept)
         } else {
             next
         }
@@ -218,7 +229,17 @@ internal object ModelsMachine {
     private fun launched(s: State, env: Env): Pair<State, List<Effect>> {
         if (s.transfer) return s to emptyList()
         if (env.verification == Verification.UNKNOWN) return s.copy(ready = false) to listOf(Effect.Reverify)
-        val settled = s.copy(ready = env.verified, resumeExplicit = s.resumeExplicit && !env.verified)
+        // A transfer's end that waited for this answer is finished now, as it
+        // would have been: a success that does not verify fails and retries;
+        // an owed resume goes ahead.
+        s.endAwaiting?.let { outcome ->
+            return finishEnd(s.copy(endAwaiting = null, endAwaitingExplicit = false), env, outcome, s.endAwaitingExplicit)
+        }
+        val settled = s.copy(
+            ready = env.verified,
+            failed = s.failed && !env.verified,
+            resumeExplicit = s.resumeExplicit && !env.verified,
+        )
         val kept = settled.pending?.takeIf { it.generation == settled.generation }
             ?: return settled.copy(pending = null) to emptyList()
         return ask(settled.copy(pending = null), env, kept.force, kept.explicit)
@@ -242,10 +263,15 @@ internal object ModelsMachine {
         // started it). A tap kept while online keeps its intent; see [ended].
         if (explicit && env.offline) {
             return when {
-                s.transfer -> s
-                env.verified -> s.copy(ready = true, failed = false, resumeExplicit = false)
-                else -> s.copy(ready = false, failed = true)
-            } to emptyList()
+                env.verified -> if (s.transfer) s to emptyList() else s.copy(ready = true, failed = false, resumeExplicit = false) to emptyList()
+                // Reported as offline (failed) without touching a running
+                // transfer; a pair not known either way is checked again, so a
+                // valid one is not left reported as failed.
+                env.verification == Verification.UNKNOWN ->
+                    (if (s.transfer) s.copy(failed = true) else s.copy(ready = false, failed = true)) to listOf(Effect.Reverify)
+                s.transfer -> s.copy(failed = true) to emptyList()
+                else -> s.copy(ready = false, failed = true) to emptyList()
+            }
         }
         // Any other request, a tap, AutoMix's or a tracker's, waits for a
         // running transfer and is answered when it ends.
@@ -284,18 +310,23 @@ internal object ModelsMachine {
 
     private fun ended(s: State, env: Env, outcome: Outcome): Pair<State, List<Effect>> {
         val explicit = s.transferExplicit
-        var next = s.copy(transfer = false, transferExplicit = false, downloading = false)
+        // The reservation, token and progress go first, so anything asked
+        // below starts its own transfer rather than queueing behind this one.
+        val next = s.copy(transfer = false, transferExplicit = false, downloading = false)
+        // Not known either way: neither ready nor a failure yet. The outcome
+        // waits for the answer ([launched] finishes it), and so does what was kept.
+        if (env.verification == Verification.UNKNOWN) {
+            return next.copy(ready = false, endAwaiting = outcome, endAwaitingExplicit = explicit) to listOf(Effect.Reverify)
+        }
+        return finishEnd(next, env, outcome, explicit)
+    }
+
+    private fun finishEnd(from: State, env: Env, outcome: Outcome, explicit: Boolean): Pair<State, List<Effect>> {
+        var next = from
         val effects = ArrayList<Effect>()
         val pending = next.pending?.takeIf { it.generation == next.generation }
         next = next.copy(pending = null)
-        // Not known either way: neither ready nor a failure. Checked again,
-        // with what was kept still kept for the answer ([launched]).
         val tapStopped = outcome == Outcome.OFFLINE_STOP && explicit
-        if (env.verification == Verification.UNKNOWN) {
-            next = next.copy(ready = false, resumeExplicit = next.resumeExplicit || tapStopped)
-            if (pending != null) next = next.copy(pending = pending)
-            return next to listOf(Effect.Reverify)
-        }
         // A transfer that finished but whose pair does not verify (one model
         // went while the other downloaded) failed like any other: cooldown
         // and a retry, or an automatic download could stay failed for good.
