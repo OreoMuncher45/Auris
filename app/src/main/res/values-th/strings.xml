@@ -1648,6 +1648,7 @@
     <string name="automix_model_download">ดาวน์โหลด (%1$d MB)</string>
     <string name="automix_model_ready">ดาวน์โหลดแล้ว ใช้พื้นที่ %1$d MB บนอุปกรณ์นี้</string>
     <string name="automix_models_failed">ดาวน์โหลดโมเดลไม่สำเร็จ ตรวจสอบการเชื่อมต่อแล้วลองอีกครั้ง</string>
+    <string name="automix_model_delete_failed">ลบโมเดลได้ไม่ครบ บางส่วนยังใช้พื้นที่อยู่ ลองอีกครั้ง</string>
     <string name="automix_model_delete_title">ลบโมเดล Automix ไหม</string>
     <string name="automix_model_delete_warning">จะคืนพื้นที่ %1$d MB และปิด Automix เมื่อเปิด Automix อีกครั้งจะดาวน์โหลดโมเดลใหม่</string>
     <string name="addon_backup_header">Backup</string>

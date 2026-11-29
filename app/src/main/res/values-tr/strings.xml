@@ -1622,6 +1622,7 @@
     <string name="automix_model_download">İndir (%1$d MB)</string>
     <string name="automix_model_ready">İndirildi, bu cihazda %1$d MB kullanıyor.</string>
     <string name="automix_models_failed">Model indirilemedi. Bağlantınızı kontrol edip tekrar deneyin.</string>
+    <string name="automix_model_delete_failed">Modelin tamamı silinemedi. Bir kısmı hâlâ yer kaplıyor; tekrar dene.</string>
     <string name="automix_model_delete_title">Automix modeli silinsin mi?</string>
     <string name="automix_model_delete_warning">Bu işlem %1$d MB yer açar ve Automix\'i kapatır. Automix yeniden açıldığında model tekrar indirilir.</string>
     <string name="addon_backup_header">Backup</string>

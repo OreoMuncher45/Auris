@@ -1637,6 +1637,7 @@
     <string name="automix_model_download">Descargar (%1$d MB)</string>
     <string name="automix_model_ready">Descargado, ocupa %1$d MB en este dispositivo.</string>
     <string name="automix_models_failed">No se pudo descargar el modelo. Revisa tu conexión y vuelve a intentarlo.</string>
+    <string name="automix_model_delete_failed">No se pudo eliminar todo el modelo. Una parte sigue ocupando espacio; vuelve a intentarlo.</string>
     <string name="automix_model_delete_title">¿Eliminar el modelo de Automix?</string>
     <string name="automix_model_delete_warning">Esto libera %1$d MB y desactiva Automix. Al volver a activarlo, el modelo se descargará de nuevo.</string>
     <string name="addon_backup_header">Backup</string>
