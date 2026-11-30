@@ -40,6 +40,10 @@ internal object AutoMixRevealClock {
         state != null && state.phase == AutoMixVisualPhase.MIXING && state.artworkWindow != null &&
             state.artworkProgress < 1f
 
+    /** [revealing], and the surface's gate lets this mix's artwork be drawn: opted-out artwork needs no frames. */
+    fun revealing(state: AutoMixVisualState?, gate: AutoMixArtworkGate): Boolean =
+        state != null && gate.allows(state.generation) && revealing(state)
+
     /**
      * Frames for one sample, until it is [IDLE_NANOS] old. While playing, the
      * next sample arrives long before that and starts the clock again; paused
@@ -73,13 +77,15 @@ internal object AutoMixRevealClock {
 
 /** Run the reveal's frame clock while a window is open. No recomposition per sample. */
 @Composable
-internal fun AutoMixRevealClockEffect() {
+internal fun AutoMixRevealClockEffect(gate: AutoMixArtworkGate) {
     val feed = PlayerPlatform.host.autoMixVisualState ?: return
-    LaunchedEffect(feed) {
+    // Keyed by the gate: a surface that opts out stops its frames, and one that
+    // opts in mid-reveal starts them; the other surface's own effect is untouched.
+    LaunchedEffect(feed, gate) {
         // Every sample, not every change of "revealing": a sample restarts the
         // clock, and its absence (a pause) lets it stop.
         feed.collectLatest { state ->
-            if (state != null && AutoMixRevealClock.revealing(state)) AutoMixRevealClock.tick(state.sampledAtNanos)
+            if (state != null && AutoMixRevealClock.revealing(state, gate))AutoMixRevealClock.tick(state.sampledAtNanos)
         }
     }
 }
