@@ -557,12 +557,17 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
         // when it is next requested, so the usual demand limits apply.
         // Readiness, not the row's state: an intact pair a failed Delete left is
         // usable while the row still reports the Delete.
-        if (!modelless.isEmpty()) {
-            val readiness = AutomixModels.readiness()
-            if (readiness.ready) {
-                // Under the publish guard: a replacement published between the
-                // removal and the provisional clear would lose its mark.
-                synchronized(publishing) {
+        // The lock only when something could go: results a model failed on in
+        // the current generation stay, and must not cost a lock every tick.
+        val outside = AutomixModels.readiness()
+        if (outside.ready && modelless.hasDroppable(outside.generation)) {
+            // Under the publish guard: a replacement published between the
+            // removal and the provisional clear would lose its mark. The
+            // generation is read again under it, so a model-failed result
+            // published in a newer one is never swept with an older reading.
+            synchronized(publishing) {
+                val readiness = AutomixModels.readiness()
+                if (readiness.ready) {
                     modelless.drop(
                         results, triedRenditions, measuredCopies, provisional, headAttempts, incompleteRetries,
                         generation = readiness.generation,
@@ -769,8 +774,7 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
                         // generation (a delete, a loss, a new download), not on
                         // every request in this one.
                         if (outcome.withoutModels) {
-                            val failedIn = if (outcome.redoWhenReady) null else AutomixModels.readiness().generation
-                            modelless.record(trackId, whole, measuredOn, failedIn)
+                            modelless.record(trackId, whole, measuredOn, outcome.failedIn)
                         } else {
                             modelless.forget(trackId)
                         }
@@ -842,7 +846,8 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
                                 PassModels.MODEL_FAILED ->
                                     modelless.recordHead(
                                         trackId, published, headRendition.key, headRendition.cachedPrefix,
-                                        failedIn = AutomixModels.readiness().generation,
+                                        // The generation the pass was classified in.
+                                        failedIn = modelsBefore.generation,
                                     )
                                 PassModels.WITH -> modelless.forget(trackId)
                             }
@@ -1430,6 +1435,11 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
          * intact files, which would only fail again on every request.
          */
         val redoWhenReady: Boolean = false,
+        /**
+         * A model failed on intact files: the generation the pass was classified
+         * in (not the one when it is published, which a new pair may have moved).
+         */
+        val failedIn: Int? = null,
         /** A window of the model pass ran out of memory: the result lacks what it would have measured. */
         val incomplete: Boolean = false,
     )
@@ -1690,6 +1700,8 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
         val models = passModels(modelsBefore, opensBefore)
         val withoutModels = models != PassModels.WITH
         val redoWhenReady = models == PassModels.WITHOUT_FILES
+        // A failure needs the same generation before and after the pass.
+        val failedIn = if (models == PassModels.MODEL_FAILED) modelsBefore.generation else null
 
         val beats = seamBeats(regions)
         val headSide = beatSide(beats, 0.0, headEnd)
@@ -1712,6 +1724,7 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
                 persist = !outOfMemory && !windowOutOfMemory && !withoutModels,
                 withoutModels = withoutModels,
                 redoWhenReady = redoWhenReady,
+                failedIn = failedIn,
                 incomplete = windowOutOfMemory,
             )
             Log.d(TAG, "Analysed $trackId head and tail only: bpm=${grid.bpm} conf=${grid.beatConfidence}")
@@ -1737,6 +1750,7 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
                 persist = !outOfMemory && !windowOutOfMemory && !withoutModels,
                 withoutModels = withoutModels,
                 redoWhenReady = redoWhenReady,
+                failedIn = failedIn,
                 incomplete = windowOutOfMemory,
             )
         }
@@ -1804,6 +1818,7 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
             persist = !windowOutOfMemory && !withoutModels,
             withoutModels = withoutModels,
             redoWhenReady = redoWhenReady,
+            failedIn = failedIn,
             incomplete = windowOutOfMemory,
         )
     }
@@ -2556,6 +2571,9 @@ internal class ModellessResults {
     private val entries = ConcurrentHashMap<String, Entry>()
 
     fun isEmpty(): Boolean = entries.isEmpty()
+
+    /** Whether [drop] in [generation] would take anything: all but results a model failed on in it. */
+    fun hasDroppable(generation: Int): Boolean = entries.values.any { it.failedIn != generation }
 
     fun record(trackId: String, analysis: TrackAnalysis, copyKey: String?, failedIn: Int? = null) {
         entries.compute(trackId) { _, old ->
