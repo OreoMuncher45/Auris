@@ -381,4 +381,28 @@ class ModelsMachineTest {
         val (stopped, _) = ModelsMachine.reduce(started, env(on = false, offline = true), Event.Ended(1, Outcome.OFFLINE_STOP))
         assertEquals(true, stopped.resumeExplicit)
     }
+
+    @Test
+    fun `a kept resume served by a transfer is not replayed when that transfer fails`() {
+        // AutoMix off, owed; back online with the pair unknown: kept, checked again.
+        val (kept, fx) = ModelsMachine.reduce(owed, env(on = false, unknown = true), Event.SettingsChanged(wasOn = false))
+        assertEquals(listOf(Effect.Reverify), fx)
+        assertEquals(true, kept.pending?.explicit)
+        // A settings event reads the pair missing before the check answers: the transfer starts, as the tap.
+        val (started, fx2) = ModelsMachine.reduce(kept, env(on = false), Event.SettingsChanged(wasOn = false))
+        assertEquals(listOf(startTap()), fx2)
+        assertEquals(null, started.pending)
+        // Wi-Fi only now refuses this connection, and the transfer fails: nothing replays as a tap.
+        val (_, fx3) = ModelsMachine.reduce(started, env(on = false, allows = false), Event.Ended(1, Outcome.FAILED))
+        assertEquals(false, fx3.any { it is Effect.StartTransfer })
+    }
+
+    @Test
+    fun `a tap made while a served transfer runs is still answered after it`() {
+        val (started, _) = ModelsMachine.reduce(owed, env(on = false), Event.SettingsChanged(wasOn = false))
+        val (tapped, _) = ModelsMachine.reduce(started, env(on = false), Event.Ask(true, true))
+        assertEquals(true, tapped.pending?.explicit)
+        val (_, fx) = ModelsMachine.reduce(tapped, env(on = false), Event.Ended(1, Outcome.FAILED))
+        assertEquals(true, fx.any { it is Effect.StartTransfer && it.explicit })
+    }
 }
