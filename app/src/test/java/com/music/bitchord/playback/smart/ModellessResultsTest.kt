@@ -87,6 +87,48 @@ class ModellessResultsTest {
     }
 
     @Test
+    fun `a model-less whole result that replaced a model-less head gives the head's claim back when dropped`() {
+        val modelless = ModellessResults()
+        val head = analysis("a")
+        val whole = analysis("a", bpm = 124.0)
+        val headAttempts = mutableMapOf(headAttemptKey("a", "a#analysis") to 400_000L)
+        modelless.recordHead("a", head, "a#analysis", 400_000L)
+        // The whole-track pass, also without the models, replaces it.
+        modelless.record("a", whole, "a#hifi")
+
+        modelless.drop(cacheOf("a" to whole), mutableSetOf("a#hifi"), mutableMapOf("a" to "a#hifi"), mutableSetOf(), headAttempts)
+
+        // The head may be tried again on the same prefix once the models are here.
+        assertTrue(headAttempts.isEmpty())
+    }
+
+    @Test
+    fun `an evicted model-less whole result that replaced a model-less head gives the head's claim back`() {
+        val modelless = ModellessResults()
+        val headAttempts = mutableMapOf(headAttemptKey("a", "a#analysis") to 400_000L)
+        modelless.recordHead("a", analysis("a"), "a#analysis", 400_000L)
+        modelless.record("a", analysis("a", bpm = 124.0), "a#hifi")
+
+        modelless.release("a", headAttempts) { null }
+
+        assertTrue(headAttempts.isEmpty())
+        assertTrue(modelless.isEmpty())
+    }
+
+    @Test
+    fun `a replaced head's claim taken again on a larger prefix is kept`() {
+        val modelless = ModellessResults()
+        val whole = analysis("a", bpm = 124.0)
+        val headAttempts = mutableMapOf(headAttemptKey("a", "a#analysis") to 900_000L)
+        modelless.recordHead("a", analysis("a"), "a#analysis", 400_000L)
+        modelless.record("a", whole, "a#hifi")
+
+        modelless.drop(cacheOf("a" to whole), mutableSetOf(), mutableMapOf(), mutableSetOf(), headAttempts)
+
+        assertEquals(mapOf(headAttemptKey("a", "a#analysis") to 900_000L), headAttempts)
+    }
+
+    @Test
     fun `a head claim taken again on a larger prefix is kept`() {
         val modelless = ModellessResults()
         val head = analysis("a")

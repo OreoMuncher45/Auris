@@ -36,6 +36,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import com.music.bitchord.data.model.QueueEntryIdentity
 import com.music.bitchord.data.model.Song
+import com.music.bitchord.data.model.youTubeThumbnailFallback
 import com.music.bitchord.playback.AutoMixArtworkTuning
 import com.music.bitchord.playback.AutoMixVisualPhase
 import com.music.bitchord.playback.AutoMixVisualState
@@ -334,6 +335,14 @@ internal fun rememberAutoMixCover(
     return cover
 }
 
+/**
+ * Whether a success whose request carried [requestData] is the answer to [model]:
+ * the request itself, or the `hqdefault` URL YouTubeThumbnailFallback re-issues
+ * it as. A result for any other model is stale.
+ */
+internal fun answersModel(model: Any?, requestData: Any?): Boolean =
+    requestData == model || (model is String && requestData == youTubeThumbnailFallback(model))
+
 internal class DisplayedMiniCovers {
     private class Frame(
         val occurrence: QueueEntryIdentity,
@@ -354,10 +363,16 @@ internal class DisplayedMiniCovers {
     private fun Frame?.eligibleFor(visual: AutoMixVisualState): DecodedAutoMixCover? =
         this?.takeIf { it.occurrence == visual.outgoing.identity && it.decodedDuring != visual.generation }?.cover
 
-    fun rememberSuccess(occurrence: QueueEntryIdentity, state: AsyncImagePainter.State.Success, visual: AutoMixVisualState?) {
+    fun rememberSuccess(
+        occurrence: QueueEntryIdentity,
+        state: AsyncImagePainter.State.Success,
+        model: Any?,
+        visual: AutoMixVisualState?,
+    ) {
         // Coil's success painter is the decoded endpoint, not its arrival crossfade.
         val cover = state.result.decodedAutoMixCover(state.painter) ?: return
-        remember(occurrence, cover, state.result.request.data, visual)
+        // The model asked for, not the URL the fallback answered with, so follow() still matches it.
+        remember(occurrence, cover, model, visual)
     }
 
     fun remember(occurrence: QueueEntryIdentity, cover: DecodedAutoMixCover, model: Any?, visual: AutoMixVisualState?) {
@@ -410,8 +425,8 @@ fun rememberMiniAutoMixArtwork(
                 model = model,
                 contentDescription = null,
                 onSuccess = { state ->
-                    if (occurrence != null && state.result.request.data == model) {
-                        displayed.rememberSuccess(occurrence, state, feed?.value)
+                    if (occurrence != null && answersModel(model, state.result.request.data)) {
+                        displayed.rememberSuccess(occurrence, state, model, feed?.value)
                     }
                 },
                 modifier = artworkModifier,
