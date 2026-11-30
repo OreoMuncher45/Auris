@@ -57,6 +57,15 @@ class LoopReleaseOnRoundedLoopTest {
     }
 
     @Test
+    fun `a first-loop release a hair short of the loop end lands on the rounded end`() {
+        val exactStart = 100.4
+        val exactEnd = 1100.7
+        val release = LoopMixSession.releaseOnRoundedLoop(exactStart, exactEnd, exactEnd - 1e-9, 100, 1101)
+        assertEquals(1101.0, release, 1e-9)
+        assertContinuousAcrossRelease(release, 100, 1101)
+    }
+
+    @Test
     fun `a release before the loop ends is left alone`() {
         assertEquals(500.0, LoopMixSession.releaseOnRoundedLoop(0.0, 1000.0, 500.0, 0, 1000), 1e-9)
     }
