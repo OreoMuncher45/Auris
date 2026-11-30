@@ -328,6 +328,11 @@ class ModelsMachineTest {
         // Gone between path() and the session open, back before the pass ended: readings agree.
         assertEquals(PassModels.MODEL_FAILED, classifyPass(ready0, ready0, failuresBefore = 3, failuresAfter = 4))
         assertEquals(PassModels.WITH, classifyPass(ready0, ready0, failuresBefore = 3, failuresAfter = 3))
+        // Only the vocal model failed: the beat model's grid keeps its beat match.
+        assertEquals(PassModels.VOCAL_FAILED, classifyPass(ready0, ready0, 3, 3, vocalFailuresBefore = 1, vocalFailuresAfter = 2))
+        // The beat model failed too: model-less, whatever the vocal model did.
+        assertEquals(PassModels.MODEL_FAILED, classifyPass(ready0, ready0, 3, 4, vocalFailuresBefore = 1, vocalFailuresAfter = 2))
+        assertEquals(PassModels.WITH, classifyPass(ready0, ready0, 3, 3, vocalFailuresBefore = 2, vocalFailuresAfter = 2))
         // Files missing or changed: redone once ready; a model failure on intact files is not retried per request.
         assertEquals(PassModels.WITHOUT_FILES, classifyPass(ready0, ready0.copy(generation = 1), failuresBefore = 3, failuresAfter = 3))
         assertEquals(PassModels.WITHOUT_FILES, classifyPass(ready0.copy(ready = false), ready0, failuresBefore = 3, failuresAfter = 4))
