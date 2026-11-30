@@ -1644,6 +1644,7 @@
     <string name="automix_model_ready">ダウンロード済み。この端末で %1$d MB を使用しています。</string>
     <string name="automix_models_failed">モデルをダウンロードできませんでした。接続を確認して再試行してください。</string>
     <string name="automix_model_delete_failed">モデルを完全に削除できませんでした。一部がまだ容量を使用しています。もう一度お試しください。</string>
+    <string name="automix_model_delete_busy">モデルのダウンロード中は削除できません。完了後にもう一度お試しください。</string>
     <string name="automix_model_delete_title">Automix モデルを削除しますか？</string>
     <string name="automix_model_delete_warning">%1$d MB が解放され、Automix はオフになります。再びオンにするとモデルが再度ダウンロードされます。</string>
     <string name="addon_backup_header">Backup</string>

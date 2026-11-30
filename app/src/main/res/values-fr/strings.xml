@@ -1667,6 +1667,7 @@
     <string name="automix_model_ready">Téléchargé, occupe %1$d Mo sur cet appareil.</string>
     <string name="automix_models_failed">Impossible de télécharger le modèle. Vérifiez votre connexion et réessayez.</string>
     <string name="automix_model_delete_failed">Impossible de supprimer tout le modèle. Une partie occupe encore de l\'espace ; réessaie.</string>
+    <string name="automix_model_delete_busy">Impossible de supprimer pendant le téléchargement du modèle. Réessaie une fois terminé.</string>
     <string name="automix_model_delete_title">Supprimer le modèle Automix ?</string>
     <string name="automix_model_delete_warning">Cela libère %1$d Mo et désactive Automix. Le réactiver téléchargera à nouveau le modèle.</string>
     <string name="addon_backup_header">Backup</string>
