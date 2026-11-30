@@ -79,6 +79,9 @@ class ModelsMachineTest {
         Row("tap offline while a transfer runs: refused, the transfer left alone", running, env(offline = true), Event.Ask(true, true, offlineAtTap = true), Phase.DOWNLOADING, false, 0, emptyList(), transfer = true),
         Row("tap from before a Delete overtook it: dropped", missing.copy(generation = 2), env(), Event.Ask(true, true, generation = 1), Phase.MISSING, false, 2, emptyList()),
         Row("tap made online, applied once offline mode came on: owed, not failed", missing, env(offline = true), Event.Ask(true, true, generation = 0), Phase.MISSING, false, 0, emptyList(), resumeOwed = true),
+        Row("tap made online, applied once offline mode came on, the ready pair lost since: not usable, owed", ready, env(offline = true), Event.Ask(true, true, generation = 0), Phase.MISSING, false, 1, emptyList(), resumeOwed = true),
+        Row("tap made online, applied once offline mode came on, the ready pair unknown: not usable, checked, owed", ready, env(offline = true, unknown = true), Event.Ask(true, true, generation = 0), Phase.MISSING, false, 1, listOf(Effect.Reverify), resumeOwed = true),
+        Row("tap made online, applied once offline mode came on, a transfer running: kept for its end", runningTap, env(offline = true), Event.Ask(true, true, generation = 0), Phase.DOWNLOADING, false, 0, emptyList(), transfer = true),
         Row("tap made offline, applied after the connection came back: still refused", missing, env(), Event.Ask(true, true, offlineAtTap = true), Phase.FAILED, false, 0, emptyList()),
         Row("tap of this generation: fetched", missing.copy(generation = 2), env(), Event.Ask(true, true, generation = 2), Phase.MISSING, false, 2, listOf(startTap()), transfer = true),
         Row("tap with the pair unknown (changed since its hash): checked again, kept", missing, env(unknown = true), Event.Ask(true, true), Phase.MISSING, false, 0, listOf(Effect.Reverify)),
@@ -338,5 +341,20 @@ class ModelsMachineTest {
         // The connection comes back, AutoMix off: the tap goes ahead.
         val (_, fx2) = ModelsMachine.reduce(owed, env(on = false), Event.SettingsChanged(wasOn = false))
         assertEquals(listOf(startTap()), fx2)
+    }
+
+    @Test
+    fun `a tap made online, applied offline behind a tapped transfer that then fails, still resumes`() {
+        // A tapped transfer runs; a second tap made online is applied once offline mode came on.
+        val (kept, fx) = ModelsMachine.reduce(runningTap, env(on = false, offline = true), Event.Ask(true, true, generation = 0))
+        assertEquals(emptyList<Effect>(), fx)
+        assertEquals(true, kept.pending?.explicit)
+        // The first transfer fails offline: its own resume ends, the kept tap's is owed.
+        val (owed, _) = ModelsMachine.reduce(kept, env(on = false, offline = true), Event.Ended(1, ModelsMachine.Outcome.FAILED))
+        assertEquals(true, owed.resumeExplicit)
+        assertEquals(null, owed.pending)
+        // The connection comes back, AutoMix off: the tap goes ahead, past the failure's cooldown.
+        val (_, fx2) = ModelsMachine.reduce(owed, env(on = false), Event.SettingsChanged(wasOn = false))
+        assertEquals(listOf(startTap(owed.lastToken + 1)), fx2)
     }
 }

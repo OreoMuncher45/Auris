@@ -178,8 +178,15 @@ internal object ModelsMachine {
                     // Made online, applied once offline mode had come on: the
                     // listener asked while it could still go out, so it is owed
                     // a resume (as a kept tap answered offline is), not failed.
+                    // Behind a running transfer (or an end awaiting its answer)
+                    // it is kept, so that end settles it after its own outcome
+                    // and an explicit failure there does not clear it.
+                    event.explicit && !event.offlineAtTap && env.offline && !env.verified && s.busy ->
+                        keep(s, event.force, explicit = true) to emptyList()
+                    // Otherwise the pair is not usable now ([reduce] moves the
+                    // generation if it was ready) and the resume is owed.
                     event.explicit && !event.offlineAtTap && env.offline && !env.verified ->
-                        s.copy(resumeExplicit = true) to
+                        s.copy(ready = false, resumeExplicit = true) to
                             (if (env.verification == Verification.UNKNOWN) listOf(Effect.Reverify) else emptyList())
                     else -> ask(s, env.copy(offline = env.offline || (event.explicit && event.offlineAtTap)), event.force, event.explicit)
                 }
