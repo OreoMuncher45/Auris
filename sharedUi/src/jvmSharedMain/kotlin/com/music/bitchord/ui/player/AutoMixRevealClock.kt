@@ -85,7 +85,7 @@ internal fun AutoMixRevealClockEffect(gate: AutoMixArtworkGate) {
         // Every sample, not every change of "revealing": a sample restarts the
         // clock, and its absence (a pause) lets it stop.
         feed.collectLatest { state ->
-            if (AutoMixRevealClock.revealing(state, gate)) AutoMixRevealClock.tick(state.sampledAtNanos)
+            if (state != null && AutoMixRevealClock.revealing(state, gate))AutoMixRevealClock.tick(state.sampledAtNanos)
         }
     }
 }
