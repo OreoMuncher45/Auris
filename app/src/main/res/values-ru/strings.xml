@@ -1698,6 +1698,7 @@
     <string name="automix_model_ready">Загружена, занимает %1$d МБ на этом устройстве.</string>
     <string name="automix_models_failed">Не удалось скачать модель. Проверьте подключение и повторите попытку.</string>
     <string name="automix_model_delete_failed">Не удалось удалить модель полностью. Часть всё ещё занимает место; попробуйте снова.</string>
+    <string name="automix_model_delete_busy">Нельзя удалить, пока модель загружается. Попробуйте снова, когда загрузка завершится.</string>
     <string name="automix_model_delete_title">Удалить модель Automix?</string>
     <string name="automix_model_delete_warning">Будет освобождено %1$d МБ, а Automix выключится. При повторном включении модель скачается снова.</string>
     <string name="song_info">Информация о песне</string>
