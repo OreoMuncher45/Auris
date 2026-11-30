@@ -36,6 +36,23 @@ internal suspend fun <T> SearchTicket.bound(block: suspend () -> Result<T>): Res
 }
 
 /**
+ * As [bound], for a search's first page: a rejection for stale credentials
+ * may refresh that same listener's session and be retried once under it
+ * ([Innertube.asListenerRecoverably]), never as anyone else. The refresh
+ * moves the generation, so the answer no longer [SearchOwnership.owns] its
+ * ticket and the search is reissued under a fresh one. Continuations stay
+ * [bound]: strict, their token being the first page's session's.
+ */
+internal suspend fun <T> SearchTicket.boundRecoverably(block: suspend () -> Result<T>): Result<T> {
+    val stamp = stamp ?: return block()
+    return try {
+        Innertube.asListenerRecoverably(stamp, block)
+    } catch (e: Innertube.ListenerChangedException) {
+        Result.failure(e)
+    }
+}
+
+/**
  * Decides whether a search answer may still be put on screen.
  *
  * An answer belongs to the newest search asked for, and nothing older. A
