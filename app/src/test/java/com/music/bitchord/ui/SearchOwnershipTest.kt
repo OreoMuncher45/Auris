@@ -186,6 +186,26 @@ class SearchOwnershipTest {
     }
 
     @Test
+    fun `a library search's first page is bound recoverably, its continuations strictly`() {
+        val asked = Innertube.ListenerStamp("listener-a", 7L)
+        val ticket = SearchTicket(1L, 7L, asked)
+        // Bound to the same listener, but not strictly: a stale session may be refreshed for it.
+        val first = kotlinx.coroutines.runBlocking {
+            ticket.boundRecoverably { Result.success(Innertube.boundStamp() to Innertube.boundToSession()) }
+        }
+        assertEquals(asked to false, first.getOrNull())
+        val next = kotlinx.coroutines.runBlocking {
+            ticket.bound { Result.success(Innertube.boundToSession()) }
+        }
+        assertEquals(true, next.getOrNull())
+        // And a page that would go out as another listener still fails rather than throws.
+        val refused = kotlinx.coroutines.runBlocking {
+            ticket.boundRecoverably<Unit> { throw Innertube.ListenerChangedException() }
+        }
+        assertTrue(refused.exceptionOrNull() is Innertube.ListenerChangedException)
+    }
+
+    @Test
     fun `a catalogue search's pages go out unbound`() {
         val ticket = SearchTicket(1L, null)
         val bound = kotlinx.coroutines.runBlocking { ticket.bound { Result.success(Innertube.boundStamp()) } }
