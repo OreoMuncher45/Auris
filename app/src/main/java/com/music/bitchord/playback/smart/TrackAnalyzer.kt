@@ -557,11 +557,17 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
         // when it is next requested, so the usual demand limits apply.
         // Readiness, not the row's state: an intact pair a failed Delete left is
         // usable while the row still reports the Delete.
-        if (!modelless.isEmpty() && AutomixModels.readiness().ready) {
-            // Under the publish guard: a replacement published between the
-            // removal and the provisional clear would lose its mark.
-            synchronized(publishing) {
-                modelless.drop(results, triedRenditions, measuredCopies, provisional, headAttempts, incompleteRetries)
+        if (!modelless.isEmpty()) {
+            val readiness = AutomixModels.readiness()
+            if (readiness.ready) {
+                // Under the publish guard: a replacement published between the
+                // removal and the provisional clear would lose its mark.
+                synchronized(publishing) {
+                    modelless.drop(
+                        results, triedRenditions, measuredCopies, provisional, headAttempts, incompleteRetries,
+                        generation = readiness.generation,
+                    )
+                }
             }
         }
         // A track measured in an earlier session costs nothing to restore, so
@@ -758,8 +764,13 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
                         // would freeze a deliberately partial answer in place of
                         // the complete one that supersedes it minutes later.
                         // Not a deliberately partial answer: see [WholeTrack.persist].
-                        if (outcome.withoutModels && outcome.redoWhenReady) {
-                            modelless.record(trackId, whole, measuredOn)
+                        // Without the files: redone once they are ready. A model
+                        // that failed on intact files: redone in the next model
+                        // generation (a delete, a loss, a new download), not on
+                        // every request in this one.
+                        if (outcome.withoutModels) {
+                            val failedIn = if (outcome.redoWhenReady) null else AutomixModels.readiness().generation
+                            modelless.record(trackId, whole, measuredOn, failedIn)
                         } else {
                             modelless.forget(trackId)
                         }
@@ -822,13 +833,18 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
                             // Its claim, so an eviction can hand it back: see [forget].
                             headClaims.record(trackId, attemptKey(trackId, headRendition.key), headRendition.cachedPrefix)
                             remember(trackId, published)
-                            // Redone once the models arrive only when it ran without
-                            // them; a model that failed to open or run is not retried
-                            // on every request (next launch, or a new download).
-                            if (models == PassModels.WITHOUT_FILES) {
-                                modelless.recordHead(trackId, published, headRendition.key, headRendition.cachedPrefix)
-                            } else {
-                                modelless.forget(trackId)
+                            // Redone once the models arrive when it ran without them;
+                            // one a model failed on (to open or to run) in the next
+                            // model generation, not on every request in this one.
+                            when (models) {
+                                PassModels.WITHOUT_FILES ->
+                                    modelless.recordHead(trackId, published, headRendition.key, headRendition.cachedPrefix)
+                                PassModels.MODEL_FAILED ->
+                                    modelless.recordHead(
+                                        trackId, published, headRendition.key, headRendition.cachedPrefix,
+                                        failedIn = AutomixModels.readiness().generation,
+                                    )
+                                PassModels.WITH -> modelless.forget(trackId)
                             }
                         }
                     } else if (stopped) {
@@ -2524,19 +2540,24 @@ internal class ModellessResults {
      * [headPrefix] is set for a head result: the prefix [TrackAnalyzer]'s head claim holds.
      * [replacedHead] is the claim (attempt key, prefix) of a model-less head result this
      * one replaced: given back with it, or that head stays claimed once both are gone.
+     * [failedIn] is set for a result a model failed on (intact files, but a session
+     * would not open or run): the model generation it failed in. It is not redone
+     * while that generation stands, which would only fail again on every request,
+     * but is once the pair is deleted, lost or downloaded anew.
      */
     private class Entry(
         val analysis: TrackAnalysis,
         val copyKey: String?,
         val headPrefix: Long? = null,
         val replacedHead: Pair<String, Long>? = null,
+        val failedIn: Int? = null,
     )
 
     private val entries = ConcurrentHashMap<String, Entry>()
 
     fun isEmpty(): Boolean = entries.isEmpty()
 
-    fun record(trackId: String, analysis: TrackAnalysis, copyKey: String?) {
+    fun record(trackId: String, analysis: TrackAnalysis, copyKey: String?, failedIn: Int? = null) {
         entries.compute(trackId) { _, old ->
             // A model-less head result replaced by this whole-track one hands
             // its claim on: given back when this one goes.
@@ -2547,13 +2568,13 @@ internal class ModellessResults {
                     prior.replacedHead
                 }
             }
-            Entry(analysis, copyKey, replacedHead = head)
+            Entry(analysis, copyKey, replacedHead = head, failedIn = failedIn)
         }
     }
 
     /** A provisional head result read off [copyKey]'s first [prefix] bytes. */
-    fun recordHead(trackId: String, analysis: TrackAnalysis, copyKey: String, prefix: Long) {
-        entries[trackId] = Entry(analysis, copyKey, prefix)
+    fun recordHead(trackId: String, analysis: TrackAnalysis, copyKey: String, prefix: Long, failedIn: Int? = null) {
+        entries[trackId] = Entry(analysis, copyKey, prefix, failedIn = failedIn)
     }
 
     fun forget(trackId: String) {
@@ -2604,8 +2625,11 @@ internal class ModellessResults {
          * result the identity check leaves in place keeps its count.
          */
         retries: MutableMap<String, Int> = mutableMapOf(),
+        /** The model generation now: a result a model failed on in this one stays. */
+        generation: Int? = null,
     ) {
         for ((trackId, entry) in entries) {
+            if (entry.failedIn != null && entry.failedIn == generation) continue
             if (!entries.remove(trackId, entry)) continue
             if (!results.remove(trackId, entry.analysis)) continue
             retries.remove(trackId)
