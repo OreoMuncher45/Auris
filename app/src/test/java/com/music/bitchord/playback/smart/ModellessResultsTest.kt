@@ -245,4 +245,18 @@ class ModellessResultsTest {
         modelless.drop(results, mutableSetOf(), mutableMapOf(), mutableSetOf("a"), headAttempts, generation = 3)
         assertTrue(headAttempts.isEmpty())
     }
+
+    @Test
+    fun `only something drop would take asks for the sweep's lock`() {
+        val modelless = ModellessResults()
+        assertFalse(modelless.hasDroppable(3))
+        modelless.record("a", analysis("a"), "a#hifi", failedIn = 3)
+        // A model failed on it in this generation: nothing to sweep.
+        assertFalse(modelless.hasDroppable(3))
+        // A new pair: it goes.
+        assertTrue(modelless.hasDroppable(4))
+        // A result measured without the files goes as soon as they are ready.
+        modelless.record("b", analysis("b"), "b#hifi")
+        assertTrue(modelless.hasDroppable(3))
+    }
 }
