@@ -1,8 +1,10 @@
 package com.music.bitchord.ui.player
 
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -15,6 +17,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.MotionDurationScale
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.layout.ContentScale
 import coil3.BitmapImage
@@ -331,7 +334,7 @@ internal fun rememberAutoMixCover(
         cover.promotedFor(occurrence)?.let(art::noteDisplayedCover)
     }
     LaunchedEffect(feed, cover, gate) { feed?.collect { cover.update(it, gate) } }
-    AutoMixRevealClockEffect()
+    AutoMixRevealClockEffect(gate)
     return cover
 }
 
@@ -413,7 +416,7 @@ fun rememberMiniAutoMixArtwork(
     val gate = autoMixArtworkGate(mini = true)
     SideEffect { cover.bind(occurrence, null, feed?.value?.takeIf { gate.allows(it.generation) }) }
     LaunchedEffect(feed, cover, gate) { feed?.collect { cover.update(it, gate) } }
-    AutoMixRevealClockEffect()
+    AutoMixRevealClockEffect(gate)
 
     return { model, modifier ->
         // Fit, as the mini player's own cover is drawn: a non-square thumbnail
@@ -463,7 +466,12 @@ internal fun AutoMixCover(
         } else {
             val eased = { AutoMixArtworkTuning.revealProgress(frames.progress()) }
             DecodedCover(base, Modifier.fillMaxSize(), contentScale)
-            AutoMixIncomingStill(incoming, eased, frames.generation, blur = blur, contentScale = contentScale)
+            // A fitted cover leaves part of its slot bare, and the outgoing cover
+            // would show there at a fully open mask; the slot's own background
+            // (the mini player's) goes under the still so the last frame is
+            // the promoted one.
+            val backdrop = if (contentScale == ContentScale.Fit) MaterialTheme.colorScheme.surfaceVariant else Color.Unspecified
+            AutoMixIncomingStill(incoming, eased, frames.generation, blur = blur, contentScale = contentScale, backdrop = backdrop)
         }
     }
 }
@@ -476,8 +484,11 @@ internal fun AutoMixIncomingStill(
     generation: Long,
     blur: Boolean = true,
     contentScale: ContentScale = ContentScale.Crop,
+    /** Drawn under the still, inside the reveal mask, where a fitted cover leaves its slot bare. */
+    backdrop: Color = Color.Unspecified,
 ) {
-    DecodedCover(result, Modifier.fillMaxSize().then(autoMixIncomingMask(eased, generation, blur)), contentScale)
+    val fill = if (backdrop == Color.Unspecified) Modifier else Modifier.background(backdrop)
+    DecodedCover(result, Modifier.fillMaxSize().then(autoMixIncomingMask(eased, generation, blur)).then(fill), contentScale)
 }
 
 @Composable

@@ -472,11 +472,14 @@ internal fun PlaybackSettings(
     // simply download the model again.
     if (confirmDeleteAutomixModel) {
         val deleteContext = LocalContext.current
+        // What is on disk now, read once as the dialog opens: with only part of
+        // the pair left (or a partial download) Delete frees less than both.
+        val freedMb = remember { automixModelMbOnDisk(deleteContext.applicationContext.filesDir) }
         ConfirmationAlert(
             title = stringResource(R.string.automix_model_delete_title),
             description = stringResource(
                 R.string.automix_model_delete_warning,
-                (AutomixModels.totalBytes / 1_000_000).toInt(),
+                freedMb,
             ),
             confirmLabel = stringResource(R.string.delete),
             onConfirm = {
@@ -642,3 +645,15 @@ internal fun rememberModelOnDisk(
     deleteDialogOpen: Boolean,
     onDisk: () -> Boolean = AutomixModels::anyOnDisk,
 ): Boolean = remember(state, deleteDialogOpen) { onDisk() }
+
+/**
+ * Whole megabytes the Automix model files in [dir] take now,
+ * finished models and `.part` downloads alike, as Delete would free them.
+ */
+internal fun automixModelMbOnDisk(dir: java.io.File): Int {
+    val bytes = listOf(AutomixModels.BEAT, AutomixModels.VOCALS).sumOf { model ->
+        java.io.File(dir, model.fileName).length() + java.io.File(dir, "${model.fileName}.part").length()
+    }
+    // Whole megabytes as the row's own size line shows them, but never 0 for something left.
+    return if (bytes == 0L) 0 else maxOf(1, (bytes / 1_000_000).toInt())
+}
