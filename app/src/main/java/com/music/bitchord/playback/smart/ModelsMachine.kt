@@ -355,17 +355,22 @@ internal object ModelsMachine {
             }
         }
         val token = s.lastToken + 1
+        // A request kept for this generation is served by this transfer too
+        // (as a tap, if it was one): consumed here, so the transfer's end can't
+        // replay what it already served. A tap made while it runs is kept anew.
+        val asTap = explicit || s.pending?.takeIf { it.generation == s.generation }?.explicit == true
         return missing.copy(
             transfer = true,
-            transferExplicit = explicit,
+            transferExplicit = asTap,
             transferToken = token,
             downloading = false,
             lastToken = token,
+            pending = null,
             // A tapped transfer is what was owed: consumed here, so a settings
             // change while it runs does not ask for it again. Another offline
             // stop owes it anew; a second tap waits in [State.pending].
-            resumeExplicit = s.resumeExplicit && !explicit,
-        ) to listOf(Effect.StartTransfer(explicit, token))
+            resumeExplicit = s.resumeExplicit && !asTap,
+        ) to listOf(Effect.StartTransfer(asTap, token))
     }
 
     private fun ended(s: State, env: Env, outcome: Outcome): Pair<State, List<Effect>> {
