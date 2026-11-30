@@ -96,6 +96,11 @@ object AutomixModels {
 
     /** Every decision's state; read and replaced only inside [transition] (or [delete], under the same lock). */
     private var machine = ModelsMachine.State()
+    /** AutoMix as the last settings change was applied with; see [applyLocked]. Under [lock]. */
+    private var appliedAutomixOn: Boolean? = null
+
+    /** The model request in flight, cancelled when offline mode turns on. Under [lock]. */
+    private var activeCall: okhttp3.Call? = null
 
     /** The running transfer, for the coroutine handle only: whether one runs is [machine]'s to say. */
     private var job: Job? = null
@@ -125,7 +130,17 @@ object AutomixModels {
 
     /** [transition]'s body, for a caller already holding the lock ([delete]). */
     private fun applyLocked(event: ModelsMachine.Event) {
-        val (next, effects) = ModelsMachine.reduce(machine, env(), event)
+        val env = env()
+        // A settings change says what AutoMix was before it from the value the
+        // last one was applied with, read in the same snapshot as this one's
+        // [ModelsMachine.Env.automixOn]: a collector's own record can lag the
+        // flag, and take the first activation's bypass twice.
+        val applied = if (event is ModelsMachine.Event.SettingsChanged) {
+            ModelsMachine.Event.SettingsChanged(wasOn = appliedAutomixOn ?: event.wasOn).also { appliedAutomixOn = env.automixOn }
+        } else {
+            event
+        }
+        val (next, effects) = ModelsMachine.reduce(machine, env, applied)
         machine = next
         publish()
         effects.forEach(::perform)
@@ -190,15 +205,19 @@ object AutomixModels {
             // Off the main thread (install runs from Application.onCreate): the
             // first check of each model hashes it.
             transition(ModelsMachine.Event.Launched)
-            var wasOn: Boolean? = null
+            // What AutoMix was before each change is read under the lock
+            // (see [applyLocked]); the first change finds it off.
             combine(
                 AppSettings.smartFadeEnabled,
                 AppSettings.meteredConnection,
                 AppSettings.wifiOnlyDownloads,
                 AppSettings.effectiveOffline,
-            ) { on, _, _, _ -> on }.collect { on ->
-                transition(ModelsMachine.Event.SettingsChanged(wasOn = wasOn ?: false))
-                wasOn = on
+                AppSettings.offlineMode,
+            ) { _, _, _, _, _ -> Unit }.collect {
+                // Offline mode on: the request a transfer is blocked in goes
+                // now, not when its read times out (see [fetch]).
+                if (offlineNow()) synchronized(lock) { activeCall }?.cancel()
+                transition(ModelsMachine.Event.SettingsChanged(wasOn = false))
             }
         }
     }
@@ -512,7 +531,12 @@ object AutomixModels {
         if (!explicit && !automaticStillAllowed()) throw HeldStop()
         Log.i(TAG, "Fetching $url")
         try {
-            Http.client.newCall(request).execute().use { response ->
+            val call = Http.client.newCall(request)
+            synchronized(lock) { activeCall = call }
+            // Offline mode came on between the check above and the call being
+            // held: cancelled here, as the collector would have.
+            if (offlineNow()) call.cancel()
+            call.execute().use { response ->
                 if (!response.isSuccessful) throw IOException("HTTP ${response.code} for ${model.fileName}")
                 val body = response.body ?: throw IOException("Empty body for ${model.fileName}")
                 val digest = MessageDigest.getInstance("SHA-256")
@@ -553,6 +577,8 @@ object AutomixModels {
             // partial file behind; only a verified model is ever kept.
             part.delete()
             throw e
+        } finally {
+            synchronized(lock) { activeCall = null }
         }
         if (!part.renameTo(target)) {
             part.delete()
