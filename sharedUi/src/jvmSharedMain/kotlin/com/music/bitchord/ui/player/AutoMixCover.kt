@@ -334,7 +334,7 @@ internal fun rememberAutoMixCover(
         cover.promotedFor(occurrence)?.let(art::noteDisplayedCover)
     }
     LaunchedEffect(feed, cover, gate) { feed?.collect { cover.update(it, gate) } }
-    AutoMixRevealClockEffect()
+    AutoMixRevealClockEffect(gate)
     return cover
 }
 
@@ -416,7 +416,7 @@ fun rememberMiniAutoMixArtwork(
     val gate = autoMixArtworkGate(mini = true)
     SideEffect { cover.bind(occurrence, null, feed?.value?.takeIf { gate.allows(it.generation) }) }
     LaunchedEffect(feed, cover, gate) { feed?.collect { cover.update(it, gate) } }
-    AutoMixRevealClockEffect()
+    AutoMixRevealClockEffect(gate)
 
     return { model, modifier ->
         // Fit, as the mini player's own cover is drawn: a non-square thumbnail
