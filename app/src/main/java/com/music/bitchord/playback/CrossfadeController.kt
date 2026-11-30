@@ -30,6 +30,7 @@ import com.music.bitchord.playback.loopmix.LoopMixRenderer
 import com.music.bitchord.playback.loopmix.LoopMixSession
 import com.music.bitchord.playback.loopmix.LoopPositionJump
 import com.music.bitchord.playback.loopmix.LoopRegion
+import com.music.bitchord.playback.smart.AutomixModels
 import com.music.bitchord.playback.smart.CrossfadeMode
 import com.music.bitchord.playback.smart.LoopMix
 import com.music.bitchord.playback.smart.FILTER_ECHO_AT
@@ -1425,6 +1426,9 @@ class CrossfadeController(
             fadeSeconds = fallbackSeconds,
             mode = CrossfadeMode.SMART,
             advanced = advanced,
+            // Read now, not from the analysis: models deleted since it was
+            // measured still leave it looking model-backed.
+            modelsReady = AutomixModels.readiness().ready,
         )
         // One line per distinct verdict rather than one per 250ms tick, so the
         // log says what the planner decided for this pair without burying it.
@@ -3022,6 +3026,7 @@ class CrossfadeController(
         player.skipSilenceEnabled -> "skip silence is on"
         SleepTimer.afterTrack.value -> "sleep timer"
         state.current != TrackAnalysisState.ANALYSED || state.next != TrackAnalysisState.ANALYSED -> "waiting on analysis"
+        !AutomixModels.readiness().ready -> "models missing"
         isSourceBacked(current) || isSourceBacked(next) -> "analysed off another recording"
         isUpgraded(current) || isUpgraded(next) -> "playing an upgraded copy"
         loopPortOf(player)?.supportsLoopMix != true -> "this output can't take it"
