@@ -30,7 +30,17 @@ struct Envelope {
 
   bool empty() const { return times.empty(); }
   float at(double time) const;
+  /** Whether a breakpoint lies strictly inside (from, to): a straight line across it would cut its corner. */
+  bool bendsWithin(double from, double to) const;
 };
+
+/**
+ * Fills [count] per-sample gains for frames [firstFrame, firstFrame + count) at
+ * [sampleRate]: a straight ramp between the span's ends, or, where a breakpoint
+ * falls inside the span, the envelope itself at every sample, so the deck sounds
+ * on the right side of the bend (an empty envelope is unity).
+ */
+void spanGains(const Envelope& gain, double firstFrame, int count, double sampleRate, float* out);
 
 /** RBJ biquad, transposed direct form II, two channels. */
 struct Biquad {

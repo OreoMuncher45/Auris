@@ -1633,7 +1633,7 @@
     <string name="show_best_part">Tombol Best Part</string>
     <string name="show_best_part_subtitle">Lompat ke bagian terbaik lagu: yang paling sering diputar ulang, atau reff-nya</string>
     <string name="automix_art_transition">Art transition</string>
-    <string name="automix_art_transition_subtitle">Smoothly blends cover art between tracks during AutoMix.</string>
+    <string name="automix_art_transition_subtitle">Smoothly blends cover art between tracks during AutoMix, in portrait.</string>
     <string name="automix_mini_art_transition">Mini-player art transition</string>
     <string name="automix_mini_art_transition_subtitle">Shows artwork transitions in the mini-player during AutoMix.</string>
     <string name="automix_model">Model Automix</string>

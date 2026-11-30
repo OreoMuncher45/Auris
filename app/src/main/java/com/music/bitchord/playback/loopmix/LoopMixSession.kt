@@ -4,6 +4,7 @@ import android.util.Log
 import com.music.bitchord.playback.audio.AudioBlock
 import com.music.bitchord.playback.smart.LoopMix
 import kotlin.math.abs
+import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.roundToLong
 
@@ -120,6 +121,30 @@ class LoopMixSession private constructor(
     companion object {
         private const val TAG = "BitChordLoopMix"
 
+        /**
+         * The release point, in deck samples, on the loop the renderer actually
+         * wraps: its whole-sample [start]..[end], not the exact one. The exact
+         * release is a whole number of exact loops (and a phase) past the exact
+         * start; taken over unchanged, after k wraps it sits up to k half-samples
+         * off the rounded loop's boundary, and the renderer plays a sliver of the
+         * loop's start again (or skips its end) before running on. Same wraps and
+         * phase, on the rounded loop.
+         */
+        internal fun releaseOnRoundedLoop(exactStart: Double, exactEnd: Double, exactRelease: Double, start: Long, end: Long): Double {
+            val exactLength = exactEnd - exactStart
+            val length = (end - start).toDouble()
+            if (exactLength <= 0.0 || length <= 0.0 || exactRelease < exactEnd) return exactRelease
+            val loops = (exactRelease - exactStart) / exactLength
+            var wraps = floor(loops)
+            var phase = loops - wraps
+            // On a boundary, up to rounding in the beat arithmetic: exactly on it.
+            if (phase > 1 - BOUNDARY_EPSILON) { wraps += 1; phase = 0.0 }
+            if (phase < BOUNDARY_EPSILON) phase = 0.0
+            return start + wraps * length + phase * length
+        }
+
+        private const val BOUNDARY_EPSILON = 1e-6
+
         /** Mix seconds into the mix at which the incoming player starts, silent. */
         const val STARTUP_LEAD = 0.5
 
@@ -207,7 +232,13 @@ class LoopMixSession private constructor(
                         regionStart = inRegion.start,
                         loopStart = samplesOf(inRegion, plan.inn.loopStart).roundToLong(),
                         loopEnd = samplesOf(inRegion, plan.inn.loopEnd).roundToLong(),
-                        releaseAt = samplesOf(inRegion, clock.inReleasePosition),
+                        releaseAt = releaseOnRoundedLoop(
+                            exactStart = samplesOf(inRegion, plan.inn.loopStart),
+                            exactEnd = samplesOf(inRegion, plan.inn.loopEnd),
+                            exactRelease = samplesOf(inRegion, clock.inReleasePosition),
+                            start = samplesOf(inRegion, plan.inn.loopStart).roundToLong(),
+                            end = samplesOf(inRegion, plan.inn.loopEnd).roundToLong(),
+                        ),
                         knotFrames = inKnotFrames,
                         knotPositions = inKnotPositions,
                         runOn = true,
