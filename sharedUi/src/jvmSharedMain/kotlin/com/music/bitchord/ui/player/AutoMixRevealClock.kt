@@ -7,6 +7,7 @@ import androidx.compose.runtime.withFrameNanos
 import com.music.bitchord.playback.AutoMixVisualPhase
 import com.music.bitchord.playback.AutoMixVisualState
 import kotlinx.coroutines.flow.collectLatest
+import kotlin.math.abs
 
 /**
  * A display-frame clock for the AutoMix reveal. The controller publishes the audio
@@ -47,10 +48,17 @@ internal object AutoMixRevealClock {
      */
     suspend fun tick(sampledAtNanos: Long) {
         while (true) {
-            val now = withFrameNanos { it.also { frame.longValue = it } }
+            val now = withFrameNanos { frameNanos ->
+                // Samples are stamped on System.nanoTime; a frame time on another base is not comparable.
+                sameClock(frameNanos, System.nanoTime()).also { frame.longValue = it }
+            }
             if (stale(sampledAtNanos, now)) return
         }
     }
+
+    /** [frameNanos] when it is on the [System.nanoTime] base of [systemNanos], else [systemNanos]. */
+    fun sameClock(frameNanos: Long, systemNanos: Long): Long =
+        if (abs(systemNanos - frameNanos) < SAME_CLOCK_NANOS) frameNanos else systemNanos
 
     /** Whether a sample taken at [sampledAtNanos] is too old to keep the clock running at [nowNanos]. */
     fun stale(sampledAtNanos: Long, nowNanos: Long): Boolean =
@@ -58,6 +66,9 @@ internal object AutoMixRevealClock {
 
     /** Twice the extrapolation cap: past this, the mask cannot move until a new sample. */
     private const val IDLE_NANOS = 250_000_000L
+
+    /** The same threshold as SAME_CLOCK_NANOS in PlayerLyrics.kt: a frame time this close to nanoTime is on its clock. */
+    private const val SAME_CLOCK_NANOS = 250_000_000L
 }
 
 /** Run the reveal's frame clock while a window is open. No recomposition per sample. */

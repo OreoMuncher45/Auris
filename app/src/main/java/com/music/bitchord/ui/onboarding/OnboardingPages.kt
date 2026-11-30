@@ -1137,7 +1137,7 @@ internal fun DoneStep(
         Spacer(Modifier.height(20.dp))
         Text(
             text = "Auris is built for people who can hear the difference. Put on something with a real " +
-                "master and open the Automix panel.",
+                "master and turn on Automix in Settings → Playback.",
             color = Onb.Subtitle,
             fontSize = 13.sp,
             lineHeight = 18.sp,

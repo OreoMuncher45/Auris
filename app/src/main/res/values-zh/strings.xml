@@ -1632,10 +1632,10 @@
     <string name="download_liked_songs_subtitle">下载你喜欢的音乐，以及今后你喜欢的每首歌曲</string>
     <string name="show_best_part">Best Part 按钮</string>
     <string name="show_best_part_subtitle">跳到歌曲最精彩的部分：重播次数最多的部分或副歌</string>
-    <string name="automix_art_transition">Art transition</string>
-    <string name="automix_art_transition_subtitle">Smoothly blends cover art between tracks during AutoMix.</string>
-    <string name="automix_mini_art_transition">Mini-player art transition</string>
-    <string name="automix_mini_art_transition_subtitle">Shows artwork transitions in the mini-player during AutoMix.</string>
+    <string name="automix_art_transition">封面过渡</string>
+    <string name="automix_art_transition_subtitle">AutoMix 期间在曲目之间平滑融合封面（竖屏）。</string>
+    <string name="automix_mini_art_transition">迷你播放器封面过渡</string>
+    <string name="automix_mini_art_transition_subtitle">AutoMix 期间在迷你播放器中显示封面过渡。</string>
     <string name="automix_model">Automix 模型</string>
     <string name="automix_models_downloading">正在下载 Automix（%1$d MB）… %2$d%%。完成前歌曲将使用普通淡入淡出。</string>
     <string name="automix_model_missing">尚未下载。开启 Automix 时会自动下载，也可以现在下载。</string>
