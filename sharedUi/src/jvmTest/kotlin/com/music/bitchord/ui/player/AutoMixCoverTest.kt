@@ -278,6 +278,16 @@ class AutoMixCoverTest {
         assertNull(other.before(next))
     }
 
+    @Test
+    fun aMiniCoverLoadedThroughTheYouTubeFallbackIsStillThisModels() {
+        val sd = "https://i.ytimg.com/vi/abc/sddefault.jpg"
+        assertTrue(answersModel(sd, sd))
+        assertTrue(answersModel(sd, "https://i.ytimg.com/vi/abc/hqdefault.jpg"))
+        // Another track's cover, or another model's fallback, is stale.
+        assertFalse(answersModel(sd, "https://i.ytimg.com/vi/xyz/hqdefault.jpg"))
+        assertFalse(answersModel("https://example.com/a.jpg", "https://i.ytimg.com/vi/abc/hqdefault.jpg"))
+    }
+
     private fun cover(key: MemoryCache.Key?) = DecodedAutoMixCover(cover().image, key)
 
     private fun cover() = DecodedAutoMixCover(object : Image {

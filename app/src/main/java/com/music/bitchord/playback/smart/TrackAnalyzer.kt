@@ -2520,15 +2520,35 @@ internal fun mergeVocalMasks(
 internal fun headAttemptKey(trackId: String, renditionKey: String): String = "$trackId|$renditionKey"
 
 internal class ModellessResults {
-    /** [headPrefix] is set for a head result: the prefix [TrackAnalyzer]'s head claim holds. */
-    private class Entry(val analysis: TrackAnalysis, val copyKey: String?, val headPrefix: Long? = null)
+    /**
+     * [headPrefix] is set for a head result: the prefix [TrackAnalyzer]'s head claim holds.
+     * [replacedHead] is the claim (attempt key, prefix) of a model-less head result this
+     * one replaced: given back with it, or that head stays claimed once both are gone.
+     */
+    private class Entry(
+        val analysis: TrackAnalysis,
+        val copyKey: String?,
+        val headPrefix: Long? = null,
+        val replacedHead: Pair<String, Long>? = null,
+    )
 
     private val entries = ConcurrentHashMap<String, Entry>()
 
     fun isEmpty(): Boolean = entries.isEmpty()
 
     fun record(trackId: String, analysis: TrackAnalysis, copyKey: String?) {
-        entries[trackId] = Entry(analysis, copyKey)
+        entries.compute(trackId) { _, old ->
+            // A model-less head result replaced by this whole-track one hands
+            // its claim on: given back when this one goes.
+            val head = old?.let { prior ->
+                if (prior.headPrefix != null && prior.copyKey != null) {
+                    headAttemptKey(trackId, prior.copyKey) to prior.headPrefix
+                } else {
+                    prior.replacedHead
+                }
+            }
+            Entry(analysis, copyKey, replacedHead = head)
+        }
     }
 
     /** A provisional head result read off [copyKey]'s first [prefix] bytes. */
@@ -2558,6 +2578,7 @@ internal class ModellessResults {
             if (entry.headPrefix != null && entry.copyKey != null) {
                 headAttempts?.remove(headAttemptKey(trackId, entry.copyKey), entry.headPrefix)
             }
+            entry.replacedHead?.let { (key, prefix) -> headAttempts?.remove(key, prefix) }
             null
         }
     }
@@ -2591,6 +2612,8 @@ internal class ModellessResults {
             // Whatever kind of result it was, the provisional mark went with
             // it: a whole-track result can carry one too.
             provisional.remove(trackId)
+            // And a model-less head result it replaced gives its claim back.
+            entry.replacedHead?.let { (key, prefix) -> headAttempts.remove(key, prefix) }
             val key = entry.copyKey ?: continue
             measured.remove(trackId, key)
             if (entry.headPrefix != null) {
