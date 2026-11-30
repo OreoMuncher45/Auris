@@ -3999,7 +3999,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                             )
                         }
                     } else {
-                        YtMusicRepository.searchPage(request.query, request.filter)
+                        // Signed as the listener it was asked as, as its
+                        // continuations are: one who took over while the
+                        // session scope was being set up never sends it.
+                        request.ticket.bound { YtMusicRepository.searchPage(request.query, request.filter) }
                     }
                 // A search that has been superseded shouldn't land on screen,
                 // whether it succeeded or failed.
