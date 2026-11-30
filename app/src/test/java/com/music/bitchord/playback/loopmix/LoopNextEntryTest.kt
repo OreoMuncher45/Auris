@@ -37,4 +37,17 @@ class LoopNextEntryTest {
         assertFalse(LoopNextEntry.stillArmed(Player.REPEAT_MODE_OFF, null, armed, samePlayable))
         assertFalse(LoopNextEntry.stillArmed<Entry>(Player.REPEAT_MODE_OFF, armed, null, samePlayable))
     }
+
+    @Test
+    fun `a queue edit disarms an armed loop at once, settles a running one, and leaves an append alone`() {
+        val e = LoopNextEntry
+        // Before the takeover: disarmed, the song plays on untouched.
+        assertTrue(e.onQueueEdit(running = false, tookOver = false, handedOff = false, stillArmed = false) == LoopNextEntry.EditVerdict.DISARM)
+        // The sink took over between ticks, or the mix runs: settled at the mix's position.
+        assertTrue(e.onQueueEdit(running = false, tookOver = true, handedOff = false, stillArmed = false) == LoopNextEntry.EditVerdict.SETTLE)
+        assertTrue(e.onQueueEdit(running = true, tookOver = true, handedOff = false, stillArmed = false) == LoopNextEntry.EditVerdict.SETTLE)
+        // An append that leaves the armed entry next, or after the handoff: nothing.
+        assertTrue(e.onQueueEdit(running = false, tookOver = false, handedOff = false, stillArmed = true) == LoopNextEntry.EditVerdict.KEEP)
+        assertTrue(e.onQueueEdit(running = true, tookOver = true, handedOff = true, stillArmed = false) == LoopNextEntry.EditVerdict.KEEP)
+    }
 }

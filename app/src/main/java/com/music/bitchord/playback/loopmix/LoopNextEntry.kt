@@ -17,4 +17,19 @@ internal object LoopNextEntry {
      */
     fun <T : Any> stillArmed(repeatMode: Int, liveNext: T?, armed: T?, samePlayable: (T, T) -> Boolean): Boolean =
         repeatMode != Player.REPEAT_MODE_ONE && liveNext != null && armed != null && samePlayable(armed, liveNext)
+
+    enum class EditVerdict { KEEP, DISARM, SETTLE }
+
+    /**
+     * What a queue edit does to a loop mix in flight, decided in the edit's own
+     * callback: nothing while the armed entry is still next (an append) or once
+     * the incoming song has the session; disarmed, with the song untouched,
+     * before the outgoing sink takes over; settled onto the playing song at the
+     * mix's position once it has (the decks are for the entry that moved).
+     */
+    fun onQueueEdit(running: Boolean, tookOver: Boolean, handedOff: Boolean, stillArmed: Boolean): EditVerdict = when {
+        handedOff || stillArmed -> EditVerdict.KEEP
+        running || tookOver -> EditVerdict.SETTLE
+        else -> EditVerdict.DISARM
+    }
 }
