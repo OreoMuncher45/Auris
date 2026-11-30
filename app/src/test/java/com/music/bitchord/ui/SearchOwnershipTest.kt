@@ -242,4 +242,22 @@ class SearchOwnershipTest {
         assertFalse(stale.owns(ticket))
         assertTrue(shouldReissueSearch(stale.owns(ticket), stale.isNewest(ticket)))
     }
+
+    @Test
+    fun `clearing the field supersedes a first page still in flight, and it is not reissued`() {
+        val ticket = ownership.issue(SearchFilter.LIBRARY)
+        ownership.supersede() // onQueryChange("")
+        assertFalse(ownership.owns(ticket))
+        assertFalse(ownership.isNewest(ticket))
+        assertFalse(shouldReissueSearch(ownership.owns(ticket), ownership.isNewest(ticket)))
+    }
+
+    @Test
+    fun `sign-out with a blank field leaves a cleared field's late answer unowned`() {
+        val ticket = ownership.issue(SearchFilter.LIBRARY)
+        ownership.supersede() // field cleared
+        listenerChanged() // sign-out, blank-query branch supersedes again
+        assertFalse(ownership.owns(ticket))
+        assertFalse(ownership.isNewest(ticket))
+    }
 }

@@ -3708,6 +3708,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             typingSignInShown = false
             _suggestions.value = emptyList()
             _typeaheadResults.value = emptyList()
+            // A first page still in flight must not land on the cleared field.
+            searchOwnership.supersede()
             _results.value = null
             // The list is about to switch from search results to recent
             // searches (or the empty state) — without this it can keep
@@ -3952,6 +3954,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             // so it is asked again below.
             searchOwnership.supersede()
             lastSearchRequest = null
+            searchSession = null
+            _searchLoadingMore.value = false
+            _results.value = null
             return
         }
         searchSession = null
