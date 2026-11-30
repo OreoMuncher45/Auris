@@ -282,6 +282,21 @@ class AutoMixCoverTest {
     }
 
     @Test
+    fun aMiniCoverPassedOnBeforeTheFirstMixSampleIsStillTheOutgoingCover() {
+        val shared = cover()
+        val mini = DisplayedMiniCovers()
+        mini.remember(outgoing, shared, "art-url", visual = null)
+        // The incoming row keeps the painter before the collector sees MIXING.
+        mini.follow(incoming, "art-url")
+        assertSame(shared, mini.before(visual))
+        // Pixels decoded during the mix are never the outgoing cover, even once passed on.
+        val during = DisplayedMiniCovers()
+        during.remember(outgoing, shared, "art-url", visual = visual)
+        during.follow(incoming, "art-url")
+        assertNull(during.before(visual))
+    }
+
+    @Test
     fun aMiniCoverLoadedThroughTheYouTubeFallbackIsStillThisModels() {
         val sd = "https://i.ytimg.com/vi/abc/sddefault.jpg"
         assertTrue(answersModel(sd, sd))

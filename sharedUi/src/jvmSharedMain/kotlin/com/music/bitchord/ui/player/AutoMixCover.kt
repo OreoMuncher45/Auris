@@ -361,7 +361,12 @@ internal class DisplayedMiniCovers {
     fun before(visual: AutoMixVisualState): DecodedAutoMixCover? =
         latest.eligibleFor(visual)
             // The new row may report a success before the collector sees the mix.
-            ?: previous.eligibleFor(visual).takeIf { latest?.decodedDuring == visual.generation }
+            ?: previous.eligibleFor(visual).takeIf {
+                // Or the pixels follow() passed on to the incoming row: they are
+                // still this pre-mix frame, which is excluded above if decoded in the mix.
+                val next = latest
+                next?.decodedDuring == visual.generation || next?.cover === previous?.cover
+            }
 
     private fun Frame?.eligibleFor(visual: AutoMixVisualState): DecodedAutoMixCover? =
         this?.takeIf { it.occurrence == visual.outgoing.identity && it.decodedDuring != visual.generation }?.cover
