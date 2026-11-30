@@ -209,4 +209,40 @@ class ModellessResultsTest {
         assertSame(whole, withCarriedHead(whole, head.copy(modelless = true), provisional = true, sameCopy = true))
         assertSame(whole, withCarriedHead(whole, head, provisional = true, sameCopy = false))
     }
+
+    @Test
+    fun `a result a model failed on stays for its generation and is redone in the next`() {
+        val modelless = ModellessResults()
+        val failed = analysis("a")
+        val results = cacheOf("a" to failed)
+        val tried = mutableSetOf("a#hifi")
+        val measured = mutableMapOf("a" to "a#hifi")
+        modelless.record("a", failed, "a#hifi", failedIn = 3)
+
+        // Same generation: would only fail again, so it stays.
+        modelless.drop(results, tried, measured, mutableSetOf(), mutableMapOf(), generation = 3)
+        assertSame(failed, results["a"])
+        assertFalse(modelless.isEmpty())
+
+        // The pair was deleted and downloaded anew: redone.
+        modelless.drop(results, tried, measured, mutableSetOf(), mutableMapOf(), generation = 5)
+        assertFalse(results.containsKey("a"))
+        assertTrue(tried.isEmpty())
+        assertTrue(modelless.isEmpty())
+    }
+
+    @Test
+    fun `a head a model failed on gives its claim back only in the next generation`() {
+        val modelless = ModellessResults()
+        val head = analysis("a")
+        val results = cacheOf("a" to head)
+        val headAttempts = mutableMapOf(headAttemptKey("a", "a#analysis") to 400_000L)
+        modelless.recordHead("a", head, "a#analysis", 400_000L, failedIn = 2)
+
+        modelless.drop(results, mutableSetOf(), mutableMapOf(), mutableSetOf("a"), headAttempts, generation = 2)
+        assertEquals(1, headAttempts.size)
+
+        modelless.drop(results, mutableSetOf(), mutableMapOf(), mutableSetOf("a"), headAttempts, generation = 3)
+        assertTrue(headAttempts.isEmpty())
+    }
 }
