@@ -583,6 +583,7 @@ private fun phraseBarPlan(
     phraseBars: Int,
     mixAnchor: Double,
     advanced: Boolean,
+    modelsReady: Boolean = true,
 ): TransitionPlan? {
     val outgoingBpm = analysis.bpm.orZero()
     if (outgoingBpm < MIN_BPM || outgoingBpm > MAX_BPM) return null
@@ -652,7 +653,7 @@ private fun phraseBarPlan(
 
     // Tempo handling mirrors the adaptive blend: fold the incoming tempo into
     // the outgoing octave and stretch only what the stretch window can meet.
-    val policy = assessTransitionTier(analysis, nextAnalysis, advanced)
+    val policy = assessTransitionTier(analysis, nextAnalysis, advanced, modelsReady)
     val beatmatched = policy.tier == TransitionTier.BEATMATCHED
     val nextBpm = nextAnalysis.bpm.orZero()
     val alignedIncomingBpm = alignTempoOctave(outgoingBpm, nextBpm)
@@ -1027,8 +1028,9 @@ fun planWsolaTransition(
     duration: Double = 0.0,
     nextDuration: Double = 0.0,
     advanced: Boolean = false,
+    modelsReady: Boolean = true,
 ): WsolaPlanResult {
-    val policy = assessTransitionTier(analysis, nextAnalysis, advanced)
+    val policy = assessTransitionTier(analysis, nextAnalysis, advanced, modelsReady)
     if (policy.tier != TransitionTier.BEATMATCHED) {
         return WsolaPlanResult.Refused(policy.reasons.firstOrNull() ?: "policy")
     }
@@ -1216,6 +1218,7 @@ private fun phraseSwitch(
     length: Double,
     nextLength: Double,
     advanced: Boolean,
+    modelsReady: Boolean,
 ): TransitionPlan? {
     if (!harmonicallyCompatible(trustedKey(analysis), trustedKey(nextAnalysis))) return null
 
@@ -1225,6 +1228,7 @@ private fun phraseSwitch(
         duration = length,
         nextDuration = nextLength,
         advanced = advanced,
+        modelsReady = modelsReady,
     ) as? WsolaPlanResult.Planned ?: return null
     // The incoming song is slowed by at most 10% and sped up by at most 25%;
     // the audible outgoing song is never retimed. A phrase switch that needs
@@ -1548,6 +1552,8 @@ private fun analysisReadyForTrack(analysis: TrackAnalysis, track: TransitionTrac
  *   played through in order, which is the sole case that earns a gapless
  *   handoff instead of a mix.
  * @param currentTime the outgoing track's playhead, in seconds.
+ * @param modelsReady whether both Automix models are on disk now; without them the
+ *   plan is a plain crossfade whatever the stored analyses say.
  * @param advanced Advanced Automix: length from how well the pair agrees and
  *   how energetic the join is, edges on whole bars and downbeats, speed-ups
  *   of up to 10% to beat-match, an echo out where the outgoing track leaves
@@ -1574,6 +1580,7 @@ fun planTransition(
     albumSequential: Boolean = false,
     advanced: Boolean = false,
     phraseBars: Int = 0,
+    modelsReady: Boolean = true,
 ): TransitionPlan = planTransitionInner(
     analysis = analysis,
     nextAnalysis = nextAnalysis,
@@ -1587,6 +1594,7 @@ fun planTransition(
     albumSequential = albumSequential,
     advanced = advanced,
     phraseBars = phraseBars,
+    modelsReady = modelsReady,
 )
 
 private fun planTransitionInner(
@@ -1602,6 +1610,7 @@ private fun planTransitionInner(
     albumSequential: Boolean = false,
     advanced: Boolean = false,
     phraseBars: Int = 0,
+    modelsReady: Boolean = true,
 ): TransitionPlan {
     val length = max(duration.orZero(), trackDurationSeconds(currentTrack))
     val playbackTime = max(0.0, currentTime.orZero())
@@ -1668,7 +1677,7 @@ private fun planTransitionInner(
             preferredMixAnchor
         }
 
-    val policy = assessTransitionTier(analysis, nextAnalysis, advanced)
+    val policy = assessTransitionTier(analysis, nextAnalysis, advanced, modelsReady)
     if (policy.tier == TransitionTier.PLAIN_CROSSFADE) {
         val plainNextLength = max(nextAnalysis.duration.orZero(), trackDurationSeconds(nextTrack))
         // The skip limit holds here too: a late audible start is no reason
@@ -1753,6 +1762,7 @@ private fun planTransitionInner(
             phraseBars = phraseBars,
             mixAnchor = mixAnchor,
             advanced = advanced,
+            modelsReady = modelsReady,
         )?.takeIf { plan ->
             // A measured cue past the skip limit is not this phrase any more once
             // capped: the adaptive plan takes the pair instead.
@@ -1774,7 +1784,7 @@ private fun planTransitionInner(
         }
     }
 
-    phraseSwitch(analysis, nextAnalysis, length, nextLength, advanced)
+    phraseSwitch(analysis, nextAnalysis, length, nextLength, advanced, modelsReady)
         // Scored on its own cue: one the skip cap would move describes audio
         // that will not play, so the adaptive plan (capped first) takes it.
         ?.takeIf { playbackTime < it.transitionEnd && it.incomingCueTime <= latestIncomingCue(nextLength) }

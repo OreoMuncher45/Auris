@@ -363,6 +363,17 @@ class LoopMixTest {
     }
 
     @Test
+    fun aModellessAnalysisOnEitherSideGetsNoLoopMix() {
+        val out = analysis(120.0, 200.0)
+        val inn = analysis(120.0, 180.0)
+        assertNotNull(LoopMix.plan(out, 200.0, inn, 180.0, 0.0, clear, clear))
+        val why = StringBuilder()
+        assertNull(LoopMix.plan(out.copy(modelless = true), 200.0, inn, 180.0, 0.0, clear, clear, why = why))
+        assertEquals("models missing", why.toString())
+        assertNull(LoopMix.plan(out, 200.0, inn.copy(modelless = true), 180.0, 0.0, clear, clear))
+    }
+
+    @Test
     fun musicVideosGetNoLoopMixOnEitherSide() {
         val out = analysis(120.0, 200.0)
         val inn = analysis(120.0, 180.0)

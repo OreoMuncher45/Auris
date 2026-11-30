@@ -510,6 +510,12 @@ fun assessTransitionTier(
     nextAnalysis: TrackAnalysis,
     /** Advanced Automix: the same stretch window as classic ([stretchReachable]); kept for callers. */
     advanced: Boolean = false,
+    /**
+     * Whether both Automix models are on disk now. An analysis measured with
+     * them outlives their deletion, so its own [TrackAnalysis.modelless] flag
+     * cannot say; false holds every pair to a plain crossfade.
+     */
+    modelsReady: Boolean = true,
 ): TransitionPolicyVerdict {
     val outgoingBpm = analysis.bpm.orZero()
     val incomingBpm = nextAnalysis.bpm.orZero()
@@ -525,6 +531,12 @@ fun assessTransitionTier(
     if (incomingBpm < MIN_BPM || incomingBpm > MAX_BPM) reasons += "incoming-tempo"
     if (reasons.isNotEmpty()) {
         return TransitionPolicyVerdict(TransitionTier.PLAIN_CROSSFADE, reasons, floorConfidence)
+    }
+
+    // Without the models a grid is a DSP estimate, and AutoMix plays plain
+    // crossfades until they arrive: no filter mix built on that estimate.
+    if (!modelsReady || analysis.modelless || nextAnalysis.modelless) {
+        return TransitionPolicyVerdict(TransitionTier.PLAIN_CROSSFADE, listOf("models-missing"), floorConfidence)
     }
 
     if (outgoingConfidence < MIN_DJ_CONFIDENCE && incomingConfidence < MIN_DJ_CONFIDENCE) {

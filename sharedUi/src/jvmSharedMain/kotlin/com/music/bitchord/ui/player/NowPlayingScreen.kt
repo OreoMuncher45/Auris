@@ -1103,6 +1103,31 @@ private fun tabletSizedPlayer(windowWidth: Dp): Boolean =
 fun landscapePlayerAvailable(windowWidth: Dp, windowHeight: Dp): Boolean =
     windowWidth > windowHeight && windowWidth >= LANDSCAPE_PLAYER_MIN_WIDTH
 
+/**
+ * Whether the player shows a Canvas clip now: beside the cover in landscape; in
+ * portrait as the banner or in the sleeve, until the collapse passes half —
+ * past that the banner, though still mounted, has faded to nothing.
+ */
+internal fun canvasOnScreen(
+    hasCanvas: Boolean,
+    /**
+     * Whether the clip has drawn its first frame. Until then the still cover
+     * is what shows (the sleeve stands in for it), and its reveal must run; a
+     * clip that stalls or fails to load would otherwise cost the generation
+     * its reveal.
+     */
+    rendered: Boolean,
+    landscape: Boolean,
+    heroMode: Boolean,
+    heroClipMounted: Boolean,
+    collapsePastHalf: Boolean,
+): Boolean = when {
+    !hasCanvas || !rendered -> false
+    landscape -> true
+    heroMode -> heroClipMounted && !collapsePastHalf
+    else -> !collapsePastHalf
+}
+
 /** How long the player stands under the lyrics untouched before standing down. */
 internal const val LYRICS_CONTROLS_IDLE_MS = 5_000L
 /** Default Spotify Canvas delay before its optional automatic collapse. */
@@ -1834,6 +1859,12 @@ fun NowPlayingScreen(
     // never fires again. Keyed on the cover there is nothing to reset: the
     // bitmap really is still loaded, so the state stays true.
     val art = rememberPlayerArtwork(remoteArt, artPx)
+    // Automix's artwork transition: the next cover spreads over this one in
+    // step with the audio blend, when the listener has it switched on. See
+    // [AutoMixCoverState].
+    val coverEntry = remember(song.videoId, song.queueEntryId, queue, queueIndex) {
+        coverOccurrence(song, queue, queueIndex)
+    }
     // Sticky, unlike [PlayerArtwork.loaded]: the banner is the shape of the player rather
     // than a property of the track in it. Waiting on each new cover would
     // collapse the banner into a card and blow it back out on every skip —
@@ -1891,6 +1922,25 @@ fun NowPlayingScreen(
         heroClipMounted?.source == CanvasSource.SPOTIFY
     val clipPortrait = !clipFullscreen &&
         heroClipMounted != null && canvasAspect > 0f && canvasAspect < 1f
+
+    // A reveal stands down only for a Canvas actually on screen: landscape
+    // shows any clip beside the cover; portrait shows it as the banner while
+    // that is mounted (see [heroClipMounted]) or in the sleeve until the
+    // collapse passes half. A clip the lyrics or queue panel has unmounted
+    // leaves the still cover, which reveals as usual.
+    val canvasDisplayed = canvasOnScreen(
+        hasCanvas = canvas != null,
+        rendered = clipState.rendered,
+        landscape = landscapePlayerAvailable(windowWidth, windowHeight),
+        heroMode = heroMode,
+        heroClipMounted = heroClipMounted != null,
+        collapsePastHalf = collapse.pastHalf,
+    )
+    val autoMixGate = autoMixStillArtworkGate(coverEntry, canvasShown = canvasDisplayed)
+    val autoMixCover = rememberAutoMixCover(coverEntry, art, autoMixGate)
+    val autoMixFrames: () -> AutoMixCoverFrames? = remember(autoMixCover, coverEntry, autoMixGate) {
+        { autoMixCover.framesFor(coverEntry, autoMixGate) }
+    }
 
     // The ink follows the sleeve's secondary colour, lightened or deepened by
     // how bright the cover is. The backdrop keeps the artwork's own colours,
@@ -2381,13 +2431,18 @@ fun NowPlayingScreen(
                 lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
         }
     }
+    // Only the portrait sleeve draws the reveal: landscape keeps its slide.
+    val trackMotionAllowed: () -> Boolean = remember(trackMotionVisible, autoMixCover, landscape) {
+        { TrackMotionVeto.allows(trackMotionVisible(), landscape, autoMixCover::holdsCover) }
+    }
     val trackCoverLoaded: () -> Boolean = remember(art) { { art.loaded } }
     SideEffect {
         trackMotion.widthPx = with(density) { windowWidth.toPx() }
         trackMotion.banner = heroMode && !landscape
         trackMotion.reduced = reduceAnimation
         trackMotion.hasNext = hasNext
-        trackMotion.canAnimate = trackMotionVisible
+        // A track change the Automix reveal is drawing needs no slide of its own.
+        trackMotion.canAnimate = trackMotionAllowed
         trackMotion.coverLoaded = trackCoverLoaded
     }
     LaunchedEffect(song.videoId, queueIndex) { trackMotion.onTrackChanged(song.videoId, queueIndex) }
@@ -3221,6 +3276,7 @@ fun NowPlayingScreen(
                     song = song,
                     spotifyChromeAlpha = { spotifyChromeAlpha },
                     onDismissBandTop = { measures.dismissBandTop = it },
+                    autoMixFrames = autoMixFrames,
                     bestPart = { pillModifier ->
                         BestPartPill(
                             song = song,

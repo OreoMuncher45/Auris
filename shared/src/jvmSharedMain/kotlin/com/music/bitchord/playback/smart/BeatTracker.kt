@@ -52,14 +52,21 @@ class BeatTracker(
      *
      * A path rather than a [Context]: this is the only thing the tracker ever
      * wanted the platform for, and each application already knows how to put
-     * its own copy of the weights somewhere readable — unpacked from the APK on
-     * Android (the build bundles the model and on-demand download is off, so an
-     * offline first run that finds no model points at the bundled asset), from
-     * the jar's resources on the desktop.
+     * its own copy of the weights somewhere readable — downloaded into
+     * `filesDir` on first use on Android (AutomixModels; until both models are
+     * there the path throws, so there is no grid and beat analysis stays off),
+     * from the jar's resources on the desktop.
      */
     private val modelPath: () -> String,
     /** How many threads inference may use; the beat and downbeat pass is the expensive one. */
     private val inferenceThreads: () -> Int,
+    /**
+     * Told when the model could not be used: its session would not open, or
+     * inference on it threw (not a run that found nothing usable, which is an
+     * answer). Lets the caller keep that pass from being taken for a
+     * model-backed one.
+     */
+    private val onUnavailable: (Throwable) -> Unit = {},
 ) {
 
     /** A tracked grid on the analysed audio's own timeline, in seconds. */
@@ -114,7 +121,10 @@ class BeatTracker(
                         session = it
                         sessionThreads = threads
                     }
-            }.onFailure { AnalysisLog.warn("Beat model unavailable; falling back to no grid", it) }
+            }.onFailure {
+                AnalysisLog.warn("Beat model unavailable; falling back to no grid", it)
+                onUnavailable(it)
+            }
                 .getOrNull()
         }
     }
@@ -242,7 +252,10 @@ class BeatTracker(
             start += stride
         }
         true
-    }.onFailure { AnalysisLog.warn("Beat inference failed", it) }.getOrDefault(false)
+    }.onFailure {
+            AnalysisLog.warn("Beat inference failed", it)
+            onUnavailable(it)
+        }.getOrDefault(false)
 
     fun release() {
         synchronized(lock) {

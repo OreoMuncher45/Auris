@@ -32,9 +32,10 @@ class AnalysisStoreEntryTest {
             store.save("t", analysis())
             val file = directory.walkTopDown().single { it.isFile && it.name.endsWith(".json") }
             // As a schema-3 build wrote it, its mask rounded straight across the threshold.
+            val version = Regex("\"version\"\\s*:\\s*\\d+")
             val text = file.readText()
-            check("\"version\":4" in text)
-            file.writeText(text.replace("\"version\":4", "\"version\":3"))
+            check(version in text)
+            file.writeText(text.replaceFirst(version, "\"version\":3"))
 
             assertNull(AnalysisStore { directory }.load("t"))
             assertFalse(file.exists())
