@@ -4119,10 +4119,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                             )
                         }
                     } else {
-                        // Signed as the listener it was asked as, as its
-                        // continuations are: one who took over while the
-                        // session scope was being set up never sends it.
-                        request.ticket.bound { YtMusicRepository.searchPage(request.query, request.filter) }
+                        // Signed as the listener it was asked as: one who took
+                        // over while the session scope was being set up never
+                        // sends it. Recoverably, unlike its continuations: a
+                        // stale session is refreshed for that same listener and
+                        // the search reissued, rather than shown as an error.
+                        request.ticket.boundRecoverably { YtMusicRepository.searchPage(request.query, request.filter) }
                     }
                 // A search that has been superseded shouldn't land on screen,
                 // whether it succeeded or failed.
