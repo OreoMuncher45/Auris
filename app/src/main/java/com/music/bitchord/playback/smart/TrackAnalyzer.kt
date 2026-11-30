@@ -76,6 +76,13 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
      */
     private val modelOpenFailures = java.util.concurrent.atomic.AtomicInteger()
 
+    /**
+     * The vocal model's failures, counted apart: the beat grid comes from the
+     * beat model alone, so a vocal failure costs the pass its vocal mask (and
+     * its place in the store), not its beat match.
+     */
+    private val vocalOpenFailures = java.util.concurrent.atomic.AtomicInteger()
+
     private val tracker = BeatTracker(
         modelPath = {
             java.io.File(context.filesDir, BeatTracker.RETIRED_MODEL_ASSET).delete()
@@ -93,7 +100,7 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
             AutomixModels.path(AutomixModels.VOCALS)
         },
         inferenceThreads = { AppSettings.automixPerformanceMode.value.inferenceThreads },
-        onUnavailable = { modelOpenFailures.incrementAndGet() },
+        onUnavailable = { vocalOpenFailures.incrementAndGet() },
     )
 
     init {
@@ -734,7 +741,7 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
                     // new grid with the old copy's key or the other way round.
                     val whole = outcome.analysis?.let { keepHeadGrid(trackId, it, measuredOn) }
                         ?.copy(measuredOn = measuredOn)
-                        ?.let { if (outcome.withoutModels) it.withoutBeatMatch() else it }
+                        ?.let { if (outcome.withoutModels && !outcome.keepsBeatMatch) it.withoutBeatMatch() else it }
                     if (whole != null) {
                         // The release check and the publish are one step that
                         // release() also takes, so nothing is published once it
@@ -820,12 +827,14 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
                     // way to a model pass on the same bytes once they arrive.
                     val modelsBefore = modelReadiness()
                     val opensBefore = modelOpenFailures.get()
+                    val vocalOpensBefore = vocalOpenFailures.get()
                     val head = analyzeHead(trackId, analysisUri, durationSeconds, headRendition!!, playingUri = uri)
                     if (head != null) {
                         // Classified before the lock: it may read a model file
                         // that changed, and a playback request waits on the lock.
-                        val models = passModels(modelsBefore, opensBefore)
-                        val withModels = models == PassModels.WITH
+                        val models = passModels(modelsBefore, opensBefore, vocalOpensBefore)
+                        // The beat model ran: a vocal failure alone keeps the grid's beat match.
+                        val beatModel = models == PassModels.WITH || models == PassModels.VOCAL_FAILED
                         synchronized(publishing) {
                             if (released) return@execute
                             provisional.add(trackId)
@@ -833,7 +842,7 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
                             // The very object published, so the model-less record's
                             // identity check matches what the cache holds.
                             val published = head.copy(measuredOn = headRendition.key)
-                                .let { if (withModels) it else it.withoutBeatMatch() }
+                                .let { if (beatModel) it else it.withoutBeatMatch() }
                             // Its claim, so an eviction can hand it back: see [forget].
                             headClaims.record(trackId, attemptKey(trackId, headRendition.key), headRendition.cachedPrefix)
                             remember(trackId, published)
@@ -843,7 +852,7 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
                             when (models) {
                                 PassModels.WITHOUT_FILES ->
                                     modelless.recordHead(trackId, published, headRendition.key, headRendition.cachedPrefix)
-                                PassModels.MODEL_FAILED ->
+                                PassModels.MODEL_FAILED, PassModels.VOCAL_FAILED ->
                                     modelless.recordHead(
                                         trackId, published, headRendition.key, headRendition.cachedPrefix,
                                         // The generation the pass was classified in.
@@ -1440,6 +1449,8 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
          * in (not the one when it is published, which a new pair may have moved).
          */
         val failedIn: Int? = null,
+        /** With [withoutModels]: only the vocal model failed, so the beat model's grid keeps its beat match. */
+        val keepsBeatMatch: Boolean = false,
         /** A window of the model pass ran out of memory: the result lacks what it would have measured. */
         val incomplete: Boolean = false,
     )
@@ -1670,6 +1681,7 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
         // leave some windows without them.
         val modelsBefore = modelReadiness()
         val opensBefore = modelOpenFailures.get()
+        val vocalOpensBefore = vocalOpenFailures.get()
         val regions = ArrayList<Region>()
         // Latched, like Pass 1's: [stopped] clears again once the player has the
         // codec back, so read afterwards it can say "not stopped" about a window
@@ -1697,11 +1709,12 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
         if (abort.poll()) return interrupted()
         // A delete and a fresh download inside the pass read as ready on both
         // sides; the generation says the windows between ran without them.
-        val models = passModels(modelsBefore, opensBefore)
+        val models = passModels(modelsBefore, opensBefore, vocalOpensBefore)
         val withoutModels = models != PassModels.WITH
+        val keepsBeatMatch = models == PassModels.VOCAL_FAILED
         val redoWhenReady = models == PassModels.WITHOUT_FILES
         // A failure needs the same generation before and after the pass.
-        val failedIn = if (models == PassModels.MODEL_FAILED) modelsBefore.generation else null
+        val failedIn = if (models == PassModels.MODEL_FAILED || models == PassModels.VOCAL_FAILED) modelsBefore.generation else null
 
         val beats = seamBeats(regions)
         val headSide = beatSide(beats, 0.0, headEnd)
@@ -1725,6 +1738,7 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
                 withoutModels = withoutModels,
                 redoWhenReady = redoWhenReady,
                 failedIn = failedIn,
+                keepsBeatMatch = keepsBeatMatch,
                 incomplete = windowOutOfMemory,
             )
             Log.d(TAG, "Analysed $trackId head and tail only: bpm=${grid.bpm} conf=${grid.beatConfidence}")
@@ -1751,6 +1765,7 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
                 withoutModels = withoutModels,
                 redoWhenReady = redoWhenReady,
                 failedIn = failedIn,
+                keepsBeatMatch = keepsBeatMatch,
                 incomplete = windowOutOfMemory,
             )
         }
@@ -1819,6 +1834,7 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
             withoutModels = withoutModels,
             redoWhenReady = redoWhenReady,
             failedIn = failedIn,
+            keepsBeatMatch = keepsBeatMatch,
             incomplete = windowOutOfMemory,
         )
     }
@@ -1828,8 +1844,11 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
      * with the models throughout: ready at both ends in the same generation,
      * and no model session failed to open while it ran.
      */
-    private fun passModels(before: AutomixModels.Readiness, opensBefore: Int): PassModels =
-        classifyPass(before, confirmedModelReadiness(), opensBefore, modelOpenFailures.get())
+    private fun passModels(before: AutomixModels.Readiness, opensBefore: Int, vocalOpensBefore: Int): PassModels =
+        classifyPass(
+            before, confirmedModelReadiness(), opensBefore, modelOpenFailures.get(),
+            vocalFailuresBefore = vocalOpensBefore, vocalFailuresAfter = vocalOpenFailures.get(),
+        )
 
     /**
      * The reading a finished pass is classified by: the pair checked on disk
@@ -2672,8 +2691,14 @@ internal enum class PassModels {
     WITH,
     /** Not ready at one end, or a new generation: redone once the models are ready. */
     WITHOUT_FILES,
-    /** The files were there, but a model would not open or its inference threw. */
+    /** The files were there, but the beat model would not open or its inference threw. */
     MODEL_FAILED,
+    /**
+     * Only the vocal model failed: the grid is the beat model's and keeps its
+     * beat match, but the vocal mask is the DSP estimate, so it is not stored
+     * and is redone in the next model generation, like [MODEL_FAILED].
+     */
+    VOCAL_FAILED,
 }
 
 /**
@@ -2687,9 +2712,12 @@ internal fun classifyPass(
     after: AutomixModels.Readiness,
     failuresBefore: Int,
     failuresAfter: Int,
+    vocalFailuresBefore: Int = 0,
+    vocalFailuresAfter: Int = vocalFailuresBefore,
 ): PassModels = when {
     !(before.ready && after == before) -> PassModels.WITHOUT_FILES
     failuresAfter != failuresBefore -> PassModels.MODEL_FAILED
+    vocalFailuresAfter != vocalFailuresBefore -> PassModels.VOCAL_FAILED
     else -> PassModels.WITH
 }
 
