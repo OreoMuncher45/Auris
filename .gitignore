@@ -41,8 +41,17 @@ keystore.properties
 .tmp_verify/
 .debug/
 
-# AI agent configuration
-AGENTS.md
+# .scratch/<feature>/ is the shared markdown issue tracker: track directories and
+# *.md only; generated pages, logs, patches, raw review dumps and harness code stay local.
+!.scratch/
+.scratch/**
+!.scratch/**/
+!.scratch/**/*.md
+.scratch/dashboard/
+.scratch/**/cr-3.2-raw/
+.scratch/**/96-cr-series/
+.scratch/**/mornye-audit-3.2-harness/
+
 /output/
 
 # Locally downloaded CI artifacts

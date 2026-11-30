@@ -1,0 +1,57 @@
+# Keep the field labels in step with the form and environment fields of the Discord bug bot,
+# so bugs filed from Discord look the same.
+name: Bug report
+description: Something in Auris isn't working
+labels: ["bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      placeholder: What went wrong?
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behaviour
+      placeholder: What should have happened instead?
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open…
+        2. Tap…
+        3. See the problem
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - Android
+        - Desktop
+        - WSA
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Auris version
+      placeholder: e.g. 3.0.47
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: Device and OS
+      placeholder: e.g. Pixel 8, Android 15
+    validations:
+      required: true
+  - type: textarea
+    id: files
+    attributes:
+      label: Screenshots, recordings or logs
+      description: Optional. Drag files in here.
