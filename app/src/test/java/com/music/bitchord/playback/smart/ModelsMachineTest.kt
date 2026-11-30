@@ -65,6 +65,8 @@ class ModelsMachineTest {
         Row("launch without it: missing", missing, env(), Event.Launched, Phase.MISSING, false, 0, emptyList()),
         Row("launch with a file changed since its hash: checked again, not ready", missing, env(unknown = true), Event.Launched, Phase.MISSING, false, 0, listOf(Effect.Reverify)),
         Row("re-verified with a tap kept for it: the tap goes ahead", missing.copy(pending = Pending(true, true, 0)), env(), Event.Launched, Phase.MISSING, false, 0, listOf(startTap()), transfer = true),
+        Row("kept tap answered after offline mode came on: owed, not failed", missing.copy(pending = Pending(true, true, 0)), env(offline = true), Event.Launched, Phase.MISSING, false, 0, emptyList(), resumeOwed = true),
+        Row("automatic transfer fails while a tap's resume is owed: still owed", running.copy(resumeExplicit = true), env(offline = true), Event.Ended(1, Outcome.FAILED), Phase.FAILED, false, 0, listOf(Effect.ArmRetry(ModelsMachine.RETRY_AFTER_MS, 2)), resumeOwed = true),
         Row("re-verified, pair whole: ready, kept tap satisfied", missing.copy(pending = Pending(true, true, 0)), env(verified = true), Event.Launched, Phase.READY, true, 0, emptyList()),
 
         // ── A tap on Download / Retry ───────────────────────────────────────
@@ -76,6 +78,7 @@ class ModelsMachineTest {
         Row("tap while a transfer runs: kept for its end", running, env(), Event.Ask(true, true), Phase.DOWNLOADING, false, 0, emptyList(), transfer = true),
         Row("tap offline while a transfer runs: refused, the transfer left alone", running, env(offline = true), Event.Ask(true, true), Phase.DOWNLOADING, false, 0, emptyList(), transfer = true),
         Row("tap from before a Delete overtook it: dropped", missing.copy(generation = 2), env(), Event.Ask(true, true, generation = 1), Phase.MISSING, false, 2, emptyList()),
+        Row("tap made offline, applied after the connection came back: still refused", missing, env(), Event.Ask(true, true, offlineAtTap = true), Phase.FAILED, false, 0, emptyList()),
         Row("tap of this generation: fetched", missing.copy(generation = 2), env(), Event.Ask(true, true, generation = 2), Phase.MISSING, false, 2, listOf(startTap()), transfer = true),
         Row("tap with the pair unknown (changed since its hash): checked again, kept", missing, env(unknown = true), Event.Ask(true, true), Phase.MISSING, false, 0, listOf(Effect.Reverify)),
         Row("tap within a failure's cooldown: not held back", failedRecently, env(), Event.Ask(true, true), Phase.FAILED, false, 0, listOf(startTap()), transfer = true),
@@ -98,6 +101,7 @@ class ModelsMachineTest {
         Row("tracker, AutoMix on: fetches", missing, env(), Event.Ask(false, false), Phase.MISSING, false, 0, listOf(start()), transfer = true),
         Row("tracker while a transfer runs: kept for its end", running, env(), Event.Ask(false, false), Phase.DOWNLOADING, false, 0, emptyList(), transfer = true),
         Row("ready pair lost: missing, new generation", ready, env(on = false), Event.Lost, Phase.MISSING, false, 1, emptyList()),
+        Row("loss reported, but a download repaired the pair before it was applied: stays ready, new generation", ready, env(on = false, verified = true), Event.Lost, Phase.READY, true, 1, emptyList()),
         Row("ready pair lost offline: still invalidated", ready, env(offline = true), Event.Lost, Phase.MISSING, false, 1, emptyList()),
         Row("ready pair lost, AutoMix on: new generation, and fetched", ready, env(), Event.Lost, Phase.MISSING, false, 1, listOf(start()), transfer = true),
         Row("survivors of a failed Delete lost: not usable, new generation, Delete still reported", survivors, env(on = false), Event.Lost, Phase.DELETE_FAILED, false, 4, emptyList()),
@@ -120,7 +124,8 @@ class ModelsMachineTest {
         Row("tapped transfer stopped, back online before its end was handled: resumed at once", runningTap, env(on = false), Event.Ended(1, Outcome.OFFLINE_STOP), Phase.MISSING, false, 0, listOf(startTap(2)), transfer = true, resumeOwed = true),
         Row("a tap kept behind an automatic transfer that stopped offline: owed, not failed", running.copy(pending = Pending(true, true, 0)), env(offline = true), Event.Ended(1, Outcome.OFFLINE_STOP), Phase.MISSING, false, 0, emptyList(), resumeOwed = true),
         Row("a tap kept behind a failed transfer, online: fetched", running.copy(pending = Pending(true, true, 0)), env(), Event.Ended(1, Outcome.FAILED), Phase.FAILED, false, 0, listOf(Effect.ArmRetry(ModelsMachine.RETRY_AFTER_MS, 2), startTap(3)), transfer = true),
-        Row("a request kept from an older generation: dropped", running.copy(pending = Pending(true, true, 0), generation = 1), env(verified = true), Event.Ended(1, Outcome.SUCCESS), Phase.READY, true, 1, emptyList()),
+        Row("a request kept from an older generation: dropped, not replayed past the gate", running.copy(pending = Pending(true, true, 0), generation = 1), env(on = false, allows = false), Event.Ended(1, Outcome.HELD), Phase.MISSING, false, 1, emptyList()),
+        Row("resumed tap succeeds: nothing owed any more", runningTap.copy(resumeExplicit = true), env(offline = true, verified = true), Event.Ended(1, Outcome.SUCCESS), Phase.READY, true, 0, emptyList()),
 
         // ── Delete ─────────────────────────────────────────────────────────
         Row("Delete during a transfer: refused, nothing changes", running, env(), Event.DeleteAsked, Phase.DOWNLOADING, false, 0, listOf(Effect.RefuseDelete), transfer = true),
@@ -314,8 +319,10 @@ class ModelsMachineTest {
     fun `a pass during which a model failed to open is not taken for a model-backed one`() {
         val ready0 = AutomixModels.Readiness(ready = true, generation = 0)
         // Gone between path() and the session open, back before the pass ended: readings agree.
-        assertEquals(false, passRanWithModels(ready0, ready0, opensBefore = 3, opensAfter = 4))
-        assertEquals(true, passRanWithModels(ready0, ready0, opensBefore = 3, opensAfter = 3))
-        assertEquals(false, passRanWithModels(ready0, ready0.copy(generation = 1), opensBefore = 3, opensAfter = 3))
+        assertEquals(PassModels.MODEL_FAILED, classifyPass(ready0, ready0, failuresBefore = 3, failuresAfter = 4))
+        assertEquals(PassModels.WITH, classifyPass(ready0, ready0, failuresBefore = 3, failuresAfter = 3))
+        // Files missing or changed: redone once ready; a model failure on intact files is not retried per request.
+        assertEquals(PassModels.WITHOUT_FILES, classifyPass(ready0, ready0.copy(generation = 1), failuresBefore = 3, failuresAfter = 3))
+        assertEquals(PassModels.WITHOUT_FILES, classifyPass(ready0.copy(ready = false), ready0, failuresBefore = 3, failuresAfter = 4))
     }
 }

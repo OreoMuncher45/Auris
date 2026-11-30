@@ -107,7 +107,18 @@ internal object ModelsMachine {
          * when it travelled (a tap is verified on a worker first): one that a
          * Delete or a loss overtook is dropped.
          */
-        data class Ask(val force: Boolean, val explicit: Boolean, val generation: Int? = null) : Event
+        data class Ask(
+            val force: Boolean,
+            val explicit: Boolean,
+            val generation: Int? = null,
+            /**
+             * Offline mode as it was when the tap was made: a tap made offline
+             * is refused even if the connection is back by the time it is
+             * applied, rather than going out as an explicit download that
+             * skips the Wi-Fi-only rule.
+             */
+            val offlineAtTap: Boolean = false,
+        ) : Event
         /** AutoMix or the connection changed; [wasOn] is AutoMix before this change. */
         data class SettingsChanged(val wasOn: Boolean) : Event
         /** Transfer [token] moved bytes. */
@@ -163,7 +174,7 @@ internal object ModelsMachine {
             if (event.generation != null && event.generation != s.generation) {
                 s to emptyList()
             } else {
-                ask(s, env, event.force, event.explicit)
+                ask(s, env.copy(offline = env.offline || (event.explicit && event.offlineAtTap)), event.force, event.explicit)
             }
 
         is Event.SettingsChanged -> {
@@ -186,12 +197,19 @@ internal object ModelsMachine {
         is Event.Ended ->
             if (!s.transfer || event.token != s.transferToken) s to emptyList() else ended(s, env, event.outcome)
 
-        Event.Lost -> {
-            // Not usable now, whether or not a download may run; [reduce] moves
-            // the generation if it was.
-            val lost = s.copy(ready = false)
-            ask(lost, env.copy(verification = Verification.NO), force = false, explicit = false)
-        }
+        Event.Lost ->
+            if (env.verified) {
+                // Reported before the lock, but the pair checks out under it: a
+                // download finished in between. It stays ready; the generation
+                // still moves, so the pass that saw the loss is not taken for a
+                // model-backed one.
+                s.copy(generation = s.generation + 1, pending = null) to emptyList()
+            } else {
+                // Not usable now, whether or not a download may run; [reduce]
+                // moves the generation if it was.
+                val lost = s.copy(ready = false)
+                ask(lost, env.copy(verification = Verification.NO), force = false, explicit = false)
+            }
 
         is Event.RetryDue ->
             if (s.retryToken == 0 || event.token != s.retryToken) {
@@ -252,6 +270,11 @@ internal object ModelsMachine {
         )
         val kept = settled.pending?.takeIf { it.generation == settled.generation }
             ?: return settled.copy(pending = null) to emptyList()
+        // A tap accepted online, answered after offline mode came on: owed a
+        // resume, not failed as a tap made offline would be.
+        if (kept.explicit && env.offline && !env.verified) {
+            return settled.copy(pending = null, resumeExplicit = true) to emptyList()
+        }
         return ask(settled.copy(pending = null), env, kept.force, kept.explicit)
     }
 
@@ -354,10 +377,13 @@ internal object ModelsMachine {
                 // Replaces any armed timer (performed in order, under the same lock).
                 effects += Effect.ArmRetry(RETRY_AFTER_MS, token)
             }
-            outcome == Outcome.SUCCESS -> next = next.copy(ready = true, failed = false, failedAt = 0L)
+            // Whatever was owed is satisfied by a pair that verifies.
+            outcome == Outcome.SUCCESS -> next = next.copy(ready = true, failed = false, failedAt = 0L, resumeExplicit = false)
             else -> next = next.copy(ready = env.verified)
         }
-        if (failedNow) next = next.copy(resumeExplicit = false)
+        // Only a tapped transfer's own failure ends what it owed: an automatic
+        // one (a tracker's, a reconnect's) failing says nothing about the tap.
+        if (failedNow && explicit) next = next.copy(resumeExplicit = false)
         // A tap is owed a resume when offline mode stopped it, or when it was
         // kept behind a transfer that ended with the device offline: replayed
         // now it would only fail, and the intent would be lost. Answered once
