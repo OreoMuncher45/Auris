@@ -33,6 +33,7 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DragHandle
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.Icon
@@ -269,6 +270,14 @@ internal fun splitQueue(queue: List<Song>, currentIndex: Int): QueueTracks {
  * opening it was never part of.
  */
 internal fun swipeUndoBelongsHere(open: Boolean, releasedIn: Int, opening: Int): Boolean = open && releasedIn == opening
+
+/**
+ * Whether the list itself shows the playing song. A host with the extended
+ * editing leaves it to the player above; one without has nothing else to
+ * show the song in this list, so it keeps its row.
+ */
+internal fun listsNowPlaying(hasExtendedEditing: Boolean, hasNowPlaying: Boolean): Boolean =
+    !hasExtendedEditing && hasNowPlaying
 
 /** Placement-only item motion; see [QUEUE_ROW_MOTION]. */
 private fun LazyItemScope.queueMotion(): Modifier =
@@ -551,13 +560,33 @@ internal fun InlineQueue(
                         bottom = with(density) { footerPx.toDp() },
                     ),
                 ) {
-                    // What is playing isn't listed: the player above shows it, and
-                    // the list is what comes next.
+                    // With the extended editing, what is playing isn't listed: the
+                    // player above shows it, and the list is what comes next.
+                    if (nowPlaying != null && listsNowPlaying(editing != null, nowPlaying != null)) {
+                        item(key = "header-now-playing") {
+                            QueueHeading(
+                                title = stringResource(Res.string.now_playing),
+                                modifier = Modifier.padding(top = 12.dp, bottom = 6.dp),
+                            )
+                        }
+                        item(key = nowPlaying.key) {
+                            InlineQueueRow(
+                                song = nowPlaying.song,
+                                isCurrent = true,
+                                onClick = { onJumpTo(nowPlaying.timelineIndex) },
+                                onRemove = { onRemove(nowPlaying.timelineIndex) },
+                                locked = controlsLocked,
+                                modifier = queueMotion(),
+                            )
+                        }
+                    }
                     if (tracks.user.isNotEmpty()) {
                         item(key = "header-user-queue") {
                             QueueHeading(
                                 title = stringResource(Res.string.next_in_queue),
-                                modifier = Modifier.padding(top = 12.dp, bottom = 6.dp).then(queueMotion()),
+                                modifier = Modifier
+                                    .padding(top = if (editing == null && nowPlaying != null) 16.dp else 12.dp, bottom = 6.dp)
+                                    .then(queueMotion()),
                             ) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     selectChip()
@@ -1054,6 +1083,8 @@ private fun InlineQueueRow(
     onLongPress: (() -> Unit)? = null,
     /** Shows a ✕ that removes the row — for hosts without swipe-to-remove. */
     onRemove: (() -> Unit)? = null,
+    /** The playing song's row: brighter title and the playing mark. */
+    isCurrent: Boolean = false,
     /** Non-null in multi-select: the row is a checkbox, and a tap ticks it. */
     selectionChecked: Boolean? = null,
     /** @see InlineQueue */
@@ -1128,7 +1159,7 @@ private fun InlineQueueRow(
             ExplicitSongTitle(
                 song = song,
                 style = MaterialTheme.typography.titleMedium,
-                color = Color.White.copy(alpha = 0.92f),
+                color = if (isCurrent) Color.White else Color.White.copy(alpha = 0.92f),
             )
             Text(
                 text = song.artist,
@@ -1137,6 +1168,15 @@ private fun InlineQueueRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+        }
+        if (isCurrent) {
+            Icon(
+                Icons.Rounded.GraphicEq,
+                contentDescription = stringResource(Res.string.now_playing),
+                tint = Color.White,
+                modifier = Modifier.size(18.dp),
+            )
+            Spacer(Modifier.width(10.dp))
         }
         if (onRemove != null && !locked && selectionChecked == null) {
             Box(

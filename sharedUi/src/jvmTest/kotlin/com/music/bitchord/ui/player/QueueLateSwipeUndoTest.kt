@@ -59,4 +59,24 @@ class QueueLateSwipeUndoTest {
         assertEquals(1, removed[0])
         assertNull(editing.undo)
     }
+
+    @Test
+    fun aLateSwipeLeavesANewerUndoNoticeInPlace() {
+        val (editing, removed) = editing()
+        val clear = QueueUndoNotice(99L, QueueUndoKind.RemovedOne("cleared")) { true }
+        editing.undo = clear
+        assertTrue(editing.removeBySwipe(2, song, stillOpen = false))
+        assertEquals(1, removed[0])
+        assertTrue(editing.undo === clear)
+    }
+
+    @Test
+    fun aSwipeInItsOwnOpeningStillReplacesTheNotice() {
+        val (editing, _) = editing()
+        val clear = QueueUndoNotice(99L, QueueUndoKind.RemovedOne("cleared")) { true }
+        editing.undo = clear
+        assertTrue(editing.removeBySwipe(2, song, stillOpen = true))
+        assertNotNull(editing.undo)
+        assertFalse(editing.undo === clear)
+    }
 }
