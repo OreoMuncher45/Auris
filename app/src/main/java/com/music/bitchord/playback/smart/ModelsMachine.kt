@@ -218,7 +218,11 @@ internal object ModelsMachine {
                 // download finished in between. It stays ready; the generation
                 // still moves, so the pass that saw the loss is not taken for a
                 // model-backed one.
-                s.copy(generation = s.generation + 1, pending = null) to emptyList()
+                // Nothing owns the outcome (no transfer, no end awaiting its
+                // answer): the pair is usable now, not only once something
+                // else asks.
+                val moved = s.copy(generation = s.generation + 1, pending = null)
+                (if (s.busy) moved else moved.copy(ready = true, failed = false, resumeExplicit = false)) to emptyList()
             } else {
                 // Not usable now, whether or not a download may run; [reduce]
                 // moves the generation if it was.
@@ -357,6 +361,10 @@ internal object ModelsMachine {
             transferToken = token,
             downloading = false,
             lastToken = token,
+            // A tapped transfer is what was owed: consumed here, so a settings
+            // change while it runs does not ask for it again. Another offline
+            // stop owes it anew; a second tap waits in [State.pending].
+            resumeExplicit = s.resumeExplicit && !explicit,
         ) to listOf(Effect.StartTransfer(explicit, token))
     }
 

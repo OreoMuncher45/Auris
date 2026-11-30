@@ -133,8 +133,11 @@ class LoopMixSession private constructor(
         internal fun releaseOnRoundedLoop(exactStart: Double, exactEnd: Double, exactRelease: Double, start: Long, end: Long): Double {
             val exactLength = exactEnd - exactStart
             val length = (end - start).toDouble()
-            if (exactLength <= 0.0 || length <= 0.0 || exactRelease < exactEnd) return exactRelease
+            if (exactLength <= 0.0 || length <= 0.0) return exactRelease
             val loops = (exactRelease - exactStart) / exactLength
+            // Inside the first loop, it is left alone: unless it is the end of
+            // that loop up to rounding, which is a boundary like any other.
+            if (loops < 1 - BOUNDARY_EPSILON) return exactRelease
             var wraps = floor(loops)
             var phase = loops - wraps
             // On a boundary, up to rounding in the beat arithmetic: exactly on it.

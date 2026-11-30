@@ -150,7 +150,8 @@ class AutoMixCoverTest {
 
     @Test
     fun aCoverHeldByTheRevealTellsTheSleeveNotToSlide() {
-        val state = AutoMixCoverState({ cover() }, { cover() })
+        val prepared = cover()
+        val state = AutoMixCoverState({ cover() }, { prepared })
         state.bind(outgoing, null, visual)
         assertFalse(state.holdsCover())
         state.update(visual)
@@ -159,7 +160,9 @@ class AutoMixCoverTest {
         assertTrue(state.holdsCover())
         state.update(visual.copy(phase = AutoMixVisualPhase.CANCELLED))
         // Settled onto the incoming cover without a second reveal.
-        assertNull(state.framesFor(incoming)?.incoming)
+        val settled = state.framesFor(incoming)
+        assertSame(prepared, settled?.base)
+        assertNull(settled?.incoming)
     }
 
     @Test

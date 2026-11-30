@@ -446,6 +446,13 @@ object AutomixModels {
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
+            // Offline mode came on while a read was blocked and the connection
+            // then broke under it: the same stop the loop's check would have
+            // caught a moment later, not a failure (a tapped Download stays owed).
+            if (e is IOException && offlineNow()) {
+                Log.i(TAG, "Automix model download stopped mid-read: offline mode on")
+                return ModelsMachine.Outcome.OFFLINE_STOP
+            }
             Log.w(TAG, "Automix model download failed", e)
             ModelsMachine.Outcome.FAILED
         }
