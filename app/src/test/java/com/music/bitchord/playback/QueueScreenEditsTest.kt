@@ -83,12 +83,12 @@ class QueueScreenEditsTest {
         val audio = song("aud", entry = "e1")
         player.setMediaItems(listOf(song("now"), song("c1"), audio).map { it.toMediaItem() })
 
-        assert(player.moveQueueRowsToUser(QueueEdits.targetsAt(snapshot, listOf(2)), true, snapshot))
+        assertTrue(player.moveQueueRowsToUser(QueueEdits.targetsAt(snapshot, listOf(2)), true, snapshot))
         assertEquals(listOf("now", "aud", "c1"), liveIds())
 
         val removal = player.removeQueueRows(QueueEdits.targetsAt(snapshot, listOf(2)), snapshot)!!
         assertEquals("aud", removal.rows.single().song.videoId)
-        player.restoreQueueRows(removal)
+        assertTrue(player.restoreQueueRows(removal))
         assertEquals(listOf("now", "aud", "c1"), liveIds())
     }
 
