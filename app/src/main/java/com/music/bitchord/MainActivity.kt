@@ -111,6 +111,9 @@ import com.music.bitchord.ui.LocalPageHidden
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import com.music.bitchord.ui.player.bestPartPlayedAgain
+import com.music.bitchord.ui.player.bestPartTrackChanged
+import com.music.bitchord.ui.player.watchBestPartHeardWhilePlaying
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -1283,6 +1286,32 @@ internal fun BitChordApp(
     }
     val controller = rememberMediaController()
     val player = rememberPlayerReads(controller)
+    // The best part's "heard" mark follows the track even while the player is
+    // closed: the now-playing screen, which also reports it, is only composed
+    // while open. Read in a flow, so the root does not recompose per track.
+    LaunchedEffect(player) {
+        snapshotFlow { player.song?.videoId }.collect { id ->
+            id?.let(::bestPartTrackChanged)
+        }
+    }
+    // And its crossing is marked here too, for the same reason: a best part
+    // heard while the player is closed stays heard when it reopens.
+    LaunchedEffect(player) {
+        watchBestPartHeardWhilePlaying({ player.song?.videoId }, player.position)
+    }
+    // Repeat One plays the same track again: a new play, which offers its best
+    // part again. Only Media3's repeat transition counts, never a seek back.
+    DisposableEffect(controller) {
+        val repeatListener = object : Player.Listener {
+            override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) {
+                if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) {
+                    mediaItem?.mediaId?.let(::bestPartPlayedAgain)
+                }
+            }
+        }
+        controller?.addListener(repeatListener)
+        onDispose { controller?.removeListener(repeatListener) }
+    }
     // A resume in a party is performed on the instant the server schedules, not
     // when it was pressed, and nothing about the player moves in between — so
     // the transport spends that round trip drawn as though the tap never landed.
@@ -3160,6 +3189,8 @@ internal fun BitChordApp(
             isPlaying = player.isPlaying,
             isLoading = playPauseBusy,
             position = player.position,
+            // Watched from the root for as long as anything plays: see above.
+            watchesBestPartHeard = false,
             durationMs = player.durationMs,
             audioVersionSwitching = versions.switchingAudioVersion,
             qualityUpgraded = player.isQualityUpgraded,
@@ -5012,6 +5043,9 @@ internal fun BitChordApp(
                             },
                             controlsLocked = controlsLocked,
                             onBlockedControl = showHostOnlyNotice,
+                            // Still in the tree under the full player: no motion
+                            // there for a tap nobody can see.
+                            animationsActive = !showNowPlaying,
                             dock = activeDock,
                             pull = playerSheetMotion.takeIf { !reducePlayerMotion },
                         )
@@ -5068,6 +5102,7 @@ internal fun BitChordApp(
                                     controlsLocked = controlsLocked,
                                     onBlockedControl = showHostOnlyNotice,
                                     dock = activeDock,
+                                    animationsActive = !showNowPlaying,
                                     pull = playerSheetMotion.takeIf { !reducePlayerMotion },
                                     modifier = Modifier.fillMaxWidth(),
                                 )
@@ -8740,6 +8775,7 @@ private fun AppGlassNav(
     onBlockedControl: () -> Unit,
     dock: PlayerDock?,
     pull: MiniPlayerPull?,
+    animationsActive: Boolean,
 ) {
     if (useFoldingNav) {
         GlassFoldingNavBar(
@@ -8760,6 +8796,7 @@ private fun AppGlassNav(
             onBlockedControl = onBlockedControl,
             dock = dock,
             pull = pull,
+            animationsActive = animationsActive,
             modifier = Modifier.fillMaxWidth(),
         )
     } else {
@@ -8779,6 +8816,7 @@ private fun AppGlassNav(
             onBlockedControl = onBlockedControl,
             dock = dock,
             pull = pull,
+            animationsActive = animationsActive,
             modifier = Modifier.fillMaxWidth(),
         )
     }

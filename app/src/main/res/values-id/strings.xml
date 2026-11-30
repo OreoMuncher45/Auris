@@ -1630,6 +1630,8 @@
     <string name="youtube_premium_audio_subtitle">Saya punya Premium: putar Opus berkualitas lebih tinggi ~256 kbps, bukan 160 kbps standar</string>
     <string name="download_liked_songs">Unduh lagu yang disukai</string>
     <string name="download_liked_songs_subtitle">Mengunduh Musik yang Disukai dan setiap lagu yang kamu sukai mulai sekarang</string>
+    <string name="show_best_part">Tombol Best Part</string>
+    <string name="show_best_part_subtitle">Lompat ke bagian terbaik lagu: yang paling sering diputar ulang, atau reff-nya</string>
     <string name="addon_backup_header">Backup</string>
     <string name="addon_backup_footer">Addons, extensions, their settings and sign-ins, in one file locked with a password you choose. Keep it to restore everything after a reinstall.</string>
     <string name="export_addons">Export add-ons</string>

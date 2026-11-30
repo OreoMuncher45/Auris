@@ -12995,6 +12995,7 @@ if (locked() || hasStaleSpotifyAccount(mediaItems)) {
                     delivered.setException(e)
                     return@launch
                 }
+                SessionAnswerTestHooks.beforeHandoff?.invoke()
                 withContext(Dispatchers.Main) {
                     val rebuild = rebuildOnSpotifySwitch
                     val initialSpotifyCurrent = spotifySessionStamp() == spotifyOwner
@@ -15438,3 +15439,16 @@ internal fun lyricsSettingChanges(
  * that switched back to the same account.
  */
 internal data class ListenerStamp(val listener: String?, val generation: Long)
+
+/**
+ * Test-only seams in [PlaybackService]'s session answers. [beforeHandoff] runs
+ * on the worker after an answer's read has returned and before it is handed
+ * to Media3: the one interval a connected browser's binder round trip gives a
+ * test no hold on, which a listener switch landing in must not turn into
+ * stale rows. Null, and so a single volatile read, outside tests.
+ */
+@androidx.annotation.VisibleForTesting
+internal object SessionAnswerTestHooks {
+    @Volatile
+    var beforeHandoff: (suspend () -> Unit)? = null
+}
