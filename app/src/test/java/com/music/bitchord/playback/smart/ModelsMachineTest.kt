@@ -95,9 +95,9 @@ class ModelsMachineTest {
         Row("AutoMix on, Wi-Fi only on a metered connection: holds", missing, env(allows = false), Event.SettingsChanged(wasOn = false), Phase.MISSING, false, 0, emptyList()),
         Row("AutoMix on, offline: holds", missing, env(offline = true), Event.SettingsChanged(wasOn = false), Phase.MISSING, false, 0, emptyList()),
         Row("AutoMix off: nothing asked", missing, env(on = false), Event.SettingsChanged(wasOn = true), Phase.MISSING, false, 0, emptyList()),
-        Row("AutoMix off, interrupted tap owed, back online: resumed as a tap", owed, env(on = false), Event.SettingsChanged(wasOn = false), Phase.MISSING, false, 0, listOf(startTap()), transfer = true, resumeOwed = true),
+        Row("AutoMix off, interrupted tap owed, back online: resumed as a tap, the resume consumed", owed, env(on = false), Event.SettingsChanged(wasOn = false), Phase.MISSING, false, 0, listOf(startTap()), transfer = true),
         Row("AutoMix off, interrupted tap owed, still offline: waits", owed, env(on = false, offline = true), Event.SettingsChanged(wasOn = false), Phase.MISSING, false, 0, emptyList(), resumeOwed = true),
-        Row("AutoMix on, interrupted tap owed on a metered connection: resumed as a tap", owed, env(allows = false), Event.SettingsChanged(wasOn = true), Phase.MISSING, false, 0, listOf(startTap()), transfer = true, resumeOwed = true),
+        Row("AutoMix on, interrupted tap owed on a metered connection: resumed as a tap, the resume consumed", owed, env(allows = false), Event.SettingsChanged(wasOn = true), Phase.MISSING, false, 0, listOf(startTap()), transfer = true),
         Row("interrupted tap owed, pair now verified: satisfied, nothing owed", owed, env(on = false, verified = true), Event.SettingsChanged(wasOn = false), Phase.READY, true, 0, emptyList()),
 
         // ── A tracker ───────────────────────────────────────────────────────
@@ -106,6 +106,8 @@ class ModelsMachineTest {
         Row("tracker while a transfer runs: kept for its end", running, env(), Event.Ask(false, false), Phase.DOWNLOADING, false, 0, emptyList(), transfer = true),
         Row("ready pair lost: missing, new generation", ready, env(on = false), Event.Lost, Phase.MISSING, false, 1, emptyList()),
         Row("loss reported, but a download repaired the pair before it was applied: stays ready, new generation", ready, env(on = false, verified = true), Event.Lost, Phase.READY, true, 1, emptyList()),
+        Row("loss reported on a not-ready pair that verifies, nothing owning it: ready, new generation", missing, env(on = false, verified = true), Event.Lost, Phase.READY, true, 1, emptyList()),
+        Row("loss reported on a pair that verifies while a transfer runs: left to the transfer's end", running, env(verified = true), Event.Lost, Phase.DOWNLOADING, false, 1, emptyList(), transfer = true),
         Row("loss reported, file changed again since: checked, not fetched over", ready, env(unknown = true), Event.Lost, Phase.MISSING, false, 1, listOf(Effect.Reverify)),
         Row("ready pair lost offline: still invalidated", ready, env(offline = true), Event.Lost, Phase.MISSING, false, 1, emptyList()),
         Row("ready pair lost, AutoMix on: new generation, and fetched", ready, env(), Event.Lost, Phase.MISSING, false, 1, listOf(start()), transfer = true),
@@ -126,7 +128,7 @@ class ModelsMachineTest {
         Row("held after both models verified: ready", running, env(allows = false, verified = true), Event.Ended(1, Outcome.HELD), Phase.READY, true, 0, emptyList()),
         Row("automatic transfer stopped offline: missing, nothing owed", running, env(offline = true), Event.Ended(1, Outcome.OFFLINE_STOP), Phase.MISSING, false, 0, emptyList()),
         Row("tapped transfer stopped offline: a resume owed", runningTap, env(offline = true), Event.Ended(1, Outcome.OFFLINE_STOP), Phase.MISSING, false, 0, emptyList(), resumeOwed = true),
-        Row("tapped transfer stopped, back online before its end was handled: resumed at once", runningTap, env(on = false), Event.Ended(1, Outcome.OFFLINE_STOP), Phase.MISSING, false, 0, listOf(startTap(2)), transfer = true, resumeOwed = true),
+        Row("tapped transfer stopped, back online before its end was handled: resumed at once, the resume consumed", runningTap, env(on = false), Event.Ended(1, Outcome.OFFLINE_STOP), Phase.MISSING, false, 0, listOf(startTap(2)), transfer = true),
         Row("a tap kept behind an automatic transfer that stopped offline: owed, not failed", running.copy(pending = Pending(true, true, 0)), env(offline = true), Event.Ended(1, Outcome.OFFLINE_STOP), Phase.MISSING, false, 0, emptyList(), resumeOwed = true),
         Row("a tap kept behind a failed transfer, online: fetched", running.copy(pending = Pending(true, true, 0)), env(), Event.Ended(1, Outcome.FAILED), Phase.FAILED, false, 0, listOf(Effect.ArmRetry(ModelsMachine.RETRY_AFTER_MS, 2), startTap(3)), transfer = true),
         Row("a request kept from an older generation: dropped, not replayed past the gate", running.copy(pending = Pending(true, true, 0), generation = 1), env(on = false, allows = false), Event.Ended(1, Outcome.HELD), Phase.MISSING, false, 1, emptyList()),
@@ -356,5 +358,27 @@ class ModelsMachineTest {
         // The connection comes back, AutoMix off: the tap goes ahead, past the failure's cooldown.
         val (_, fx2) = ModelsMachine.reduce(owed, env(on = false), Event.SettingsChanged(wasOn = false))
         assertEquals(listOf(startTap(owed.lastToken + 1)), fx2)
+    }
+
+    @Test
+    fun `an owed resume is consumed when its transfer starts, so a settings change mid-transfer asks nothing more`() {
+        // Owed (a tap offline mode cut short); the connection comes back, AutoMix off.
+        val (started, fx) = ModelsMachine.reduce(owed, env(on = false), Event.SettingsChanged(wasOn = false))
+        assertEquals(listOf(startTap()), fx)
+        assertEquals(false, started.resumeExplicit)
+        // The Wi-Fi-only setting changes while it runs: nothing queued.
+        val (changed, fx2) = ModelsMachine.reduce(started, env(on = false, allows = false), Event.SettingsChanged(wasOn = false))
+        assertEquals(emptyList<Effect>(), fx2)
+        assertEquals(null, changed.pending)
+        // It fails: a retry is armed, and no second explicit download replays on a metered connection.
+        val (_, fx3) = ModelsMachine.reduce(changed, env(on = false, allows = false), Event.Ended(1, Outcome.FAILED))
+        assertEquals(false, fx3.any { it is Effect.StartTransfer })
+    }
+
+    @Test
+    fun `an owed resume stopped offline again is owed again`() {
+        val (started, _) = ModelsMachine.reduce(owed, env(on = false), Event.SettingsChanged(wasOn = false))
+        val (stopped, _) = ModelsMachine.reduce(started, env(on = false, offline = true), Event.Ended(1, Outcome.OFFLINE_STOP))
+        assertEquals(true, stopped.resumeExplicit)
     }
 }
