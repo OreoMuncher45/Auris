@@ -174,7 +174,15 @@ internal object ModelsMachine {
             if (event.generation != null && event.generation != s.generation) {
                 s to emptyList()
             } else {
-                ask(s, env.copy(offline = env.offline || (event.explicit && event.offlineAtTap)), event.force, event.explicit)
+                when {
+                    // Made online, applied once offline mode had come on: the
+                    // listener asked while it could still go out, so it is owed
+                    // a resume (as a kept tap answered offline is), not failed.
+                    event.explicit && !event.offlineAtTap && env.offline && !env.verified ->
+                        s.copy(resumeExplicit = true) to
+                            (if (env.verification == Verification.UNKNOWN) listOf(Effect.Reverify) else emptyList())
+                    else -> ask(s, env.copy(offline = env.offline || (event.explicit && event.offlineAtTap)), event.force, event.explicit)
+                }
             }
 
         is Event.SettingsChanged -> {
@@ -207,8 +215,11 @@ internal object ModelsMachine {
             } else {
                 // Not usable now, whether or not a download may run; [reduce]
                 // moves the generation if it was.
+                // The locked reading as it is: NO goes on to a fetch (where
+                // allowed); UNKNOWN (a file changed again since) is checked
+                // first rather than fetched over.
                 val lost = s.copy(ready = false)
-                ask(lost, env.copy(verification = Verification.NO), force = false, explicit = false)
+                ask(lost, env, force = false, explicit = false)
             }
 
         is Event.RetryDue ->
