@@ -145,6 +145,7 @@ object AutomixModels {
 
     private fun publish() {
         _usable.value = machine.ready
+        _downloadFailed.value = machine.failed && !machine.ready
         _state.value = when (machine.phase) {
             ModelsMachine.Phase.READY -> State.Ready
             ModelsMachine.Phase.MISSING -> State.Missing
@@ -228,7 +229,10 @@ object AutomixModels {
         // The generation it was tapped in travels with it: a Delete that
         // gets in first makes it stale, and it is dropped.
         val asked = generation
-        scope.launch { transition(ModelsMachine.Event.Ask(force = true, explicit = true, generation = asked)) }
+        val offline = offlineNow()
+        scope.launch {
+            transition(ModelsMachine.Event.Ask(force = true, explicit = true, generation = asked, offlineAtTap = offline))
+        }
     }
 
     /**
@@ -256,6 +260,14 @@ object AutomixModels {
         if (!ALL.all(::isPresent)) transition(ModelsMachine.Event.Lost)
         return readiness()
     }
+
+    private val _downloadFailed = MutableStateFlow(false)
+
+    /**
+     * The last fetch failed and the pair is not usable: shown beside a failed
+     * Delete as well, whose own message would otherwise hide it.
+     */
+    val downloadFailed: StateFlow<Boolean> = _downloadFailed.asStateFlow()
 
     private val _usable = MutableStateFlow(false)
 
@@ -368,7 +380,10 @@ object AutomixModels {
      */
     private fun knownVerification(): ModelsMachine.Verification {
         val answers = ALL.map { model ->
-            fileFor(model)?.let { verified.known(it, model.bytes, model.sha256) } ?: false
+            // No directory yet is a confirmed absence; a file not hashed since
+            // it changed stays unknown (null), never folded into absent.
+            val file = fileFor(model) ?: return@map false
+            verified.known(file, model.bytes, model.sha256)
         }
         return when {
             answers.any { it == false } -> ModelsMachine.Verification.NO

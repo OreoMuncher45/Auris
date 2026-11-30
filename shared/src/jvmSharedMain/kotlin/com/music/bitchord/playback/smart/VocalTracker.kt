@@ -102,9 +102,10 @@ class VocalTracker(
     /** How many threads inference may use; the vocal-activity pass is the expensive one. */
     private val inferenceThreads: () -> Int,
     /**
-     * Told when a session could not be opened: the model was unreadable at the
-     * moment it mattered, even if it is back by the time anyone looks. Lets the
-     * caller keep a pass from being taken for a model-backed one.
+     * Told when the model could not be used: its session would not open, or
+     * inference on it threw (not a run that found nothing usable, which is an
+     * answer). Lets the caller keep that pass from being taken for a
+     * model-backed one.
      */
     private val onUnavailable: (Throwable) -> Unit = {},
 ) {
@@ -232,7 +233,10 @@ class VocalTracker(
                         curve
                     }
                 }
-            }.onFailure { AnalysisLog.warn("Vocal inference failed", it) }.getOrNull()
+            }.onFailure {
+            AnalysisLog.warn("Vocal inference failed", it)
+            onUnavailable(it)
+        }.getOrNull()
         }
     }
 

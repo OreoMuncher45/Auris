@@ -238,6 +238,9 @@ internal fun PlaybackSettings(
                     // Download is offered beside Delete, as on the missing
                     // row, so it can be fetched with AutoMix off.
                     val usable by AutomixModels.usable.collectAsStateWithLifecycle()
+                    // A Download from here that failed says so, with Retry, and
+                    // Delete stays on offer for what is still on disk.
+                    val downloadFailed by AutomixModels.downloadFailed.collectAsStateWithLifecycle()
                     SettingsRow(
                         icon = Icons.Rounded.DownloadDone,
                         title = automixModelTitle,
@@ -250,8 +253,14 @@ internal fun PlaybackSettings(
                                 )
                             } else {
                                 SubtitleWithAction(
-                                    stringResource(R.string.automix_model_delete_failed),
-                                    stringResource(R.string.automix_model_download, modelMb),
+                                    stringResource(
+                                        if (downloadFailed) R.string.automix_models_failed else R.string.automix_model_delete_failed,
+                                    ),
+                                    if (downloadFailed) {
+                                        stringResource(R.string.retry)
+                                    } else {
+                                        stringResource(R.string.automix_model_download, modelMb)
+                                    },
                                     secondAction = stringResource(R.string.delete),
                                     onSecondAction = { confirmDeleteAutomixModel = true },
                                 )
@@ -462,6 +471,7 @@ internal fun PlaybackSettings(
     // Deleting also turns Automix off: left on, its next analysis pass would
     // simply download the model again.
     if (confirmDeleteAutomixModel) {
+        val deleteContext = LocalContext.current
         ConfirmationAlert(
             title = stringResource(R.string.automix_model_delete_title),
             description = stringResource(
@@ -476,7 +486,17 @@ internal fun PlaybackSettings(
                 // refuses it and leaves AutoMix as it was (the row is showing
                 // the download). Files left behind publish DeleteFailed, which
                 // the row reports with Delete still on offer.
-                AutomixModels.delete(onAccepted = { AppSettings.setSmartFadeEnabled(false) })
+                val outcome = AutomixModels.delete(onAccepted = { AppSettings.setSmartFadeEnabled(false) })
+                // A transfer that reserved its slot after the dialog opened
+                // refuses the Delete, and AutoMix stays as it was: say why,
+                // rather than closing as if it had worked.
+                if (outcome == AutomixModels.DeleteOutcome.REFUSED) {
+                    android.widget.Toast.makeText(
+                        deleteContext,
+                        deleteContext.getString(R.string.automix_model_delete_busy),
+                        android.widget.Toast.LENGTH_SHORT,
+                    ).show()
+                }
             },
             onDismiss = { confirmDeleteAutomixModel = false },
         )

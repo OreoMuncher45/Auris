@@ -1666,6 +1666,7 @@
     <string name="automix_model_ready">Heruntergeladen, belegt %1$d MB auf diesem Gerät.</string>
     <string name="automix_models_failed">Das Modell konnte nicht heruntergeladen werden. Prüfe deine Verbindung und versuche es erneut.</string>
     <string name="automix_model_delete_failed">Das Modell konnte nicht vollständig gelöscht werden. Ein Teil belegt noch Speicher; versuche es erneut.</string>
+    <string name="automix_model_delete_busy">Löschen ist während des Downloads des Modells nicht möglich. Versuche es erneut, wenn er abgeschlossen ist.</string>
     <string name="automix_model_delete_title">Automix-Modell löschen?</string>
     <string name="automix_model_delete_warning">Dadurch werden %1$d MB frei und Automix wird ausgeschaltet. Beim erneuten Einschalten wird das Modell wieder heruntergeladen.</string>
     <string name="song_info">Titelinformationen</string>
