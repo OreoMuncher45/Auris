@@ -71,12 +71,13 @@ class QueueEditing {
      * [onSwipeRemove] for a swipe released while the queue was open. When it
      * lands after the queue has closed ([stillOpen] false), the edit stands
      * but the Undo it offered is withdrawn: it belongs to the opening that
-     * took the gesture, not the next one.
+     * took the gesture, not the next one. The offer it replaced stays: a newer
+     * notice (a Clear made in the meantime) is not the late swipe's to drop.
      */
     fun removeBySwipe(index: Int, song: Song, stillOpen: Boolean): Boolean {
         val before = undo
         val removed = onSwipeRemove(index, song)
-        if (!stillOpen && undo !== before) undo = null
+        if (!stillOpen && undo !== before) undo = before
         return removed
     }
 }
