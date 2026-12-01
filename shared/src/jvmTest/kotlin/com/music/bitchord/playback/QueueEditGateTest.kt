@@ -475,9 +475,17 @@ class QueueEditGateTest {
     }
 
     @Test
-    fun `row16_undoOverThePartyCapIsRefusedFull`() {
-        val c = ctx(currentNoticeId = 1L, inParty = true, upcoming = 20, restoreInserts = { 6 })
+    fun `row16_undoWithNoRoomInTheFullPartyIsRefusedFull`() {
+        val c = ctx(currentNoticeId = 1L, inParty = true, upcoming = PARTY_UPCOMING_LIMIT, restoreInserts = { 6 })
         assertEquals(RefuseFull, verdict(Undo(1L), c))
+        assertEquals(RefuseFull, verdict(Undo(1L), ctx(currentNoticeId = 1L, inParty = true, upcoming = 40, restoreInserts = { 1 })))
+    }
+
+    @Test
+    fun `row16b_undoThatFitsOnlyPartlyIsAPartialApply`() {
+        val c = ctx(currentNoticeId = 1L, inParty = true, upcoming = 20, restoreInserts = { 6 })
+        assertEquals(ApplyPartial(5), verdict(Undo(1L), c))
+        assertEquals(ApplyPartial(1), verdict(Undo(1L), ctx(currentNoticeId = 1L, inParty = true, upcoming = 24, restoreInserts = { 2 })))
     }
 
     @Test
@@ -491,7 +499,9 @@ class QueueEditGateTest {
         // 24 upcoming; 2 removed, 1 already back: one insert fits, two do not.
         val fits = ctx(currentNoticeId = 1L, inParty = true, upcoming = 24, restoreInserts = { 1 })
         assertEquals(applyNone(), verdict(Undo(1L), fits))
-        val full = ctx(currentNoticeId = 1L, inParty = true, upcoming = 24, restoreInserts = { 2 })
+        val partial = ctx(currentNoticeId = 1L, inParty = true, upcoming = 24, restoreInserts = { 2 })
+        assertEquals(ApplyPartial(1), verdict(Undo(1L), partial))
+        val full = ctx(currentNoticeId = 1L, inParty = true, upcoming = 25, restoreInserts = { 2 })
         assertEquals(RefuseFull, verdict(Undo(1L), full))
     }
 

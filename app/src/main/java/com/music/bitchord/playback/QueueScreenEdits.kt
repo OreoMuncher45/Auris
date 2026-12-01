@@ -150,7 +150,8 @@ fun Player.restoreQueueRows(
     if (planned.isEmpty()) return QueueEditGate.Satisfied
     // Each plan entry's index assumes the ones before it went in, so a prefix stays valid.
     val room = upcomingLimit?.let { (it - (live.size - current - 1)).coerceAtLeast(0) }
-    val plan = if (room != null && room < planned.size) planned.subList(0, room) else planned
+    val capped = room != null && room < planned.size
+    val plan = if (capped) planned.subList(0, room!!) else planned
     val back = QueueEdits.alreadyBack(removal, live).toHashSet()
     var k = 0
     while (k < plan.size) {
@@ -166,7 +167,8 @@ fun Player.restoreQueueRows(
         for (j in k until end) back += plan[j].second
         k = end
     }
-    return QueueEditGate.Restore(back, removal.rows.size)
+    // Capped only when the whole prefix that fit went in: a failed insert stays silent.
+    return QueueEditGate.Restore(back, removal.rows.size, capped = capped && k == plan.size)
 }
 
 /**
