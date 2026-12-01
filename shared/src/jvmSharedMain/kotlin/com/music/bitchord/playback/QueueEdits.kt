@@ -82,7 +82,53 @@ object QueueEdits {
      * given, the row is taken only where the live queue has the same copy at
      * the same place; a track that merely matches at that index is not it.
      */
-    data class Target(val index: Int, val song: Song, val occurrence: Int? = null)
+    data class Target(
+        val index: Int,
+        val song: Song,
+        val occurrence: Int? = null,
+        /**
+         * [queueVersion] of the queue the screen drew the row from. An
+         * entry-less row given one is taken only from a queue with the same
+         * version: the same copy at the same place in the same queue.
+         */
+        val queueVersion: Long? = null,
+    )
+
+    /**
+     * A version of a queue, from its rows' identities in order: equal for the
+     * same queue, different once any row came, went or moved. Worked out from
+     * content, so the screen, the controller and the service all reach the
+     * same number for the same queue without sharing a counter. Only edits
+     * ask for it, never a frame.
+     */
+    fun queueVersion(identities: List<String>): Long {
+        var h = -0x340d631b7bdddcdbL // FNV-1a offset basis
+        for (id in identities) {
+            for (c in id) {
+                h = h xor c.code.toLong()
+                h *= 0x100000001b3L
+            }
+            h = h xor 0x1fL
+            h *= 0x100000001b3L
+        }
+        return h
+    }
+
+    /** [queueVersion] of a queue of songs. */
+    fun queueVersionOf(queue: List<Song>): Long = queueVersion(queue.map(::identity))
+
+    /**
+     * The row at [index] of the [queue] the screen drew, as an edit names it:
+     * an entry-less row with which copy of its track it is and the queue's
+     * version, so only that copy in that queue is taken.
+     */
+    fun drawnTarget(queue: List<Song>, index: Int): Target? {
+        val song = queue.getOrNull(index) ?: return null
+        if (song.queueEntryId != null) return Target(index, song)
+        var occurrence = 0
+        for (i in 0 until index) if (queue[i].queueEntryId == null && queue[i].videoId == song.videoId) occurrence++
+        return Target(index, song, occurrence, queueVersionOf(queue))
+    }
 
     /** The rows at [indices] of the [snapshot] the screen drew them from. */
     fun targetsAt(snapshot: List<Song>, indices: Collection<Int>): List<Target> =
@@ -110,6 +156,22 @@ object QueueEdits {
      * refused, not carried out on the targets that did match.
      */
     fun resolveStrict(targets: Collection<Target>, live: List<Song>): List<Int>? = resolveOrRefuse(targets, live, strict = true)
+
+    /**
+     * [resolveStrict], also refusing an entry-less target whose
+     * [Target.queueVersion] is not [liveVersion] (worked out only when such a
+     * target is there to ask).
+     */
+    fun resolveStrict(targets: Collection<Target>, live: List<Song>, liveVersion: () -> Long): List<Int>? {
+        var version: Long? = null
+        for (t in targets) {
+            val wanted = t.queueVersion ?: continue
+            if (t.song.queueEntryId != null) continue
+            val v = version ?: liveVersion().also { version = it }
+            if (v != wanted) return null
+        }
+        return resolveOrRefuse(targets, live, strict = true)
+    }
 
     private fun resolveOrRefuse(targets: Collection<Target>, live: List<Song>, strict: Boolean): List<Int>? {
         if (targets.isEmpty()) return emptyList()
@@ -242,7 +304,19 @@ object QueueEdits {
         currentIndex: Int,
         /** [userQueueEnd] of the live queue: Next in queue rows go back inside that block, other rows after it. */
         userEnd: Int = (currentIndex + 1).coerceIn(0, live.size),
-    ): List<Pair<Int, Song>> {
+    ): List<Pair<Int, Song>> = restorePlanRows(removal, live, currentIndex, userEnd).map { (at, row) -> at to removal.rows[row].song }
+
+    /**
+     * [restorePlanByIdentity] as (insert index, index into [Removal.rows])
+     * pairs, so a partial restore can say exactly which rows went back. A row
+     * without an entry id is never "already back": only an insert satisfies it.
+     */
+    fun restorePlanRows(
+        removal: Removal,
+        live: List<String>,
+        currentIndex: Int,
+        userEnd: Int = (currentIndex + 1).coerceIn(0, live.size),
+    ): List<Pair<Int, Int>> {
         val floor = (currentIndex + 1).coerceIn(0, live.size)
         val firstAt = HashMap<String, Int>(live.size * 2)
         // Anchors only count when upcoming, so only upcoming rows are indexed;
@@ -261,7 +335,7 @@ object QueueEdits {
             ceilingFrom[i] = minOf(ceilingFrom[i + 1], backAt[i] ?: live.size)
         }
         val boundary = userEnd.coerceIn(floor, live.size)
-        val plan = ArrayList<Pair<Int, Song>>(removal.rows.size)
+        val plan = ArrayList<Pair<Int, Int>>(removal.rows.size)
         var lastSlot = floor
         for ((i, row) in removal.rows.withIndex()) {
             val key = identity(row.song)
@@ -283,14 +357,47 @@ object QueueEdits {
             val slot = (if (row.song.queueTier == QueueTier.USER_QUEUE) wanted.coerceAtMost(boundary) else wanted.coerceAtLeast(boundary))
                 .coerceAtLeast(lastSlot)
             lastSlot = slot
-            plan += (slot + restored) to row.song
+            plan += (slot + restored) to i
         }
         return plan
+    }
+
+    /**
+     * The removal's rows that are already back in [live] (by entry id), which
+     * a restore leaves where they are.
+     */
+    fun alreadyBack(removal: Removal, live: Collection<String>): Set<Int> {
+        val present = live as? Set<String> ?: live.toHashSet()
+        val back = HashSet<Int>()
+        removal.rows.forEachIndexed { i, row ->
+            if (row.song.queueEntryId != null && identity(row.song) in present) back += i
+        }
+        return back
     }
 
     /** The upcoming Next in queue rows, which Clear takes out. */
     fun userQueueIndices(timeline: List<Song>, currentIndex: Int): List<Int> =
         ((currentIndex + 1) until timeline.size).filter { timeline[it].queueTier == QueueTier.USER_QUEUE }
+
+    /**
+     * The row a move into Next in queue places its first row after: what is
+     * playing for Play next, else the last row of the Next in queue block as
+     * it stands without the [picked] rows (so the result matches taking them
+     * all out and inserting them together, [moveToUserQueue]).
+     */
+    fun moveAnchor(tiers: List<QueueTier?>, currentIndex: Int, picked: Set<Int>, toHead: Boolean): Int {
+        if (toHead) return currentIndex
+        var anchor = currentIndex
+        var i = currentIndex + 1
+        while (i < tiers.size) {
+            if (i !in picked) {
+                if (tiers[i] != QueueTier.USER_QUEUE) break
+                anchor = i
+            }
+            i++
+        }
+        return anchor
+    }
 
     /** A move of rows into Next in queue: what to remove, where they land, and as what. */
     data class Move(val remove: List<Int>, val insertAt: Int, val songs: List<Song>)
