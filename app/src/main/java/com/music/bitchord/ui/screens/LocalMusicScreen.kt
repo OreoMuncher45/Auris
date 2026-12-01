@@ -243,12 +243,12 @@ fun LocalMusicScreen(
     // reorders it, the one it opened under leaves its order as it was. Null
     // once another sort has been picked: from then on the list follows the
     // sort, so going back to the first one sorts by it too.
-    var drillDownSort by remember { mutableStateOf<LocalMusicSort?>(sortOrder) }
-    LaunchedEffect(sortOrder) {
-        if (drillDownSort != null && drillDownSort != sortOrder) drillDownSort = null
+    var drillDownSort by remember { mutableStateOf<LocalMusicSort?>(effectiveSortOrder) }
+    LaunchedEffect(effectiveSortOrder) {
+        if (drillDownSort != null && drillDownSort != effectiveSortOrder) drillDownSort = null
     }
-    val shownDrillDownSongs = remember(drillDownSongs, drillDownSort, sortOrder) {
-        if (sortOrder == drillDownSort) drillDownSongs else drillDownSongs.sortedForLibrary(sortOrder)
+    val shownDrillDownSongs = remember(drillDownSongs, drillDownSort, effectiveSortOrder) {
+        if (effectiveSortOrder == drillDownSort) drillDownSongs else drillDownSongs.sortedForLibrary(effectiveSortOrder)
     }
 
     val inDrillDown = drillDownLabel != null
@@ -482,7 +482,7 @@ fun LocalMusicScreen(
                         onArtistClick = { artist, artistSongs ->
                             drillDownLabel = artist
                             drillDownSongs = artistSongs
-                            drillDownSort = sortOrder
+                            drillDownSort = effectiveSortOrder
                             drillDownArt = null
                         },
                         onArtistLongPress = onCollectionLongPress,
@@ -509,7 +509,7 @@ fun LocalMusicScreen(
                             } else {
                                 drillDownLabel = entry.title
                                 drillDownSongs = entry.songs
-                                drillDownSort = sortOrder
+                                drillDownSort = effectiveSortOrder
                                 drillDownArt = entry.thumbnailUrl
                             }
                         },
