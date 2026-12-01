@@ -280,6 +280,25 @@ class QueueEditCommandTest {
     }
 
     @Test
+    fun aRetagOnlyPlayNextIsReportedAsTheUsersQueueEdit() {
+        // c1 already sits right after what is playing: Play next only retags it.
+        val q = load(song("now"), song("c1"), song("c2"))
+        val targets = listOf(target(q, 1))
+        var intents = 0
+        val answer = handleQueueEdit(exo, QueueEditWire.move(targets, toHead = true), { false }, toItem, onUserIntent = { intents++ })
+        assertEquals(QueueEditGate.Move(targets, emptyList()), QueueEditWire.resultFrom(answer, targets))
+        assertEquals(listOf("now", "c1", "c2"), ids())
+        assertEquals(QueueTier.USER_QUEUE, tiers()[1])
+        assertEquals(1, intents)
+        // A real move reports itself through the door: no second report here.
+        val q2 = listOf(song("now"), song("c1", tier = QueueTier.USER_QUEUE), song("c2"))
+        load(*q2.toTypedArray())
+        handleQueueEdit(exo, QueueEditWire.move(listOf(target(q2, 2)), toHead = true), { false }, toItem, onUserIntent = { intents++ })
+        assertEquals(listOf("now", "c2", "c1"), ids())
+        assertEquals(1, intents)
+    }
+
+    @Test
     fun theCommandRoundTripsARemovalAndItsRestore() {
         val q = load(song("now"), song("a", tier = QueueTier.USER_QUEUE), song("b"))
         val targets = listOf(target(q, 1))

@@ -10852,7 +10852,12 @@ class PlaybackService : MediaLibraryService() {
                     } else {
                         SessionResult(
                             SessionResult.RESULT_SUCCESS,
-                            handleQueueEdit(session.player, args, locked = { ListenTogether.state.value.controlsLocked }),
+                            handleQueueEdit(
+                                session.player,
+                                args,
+                                locked = { ListenTogether.state.value.controlsLocked },
+                                onUserIntent = { partySync?.onLocalIntent() },
+                            ),
                         )
                     },
                 )

@@ -211,13 +211,16 @@ internal fun assertQueueEditOnMainThread() {
  * eligibility re-checked against the live queue by the edit itself.
  *
  * [toItem] builds a restored row's item the way the session takes a
- * handed-back row.
+ * handed-back row. [onUserIntent] is the session door's own report of a
+ * user's queue change, for the one step that does not go through the door:
+ * a row only retagged in place.
  */
 internal fun handleQueueEdit(
     player: Player,
     args: Bundle,
     locked: () -> Boolean,
     toItem: (Song) -> MediaItem = { handedBackQueueItem(it.toMediaItem()) },
+    onUserIntent: () -> Unit = {},
 ): Bundle {
     assertQueueEditOnMainThread()
     val targets = QueueEditWire.targets(args)
@@ -225,7 +228,12 @@ internal fun handleQueueEdit(
     val result = when (args.getString(QueueEditWire.OP)) {
         QueueEditWire.OP_REMOVE -> player.removeQueueRows(targets)
         QueueEditWire.OP_CLEAR -> player.clearUserQueueRows()
-        QueueEditWire.OP_MOVE -> player.moveQueueRowsToUser(targets, QueueEditWire.toHead(args), after = QueueEditWire.after(args))
+        QueueEditWire.OP_MOVE -> player.moveQueueRowsToUser(
+            targets,
+            QueueEditWire.toHead(args),
+            after = QueueEditWire.after(args),
+            onRetaggedInPlace = onUserIntent,
+        )
         QueueEditWire.OP_RESTORE -> QueueEditWire.removal(args)?.let { player.restoreQueueRows(it, toItem) } ?: QueueEditGate.Failed
         else -> QueueEditGate.Failed
     }

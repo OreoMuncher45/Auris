@@ -175,12 +175,17 @@ fun Player.restoreQueueRows(
  * Rows are followed through this edit's own moves by index, so an entry-less
  * row is never mistaken for another copy; each step is confirmed against the
  * live timeline, and a mismatch stops the edit there.
+ *
+ * [onRetaggedInPlace] runs once when a row already in its place was only
+ * retagged: no move went through the session's door for it, so the caller
+ * marks the user intent a move would have (a party then hears of it).
  */
 fun Player.moveQueueRowsToUser(
     targets: List<QueueEdits.Target>,
     toHead: Boolean,
     known: List<Song>? = null,
     after: QueueEdits.Target? = null,
+    onRetaggedInPlace: () -> Unit = {},
 ): QueueEditGate.Result {
     if (targets.isEmpty()) return QueueEditGate.NoOp
     val live = liveTimeline(known)
@@ -213,6 +218,7 @@ fun Player.moveQueueRowsToUser(
         else -> index
     }
     val moved = ArrayList<QueueEdits.Target>(picked.size)
+    var retaggedInPlace = false
     for (k in picked.indices) {
         val from = tracked[k]
         val previous = if (k == 0) anchorAt else tracked[k - 1]
@@ -235,9 +241,11 @@ fun Player.moveQueueRowsToUser(
             val retagged = item.withQueueTier(QueueTier.USER_QUEUE)
             replaceMediaItem(to, retagged)
             if (getMediaItemAt(to).queueTier != QueueTier.USER_QUEUE) break
+            if (from == to) retaggedInPlace = true
         }
         moved += byIndex.getValue(picked[k])
     }
+    if (retaggedInPlace) onRetaggedInPlace()
     if (moved.isEmpty()) return QueueEditGate.Failed
     return QueueEditGate.Move(moved, picked.drop(moved.size).map { byIndex.getValue(it) })
 }
