@@ -269,4 +269,5 @@
     <string name="queue_removed_songs">Đã xóa %1$d bài hát</string>
     <string name="queue_undo_action">Hoàn tác</string>
     <string name="queue_cleared">Đã xóa sạch \"Tiếp theo trong hàng đợi\"</string>
+    <string name="mixes_yours">Mix của bạn</string>
 </resources>

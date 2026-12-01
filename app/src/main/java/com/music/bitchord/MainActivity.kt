@@ -179,6 +179,7 @@ import com.music.bitchord.data.innertube.InnertubeParser
 import com.music.bitchord.data.model.BrowseType
 import com.music.bitchord.data.model.HomeShelf
 import com.music.bitchord.data.model.LikeStatus
+import com.music.bitchord.data.model.isEndlessMix
 import com.music.bitchord.data.model.PlaybackSourceType
 import com.music.bitchord.data.model.SearchFilter
 import com.music.bitchord.data.model.SearchResult
@@ -994,6 +995,7 @@ internal fun BitChordApp(
     val searchSource by searchSourceState
     LaunchedEffect(nav.selectedTab) {
         if (nav.selectedTab == TAB_RADIO || nav.showGenres) viewModel.ensureExploreLoaded()
+        viewModel.setRadioShown(nav.selectedTab == TAB_RADIO)
         if (nav.selectedTab == TAB_SEARCH) {
             searchVisualActive = true
         } else {
@@ -1786,7 +1788,12 @@ internal fun BitChordApp(
         }
     }
 
-    val playFrom: (List<Song>, Int, QueueSource) -> Unit = playFrom@{ allSongs, allIndex, source ->
+    /**
+     * [playFrom], installed only while [stillWanted] holds at the moment the
+     * queue is set: a caller whose answer can be overtaken while the queue is
+     * built (an account switch) says so here.
+     */
+    val playFromWhile: (List<Song>, Int, QueueSource, () -> Boolean) -> Unit = playFrom@{ allSongs, allIndex, source, stillWanted ->
         // Taken before anything can turn this play away, applied only once it is accepted.
         val shuffle = QueueShuffle.takeRequestForNextQueue()
         // A Spotify page lists songs it has not found on YouTube Music yet (or
@@ -1818,7 +1825,7 @@ internal fun BitChordApp(
                     source = source,
                     upcomingPartyTracks = upcomingPartyTracks,
                 )
-                c.playSongs(timeline, 0, shuffleRequest = shuffle) { request == playRequestGeneration }
+                c.playSongs(timeline, 0, shuffleRequest = shuffle) { installAllowed(request, playRequestGeneration, stillWanted) }
             } else {
                 val result = QueueCoordinator.buildContextQueue(
                     currentTimeline = currentTimeline,
@@ -1828,11 +1835,14 @@ internal fun BitChordApp(
                     contextSource = source,
                 )
                 c.playSongs(result.timeline, result.startIndex, shuffleRequest = shuffle) {
-                    request == playRequestGeneration
+                    installAllowed(request, playRequestGeneration, stillWanted)
                 }
             }
             // Start playback in the mini-player; the user opens the full view by tapping it.
         }
+    }
+    val playFrom: (List<Song>, Int, QueueSource) -> Unit = { allSongs, allIndex, source ->
+        playFromWhile(allSongs, allIndex, source) { true }
     }
     /**
      * Plays a page's songs.
@@ -1893,15 +1903,17 @@ internal fun BitChordApp(
     // collection action fetched before this callback). The explicit wrappers
     // below are preferred because a track's album is not necessarily where it
     // was played from.
-    val play: (List<Song>, Int) -> Unit = { songs, index ->
+    /** [play], installed only while [stillWanted] holds when the queue is set; see [playFromWhile]. */
+    val playWhile: (List<Song>, Int, () -> Boolean) -> Unit = { songs, index, stillWanted ->
         val first = songs.getOrNull(index)
         val source = QueueSource(
             title = first?.playbackSource ?: first?.albumName ?: queueLabel,
             type = first?.playbackSourceType ?: PlaybackSourceType.QUEUE,
             id = first?.playbackSourceId,
         )
-         playFrom(songs, index, source)
+         playFromWhile(songs, index, source, stillWanted)
      }
+    val play: (List<Song>, Int) -> Unit = { songs, index -> playWhile(songs, index) { true } }
      // Plays a long-form item (podcast episode / audiobook chapter) and, if it
      // was left part-way through, seeks back to that spot once the stream is up.
      val playWithResume: (List<Song>, Int) -> Unit = { songs, index ->
@@ -2636,7 +2648,12 @@ internal fun BitChordApp(
      * otherwise a track queued from an album card reaches the player and the
      * download folder with nothing to file it under.
      */
-    val withBrowseSongs: (BrowseTarget, (List<Song>) -> Unit) -> Unit = { target, action ->
+    /**
+     * [withBrowseSongs], for a caller that may stop wanting the answer while it
+     * is fetched: a failure is shown only while [stillWanted] holds, so a
+     * lookup something else has since replaced fails quietly.
+     */
+    val browseSongs: (BrowseTarget, () -> Boolean, Int?, (List<Song>) -> Unit) -> Unit = { target, stillWanted, head, action ->
         val stamp: (List<Song>) -> Unit = { songs ->
             action(
                 songs.map { song ->
@@ -2657,14 +2674,70 @@ internal fun BitChordApp(
             target.songs.isNotEmpty() -> stamp(target.songs)
             target.browseId == null ->
                 Toast.makeText(context, context.getString(R.string.no_tracks_here), Toast.LENGTH_SHORT).show()
-            else -> viewModel.collectSongs(target.browseId, target.thumbnailUrl) { result ->
+            else -> viewModel.collectSongs(target.browseId, target.thumbnailUrl, head) { result ->
                 result.fold(
                     onSuccess = stamp,
                     onFailure = {
-                        val message = it.message ?: context.getString(R.string.couldnt_load_tracks)
-                        Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                        if (stillWanted()) {
+                            val message = it.message ?: context.getString(R.string.couldnt_load_tracks)
+                            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                        }
                     },
                 )
+            }
+        }
+    }
+    val withBrowseSongs: (BrowseTarget, (List<Song>) -> Unit) -> Unit = { target, action ->
+        browseSongs(target, { true }, null, action)
+    }
+    /**
+     * [withBrowseSongs] for Play and Shuffle, which start from the top: an
+     * endless mix is read only to its head, as a tap on its card does, since
+     * a whole read of it fails at the page cap.
+     */
+    val withPlayableSongs: (BrowseTarget, () -> Boolean, (List<Song>) -> Unit) -> Unit = { target, stillWanted, action ->
+        browseSongs(target, stillWanted, playableReadHead(target.browseId), action)
+    }
+
+    /**
+     * Plays a mix card from the top: Radio's Your Mixes, where a tap plays
+     * rather than opens. The tracks are fetched first, as the card's Play in
+     * the playlist menu fetches them.
+     */
+    val playMix: (ShelfItem) -> Unit = playMix@{ item ->
+        // A party's host has the queue: refused before anything is fetched, so
+        // an unlock during the fetch cannot let the tap through. play() asks
+        // again, for a lock that comes on meanwhile.
+        if (refusedByHost()) return@playMix
+        // Anything played while the mix is still being fetched supersedes it:
+        // a slow fetch must not replace a song tapped after it.
+        // Claimed now, as every other play path does: of two mixes tapped in
+        // turn, the later one plays whichever fetch finishes first.
+        val asked = ++playRequestGeneration
+        // A mix is the listener's own: one fetched for an account switched
+        // away from is not theirs to play, or to report a failure about.
+        val listener = com.music.bitchord.data.innertube.Innertube.listenerStamp().listener
+        val stillWanted = {
+            mixStillWanted(asked, playRequestGeneration, listener, com.music.bitchord.data.innertube.Innertube.listenerStamp().listener)
+        }
+        browseSongs(
+            BrowseTarget(
+                browseId = item.browseId,
+                title = item.title,
+                subtitle = item.subtitle,
+                thumbnailUrl = item.thumbnailUrl,
+                type = BrowseType.PLAYLIST,
+            ),
+            stillWanted,
+            // Only the top is played, and an `RD…` mix never ends.
+            MIX_PLAY_HEAD,
+        ) { songs ->
+            if (!stillWanted()) return@browseSongs
+            setShuffleForNextQueue(false)
+            // The queue is built after this; an account switched to meanwhile
+            // must not get this listener's mix.
+            playWhile(songs, 0) {
+                mixInstallStillWanted(listener, com.music.bitchord.data.innertube.Innertube.listenerStamp().listener)
             }
         }
     }
@@ -4306,6 +4379,7 @@ internal fun BitChordApp(
             openBrowseMenu = openBrowseMenu,
             onBrowseLongPress = onBrowseLongPress,
             onShelfLongPress = onShelfLongPress,
+            playMix = playMix,
             onLibraryItemClick = onLibraryItemClick,
             isOnDevice = isOnDevice,
             shelfSong = shelfSong,
@@ -5302,6 +5376,8 @@ internal fun BitChordApp(
                 download = startDownload,
                 downloadFromCache = downloadFromCache,
                 withBrowseSongs = withBrowseSongs,
+                withPlayableSongs = withPlayableSongs,
+                playWhile = playWhile,
                 beginPlayRequest = { ++playRequestGeneration },
                 currentPlayRequest = { playRequestGeneration },
             ),
@@ -5383,6 +5459,7 @@ private fun RootPage(
     val flowBanned by com.music.bitchord.data.flow.FlowStore.bannedIds.collectAsStateWithLifecycle()
     val results by viewModel.results.collectAsStateWithLifecycle()
     val exploreState by viewModel.explore.collectAsStateWithLifecycle()
+    val radioMixes by viewModel.radioMixes.collectAsStateWithLifecycle()
     val podcastsState by viewModel.podcasts.collectAsStateWithLifecycle()
     val podcastSections by viewModel.podcastSections.collectAsStateWithLifecycle()
     val itunesSearchQuery by viewModel.itunesSearchQuery.collectAsStateWithLifecycle()
@@ -6300,6 +6377,9 @@ private fun RootPage(
             onRefresh = { viewModel.refresh(MainViewModel.Feed.EXPLORE) },
             pullState = scroll.explorePull,
             contentPadding = listPadding,
+            mixes = radioMixes,
+            onMixClick = pageActions.playMix,
+            onMixLongPress = pageActions.onShelfLongPress,
         )
         TAB_SEARCH -> SearchScreen(
             query = query,
@@ -6756,6 +6836,7 @@ private data class PageActions(
     val openBrowseMenu: (BrowseTarget) -> Unit,
     val onBrowseLongPress: (ShelfItem) -> Unit,
     val onShelfLongPress: (ShelfItem) -> Unit,
+    val playMix: (ShelfItem) -> Unit,
     val onLibraryItemClick: (ShelfItem) -> Unit,
     val isOnDevice: (String) -> Boolean,
     val shelfSong: (ShelfItem) -> Song?,
@@ -6809,6 +6890,10 @@ private data class TrackListActions(
     /** The Cached songs folder's download: the cache's own copies, saved from disk. */
     val downloadFromCache: (List<Song>) -> Unit,
     val withBrowseSongs: (BrowseTarget, (List<Song>) -> Unit) -> Unit,
+    /** [withBrowseSongs], bounded for an endless mix; for Play and Shuffle only. */
+    val withPlayableSongs: (BrowseTarget, () -> Boolean, (List<Song>) -> Unit) -> Unit,
+    /** [play], installed only while the predicate holds when the queue is set. */
+    val playWhile: (List<Song>, Int, () -> Boolean) -> Unit,
     /** Claims a new play request, invalidating earlier ones; see [latestPlayRequestOnly]. */
     val beginPlayRequest: () -> Int,
     /** The newest play request's token. */
@@ -7194,13 +7279,21 @@ private fun RootOverlays(
         // Play and Shuffle claim the play request at the tap: a fetch that
         // lands after something else started playing is dropped, rather than
         // flipping shuffle and replacing the newer queue.
-        val actPlay: ((List<Song>) -> Unit) -> () -> Unit = { action ->
+        // The songs are the listener's own: ones fetched, or about to be
+        // queued, after another listener took over are not theirs to play.
+        val actPlay: (((List<Song>, () -> Boolean) -> Unit)) -> () -> Unit = { action ->
             {
                 sheets.browseMenu.target = null
-                tracks.withBrowseSongs(
-                    target,
-                    latestPlayRequestOnly(tracks.beginPlayRequest, tracks.currentPlayRequest, action),
-                )
+                val listener = com.music.bitchord.data.innertube.Innertube.listenerStamp().listener
+                val stillWanted = {
+                    mixInstallStillWanted(listener, com.music.bitchord.data.innertube.Innertube.listenerStamp().listener)
+                }
+                val latest = latestPlayRequestOnly<List<Song>>(tracks.beginPlayRequest, tracks.currentPlayRequest) { songs ->
+                    action(songs, stillWanted)
+                }
+                tracks.withPlayableSongs(target, stillWanted) { songs ->
+                    if (stillWanted()) latest(songs)
+                }
             }
         }
         // Whose playlist this is, asked here rather than carried in by
@@ -7262,16 +7355,16 @@ private fun RootOverlays(
             },
             onPlayNext = act(tracks.playNext),
             onAddToQueue = act(tracks.addToQueue),
-            onPlay = actPlay { songs ->
+            onPlay = actPlay { songs, wanted ->
                 setShuffleForNextQueue(false)
-                tracks.play(songs, 0)
+                tracks.playWhile(songs, 0, wanted)
             }.takeIf { target.fromCard },
-            onShuffle = actPlay { songs ->
+            onShuffle = actPlay { songs, wanted ->
                 // As on a release page: shuffle goes on before the queue
                 // is built, so it is built shuffled rather than played
                 // out of order.
                 setShuffleForNextQueue(true)
-                tracks.play(songs, songs.indices.random())
+                tracks.playWhile(songs, songs.indices.random(), wanted)
             }.takeIf { target.fromCard },
             // The whole release into one of the account's playlists — an
             // album filed, a playlist copied into another one. Offered on
@@ -8968,6 +9061,30 @@ private suspend fun LazyListState.scrollToTopSmoothly() {
     if (firstVisibleItemIndex > SCROLL_TO_TOP_ANIMATED_ROWS) scrollToItem(SCROLL_TO_TOP_ANIMATED_ROWS)
     animateScrollToItem(0)
 }
+
+/** How many of a mix's first tracks a tap reads: a mix feed can run on without end. */
+private const val MIX_PLAY_HEAD = 50
+
+/**
+ * Whether a Your Mixes lookup claimed as play request [asked] by [listener]
+ * may still play or report: no newer play request since, and the same
+ * listener signed in. Compared by listener, not session generation: a scope
+ * refresh of the same account is still that account's mix.
+ */
+internal fun mixStillWanted(asked: Int, current: Int, listener: String?, listenerNow: String?): Boolean =
+    asked == current && listener == listenerNow
+
+/** A mix fetched for [capturedListener] installs only while that same listener is current (null stays null). */
+internal fun mixInstallStillWanted(capturedListener: String?, currentListener: String?): Boolean =
+    capturedListener == currentListener
+
+/** A queue is installed only for the newest play request and while its caller still wants it. */
+internal fun installAllowed(request: Int, current: Int, stillWanted: () -> Boolean): Boolean =
+    request == current && stillWanted()
+
+/** How many tracks the menu's Play and Shuffle read: an endless mix (also `VL`-prefixed) only to its head, else all. */
+internal fun playableReadHead(browseId: String?): Int? =
+    if (browseId?.removePrefix("VL")?.isEndlessMix() == true) MIX_PLAY_HEAD else null
 
 /** What the queue's [QueueEditHost] reads of the app as it recomposes; see BitChordApp. */
 private class QueueEditRefs {

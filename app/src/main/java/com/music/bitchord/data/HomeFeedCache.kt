@@ -81,6 +81,15 @@ object HomeFeedCache {
         synchronized(this) { write(context, catalogue, listener, snapshot, now) }
     }
 
+    /**
+     * Drops the page kept for [catalogue]: a fresh answer that is empty must
+     * not leave the old one to come back at the next launch. Deletes a file:
+     * call it off the main thread.
+     */
+    fun forget(context: Context, catalogue: String) {
+        synchronized(this) { runCatching { file(context, catalogue).delete() } }
+    }
+
     private fun write(context: Context, catalogue: String, listener: String?, snapshot: Snapshot, now: Long) {
         runCatching {
             val target = file(context, catalogue)

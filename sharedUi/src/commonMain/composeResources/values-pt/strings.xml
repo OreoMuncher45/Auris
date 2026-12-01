@@ -269,4 +269,5 @@
     <string name="queue_removed_songs">%1$d músicas removidas</string>
     <string name="queue_undo_action">Desfazer</string>
     <string name="queue_cleared">“Próxima na fila” esvaziada</string>
+    <string name="mixes_yours">Seus mixes</string>
 </resources>

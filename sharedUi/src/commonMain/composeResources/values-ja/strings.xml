@@ -269,4 +269,5 @@
     <string name="queue_removed_songs">%1$d 曲を削除しました</string>
     <string name="queue_undo_action">元に戻す</string>
     <string name="queue_cleared">「キューの次の曲」をクリアしました</string>
+    <string name="mixes_yours">あなたのミックス</string>
 </resources>
