@@ -95,10 +95,18 @@ internal class QueueSelectionState : QueueSelectionHandle {
      */
     private val pinned = HashMap<String, QueueTrack>()
 
+    /**
+     * Entry-less ticks [narrow] kept: the queue they were pinned in is the one
+     * the partial move changed, so the first queue after it re-pins them
+     * ([rebased]) rather than letting them go. Plain, like [pinned].
+     */
+    private val rebase = HashSet<String>()
+
     fun start() {
         version++
         keys.clear()
         pinned.clear()
+        rebase.clear()
         active = true
     }
 
@@ -107,12 +115,13 @@ internal class QueueSelectionState : QueueSelectionHandle {
         active = false
         keys.clear()
         pinned.clear()
+        rebase.clear()
     }
 
     /**
      * Keeps ticked only the rows [targets] name — what a partial Play next
      * left behind, so a retry moves only those. Entry-less rows are kept by
-     * their layout key, as ticked.
+     * their layout key, as ticked, and re-pinned in the queue the move left.
      */
     override fun narrow(targets: List<QueueEdits.Target>) {
         val keep = HashSet<String>(targets.size * 2)
@@ -123,6 +132,8 @@ internal class QueueSelectionState : QueueSelectionHandle {
             val row = pinned[key] ?: return@filterTo true
             entryless.none { it.index == row.timelineIndex && it.song.videoId == row.song.videoId }
         }
+        rebase.clear()
+        for (key in keys) if (key !in gone && key in pinned) rebase += key
         if (gone.isEmpty()) return
         version++
         keys.removeAll(gone)
@@ -138,6 +149,7 @@ internal class QueueSelectionState : QueueSelectionHandle {
             keys.add(key)
             pin(row)
         }
+        rebase.remove(key)
     }
 
     fun selectAll(rows: List<QueueTrack>) {
@@ -154,7 +166,21 @@ internal class QueueSelectionState : QueueSelectionHandle {
 
     /** Whether ticked [key] still names [row], the row that was ticked. */
     private fun stillTicked(key: String, row: QueueTrack): Boolean =
-        pinned[key]?.let { sameEntrylessRow(it, row) } ?: true
+        pinned[key]?.let { sameEntrylessRow(it, row) || rebased(key, it, row) } ?: true
+
+    /**
+     * A tick [narrow] kept, seen in the queue the partial move left: a move
+     * neither adds nor drops a copy, so the same key, track and copy count
+     * are still that row. Re-pinned there; any later change is checked as
+     * strictly as ever.
+     */
+    private fun rebased(key: String, pin: QueueTrack, row: QueueTrack): Boolean {
+        if (key !in rebase || pin.snapshot == row.snapshot) return false
+        val same = row.song.queueEntryId == null && row.song.videoId == pin.song.videoId && row.copies == pin.copies
+        rebase.remove(key)
+        if (same) pinned[key] = row
+        return same
+    }
 
     /**
      * Drops keys whose rows have left the queue, and an entry-less row's key
@@ -172,6 +198,7 @@ internal class QueueSelectionState : QueueSelectionHandle {
             keys.removeAll(gone)
         }
         pinned.keys.retainAll(keys)
+        rebase.retainAll(keys)
     }
 
     /** The ticked rows; a tick that now names another copy is left out, whether or not [retain] has run. */
@@ -262,15 +289,23 @@ private fun RowScope.BulkActionButton(icon: ImageVector, label: String, enabled:
     }
 }
 
+/**
+ * Takes notice [id] down after [UNDO_VISIBLE_MS], unless its Undo is
+ * [pending]: then it waits for the answer, which restarts this.
+ */
+internal suspend fun QueueEditing.expireUndo(id: Long?, pending: Boolean) {
+    if (id == null || pending) return
+    delay(UNDO_VISIBLE_MS)
+    if (undo?.id == id && undoPending != id) undo = null
+}
+
 /** "Removed …  Undo", under the queue, for a few seconds after a removal or Clear. */
 @Composable
 internal fun QueueUndoBar(editing: QueueEditing, reduceAnimation: Boolean) {
     val notice = editing.undo
-    LaunchedEffect(notice?.id) {
-        val id = notice?.id ?: return@LaunchedEffect
-        delay(UNDO_VISIBLE_MS)
-        if (editing.undo?.id == id) editing.undo = null
-    }
+    // Paused while its Undo is out; a notice still up after the answer gets a full period again.
+    val pending = notice != null && editing.undoPending == notice.id
+    LaunchedEffect(notice?.id, pending) { editing.expireUndo(notice?.id, pending) }
     AnimatedVisibility(
         visible = notice != null,
         enter = if (reduceAnimation) EnterTransition.None else expandVertically() + fadeIn(),

@@ -58,13 +58,27 @@ object QueueEdits {
          * Without a witness after the removal ([upcomingAtCapture]), a Context
          * row that was not there then — a station or a new queue — ends it as
          * well; [upcomingContext] gives the identities of the upcoming Context
-         * rows, asked for only then. Rows queued by hand and autoplay's keep it.
+         * rows in queue order, asked for only then. Rows queued by hand and
+         * autoplay's keep it.
+         *
+         * Unless the new rows come after an upcoming Context row of the
+         * captured queue, by entry id: then they continue that queue (the
+         * next page of an Auto folder), which a station never does — it keeps
+         * what is playing and replaces every upcoming row.
          */
         fun belongsTo(live: Collection<String>, upcomingContext: () -> Collection<String> = { emptyList() }): Boolean {
             if (witnesses.isNotEmpty() && witnesses.none { it in live }) return false
             val seen = upcomingAtCapture ?: return true
             if (behindAtCapture.isNotEmpty() && behindAtCapture.none { it in live }) return false
-            return upcomingContext().all { it in seen }
+            var continued = false
+            for (id in upcomingContext()) {
+                if (id in seen) {
+                    if (id.startsWith(ENTRY_PREFIX)) continued = true
+                } else if (!continued) {
+                    return false
+                }
+            }
+            return true
         }
     }
 
@@ -151,8 +165,9 @@ object QueueEdits {
 
     /**
      * [resolve] for an edit that must not act on a row nobody picked: null
-     * when any target without an entry id is not, in the live queue, the copy
-     * the screen showed (see [Target.occurrence]). The whole edit is then
+     * when any target is no longer in the live queue: a keyed target whose
+     * entry has left it, or one without an entry id that is not the copy the
+     * screen showed (see [Target.occurrence]). The whole edit is then
      * refused, not carried out on the targets that did match.
      */
     fun resolveStrict(targets: Collection<Target>, live: List<Song>): List<Int>? = resolveOrRefuse(targets, live, strict = true)
@@ -192,7 +207,8 @@ object QueueEdits {
         for (target in targets) {
             val entry = target.song.queueEntryId
             if (entry != null) {
-                byEntry[entry]?.let(found::add)
+                val at = byEntry[entry]
+                if (at != null) found += at else if (strict) return null
             } else {
                 val there = live.getOrNull(target.index)
                 val same = there != null && there.queueEntryId == null && there.videoId == target.song.videoId &&

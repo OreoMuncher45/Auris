@@ -96,6 +96,20 @@ class LocalTrackNumberSortTest {
     }
 
     @Test
+    fun unnumberedTracksSortByTitleRegardlessOfDisc() {
+        // MediaStore 1001, 1000 and 2000: T (disc 1, track 1), Z (disc 1, none), A (disc 2, none).
+        val songs = listOf(
+            song("z", "Z", disc = 1),
+            song("a", "A", disc = 2),
+            song("t", "T", track = 1, disc = 1),
+        )
+        assertEquals(
+            listOf("t", "a", "z"),
+            songs.sortedForLibrary(LocalMusicSort.TRACK_NUMBER).map { it.videoId },
+        )
+    }
+
+    @Test
     fun discsInTheirOwnFoldersSortAsOneReleaseByDisc() {
         fun at(id: String, disc: Int, track: Int, folder: String) =
             song(id, id, track = track, disc = disc).copy(localPath = "/music/Album/$folder/$id.mp3")

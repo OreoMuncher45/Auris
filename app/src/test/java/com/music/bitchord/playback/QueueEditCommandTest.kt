@@ -154,6 +154,18 @@ class QueueEditCommandTest {
     }
 
     @Test
+    fun aBulkEditWhoseKeyedRowLeftAfterApprovalIsRefusedWhole() {
+        val q = load(song("now"), song("a"), song("b"), song("c"))
+        val targets = listOf(target(q, 1), target(q, 2))
+        // b leaves between the host's verdict and the service's turn.
+        exo.removeMediaItem(2)
+        assertEquals(QueueEditGate.Failed, QueueEditWire.resultFrom(handleQueueEdit(exo, QueueEditWire.remove(targets), { false }, toItem), targets))
+        assertEquals(QueueEditGate.Failed, QueueEditWire.resultFrom(handleQueueEdit(exo, QueueEditWire.move(targets, toHead = false), { false }, toItem), targets))
+        assertEquals(listOf("now", "a", "c"), ids())
+        assertEquals(QueueTier.CONTEXT, tiers()[1])
+    }
+
+    @Test
     fun aNoncontiguousMoveFailingAfterTheFirstRowLeavesEveryRowPresent() {
         val q = load(song("now"), song("c1"), song("c2"), song("c3"))
         val door = Door(exo).apply { movesAllowed = 1 }
@@ -239,6 +251,23 @@ class QueueEditCommandTest {
     }
 
     @Test
+    fun aOneRowUndoGoesThroughTheSessionsListAddSoThePartyHearsOfIt() {
+        val q = load(song("now"), song("a"), song("b"))
+        val removal = (exo.removeQueueRows(listOf(target(q, 1))) as QueueEditGate.Applied).removal!!
+        // Like the session's door: only the list add is overridden, and it marks user intent.
+        var intents = 0
+        val door = object : ForwardingPlayer(exo) {
+            override fun addMediaItems(index: Int, mediaItems: List<MediaItem>) {
+                intents++
+                super.addMediaItems(index, mediaItems)
+            }
+        }
+        assertEquals(QueueEditGate.Restore(setOf(0), 1), door.restoreQueueRows(removal, toItem))
+        assertEquals(1, intents)
+        assertEquals(listOf("now", "a", "b"), ids())
+    }
+
+    @Test
     fun aMoveOfTheSoleUndoWitnessKeepsTheNoticesQueue() {
         val q = load(song("now"), song("a"), song("b"))
         val removal = (exo.removeQueueRows(listOf(target(q, 1))) as QueueEditGate.Applied).removal!!
@@ -263,6 +292,45 @@ class QueueEditCommandTest {
     }
 
     @Test
+    fun aRetagOnlyPlayNextIsReportedAsTheUsersQueueEdit() {
+        // c1 already sits right after what is playing: Play next only retags it.
+        val q = load(song("now"), song("c1"), song("c2"))
+        val targets = listOf(target(q, 1))
+        var intents = 0
+        val answer = handleQueueEdit(exo, QueueEditWire.move(targets, toHead = true), { false }, toItem, onUserIntent = { intents++ })
+        assertEquals(QueueEditGate.Move(targets, emptyList()), QueueEditWire.resultFrom(answer, targets))
+        assertEquals(listOf("now", "c1", "c2"), ids())
+        assertEquals(QueueTier.USER_QUEUE, tiers()[1])
+        assertEquals(1, intents)
+        // A real move reports itself through the door: no second report here.
+        val q2 = listOf(song("now"), song("c1", tier = QueueTier.USER_QUEUE), song("c2"))
+        load(*q2.toTypedArray())
+        handleQueueEdit(exo, QueueEditWire.move(listOf(target(q2, 2)), toHead = true), { false }, toItem, onUserIntent = { intents++ })
+        assertEquals(listOf("now", "c2", "c1"), ids())
+        assertEquals(1, intents)
+    }
+
+    @Test
+    fun aPartyUndoRestoresOnlyWhatStillFitsUnderTheUpcomingLimit() {
+        // 25 upcoming; two removed (23), then the party adds a row (24) before the Undo runs.
+        val q = load(song("now"), *(1..25).map { song("s$it") }.toTypedArray())
+        val targets = listOf(target(q, 1), target(q, 2))
+        val removal = (QueueEditWire.resultFrom(handleQueueEdit(exo, QueueEditWire.remove(targets), { false }, toItem), targets) as QueueEditGate.Applied).removal!!
+        exo.addMediaItem(song("late").toMediaItem())
+        val answer = handleQueueEdit(exo, QueueEditWire.restore(removal), { false }, toItem, inParty = { true })
+        // One row fits: the first in plan order goes back, and only it is named.
+        assertEquals(QueueEditGate.Restore(setOf(0), 2), QueueEditWire.resultFrom(answer))
+        assertEquals(PARTY_UPCOMING_LIMIT, exo.mediaItemCount - 1)
+        // Full: nothing more goes in.
+        val full = handleQueueEdit(exo, QueueEditWire.restore(removal), { false }, toItem, inParty = { true })
+        assertEquals(QueueEditGate.Restore(setOf(0), 2), QueueEditWire.resultFrom(full))
+        assertEquals(PARTY_UPCOMING_LIMIT, exo.mediaItemCount - 1)
+        // Outside a party the limit does not apply.
+        handleQueueEdit(exo, QueueEditWire.restore(removal), { false }, toItem)
+        assertEquals(PARTY_UPCOMING_LIMIT + 1, exo.mediaItemCount - 1)
+    }
+
+    @Test
     fun theCommandRoundTripsARemovalAndItsRestore() {
         val q = load(song("now"), song("a", tier = QueueTier.USER_QUEUE), song("b"))
         val targets = listOf(target(q, 1))
@@ -274,6 +342,15 @@ class QueueEditCommandTest {
         assertEquals(QueueEditGate.Restore(setOf(0), 1), restored)
         assertEquals(listOf("now", "a", "b"), ids())
         assertEquals(QueueTier.USER_QUEUE, exo.getMediaItemAt(1).queueTier)
+    }
+
+    @Test
+    fun onlyThisAppsOwnControllerMaySendAQueueEdit() {
+        assertTrue(isQueueEditCaller("com.music.bitchord", 10123, "com.music.bitchord", 10123))
+        // Another app, even one claiming this package name from another uid.
+        assertFalse(isQueueEditCaller("com.example.other", 10456, "com.music.bitchord", 10123))
+        assertFalse(isQueueEditCaller("com.music.bitchord", 10456, "com.music.bitchord", 10123))
+        assertFalse(isQueueEditCaller("com.example.other", 10123, "com.music.bitchord", 10123))
     }
 
     // ---- The host, driving the service's edit ----
@@ -427,6 +504,37 @@ class QueueEditCommandTest {
         notice.onUndo()
         notice.onUndo()
         assertEquals(2, sends)
+    }
+
+    @Test
+    fun anUndoOutMarksItsNoticePendingUntilTheAnswerAndAPartialAnswerReoffersTheRest() {
+        val q = load(song("now"), song("a"), song("b"), song("c"))
+        val editing = QueueEditing()
+        val pending = SettableFuture.create<SessionResult>()
+        var request: Bundle? = null
+        var live = true
+        val door = Door(exo)
+        val host = host(editing, send = { args ->
+            if (live) {
+                Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS, handleQueueEdit(exo, args, { false }, toItem)))
+            } else {
+                request = args
+                pending
+            }
+        })
+        assertTrue(host.submit(QueueEditGate.BulkRemove(listOf(target(q, 1), target(q, 3)))))
+        val notice = editing.undo!!
+        live = false
+        notice.onUndo()
+        // Out: the notice's expiry waits (QueueUndoBar reads this).
+        assertEquals(notice.id, editing.undoPending)
+        // Only one row goes back: the notice is offered again for the other.
+        door.addsAllowed = 1
+        pending.set(SessionResult(SessionResult.RESULT_SUCCESS, handleQueueEdit(door, request!!, { false }, toItem)))
+        assertNull(editing.undoPending)
+        val reoffered = editing.undo!!
+        assertTrue(reoffered.id != notice.id)
+        assertEquals(1, reoffered.removal!!.rows.size)
     }
 
     @Test

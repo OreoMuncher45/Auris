@@ -79,4 +79,29 @@ class QueueSelectionRetainTest {
         selection.retain(after)
         assertTrue(selection.keys.isEmpty())
     }
+
+    @Test
+    fun aPartialPlayNextKeepsTheEntrylessRowItLeftBehindTickedForTheRetry() {
+        // [Now, B, X, A]: X and entry-less A ticked; Play next moves X and stops before A.
+        val selection = QueueSelectionState()
+        selection.start()
+        val before = splitQueue(listOf(song("now", "e0"), song("b", "eB"), song("x", "eX"), song("a")), 0)
+        val x = before.context.first { it.song.videoId == "x" }
+        val a = before.context.first { it.song.videoId == "a" }
+        selection.toggle(x)
+        selection.toggle(a)
+        selection.narrow(listOf(a.toTarget()))
+        // The queue the move left: [Now, X (queued), B, A]. A is read from a new snapshot.
+        val moved = listOf(song("now", "e0"), song("x", "eX").copy(queueTier = com.music.bitchord.data.model.QueueTier.USER_QUEUE), song("b", "eB"), song("a"))
+        val after = splitQueue(moved, 0)
+        val rows = after.user + after.context
+        selection.retain(rows)
+        val aAfter = after.context.first { it.song.videoId == "a" }
+        assertEquals(listOf(aAfter), selection.selected(rows))
+        assertTrue(selection.isTicked(aAfter))
+        // Re-pinned there: a later change to the queue is checked as strictly as before.
+        val changed = splitQueue(moved + song("a"), 0)
+        selection.retain(changed.user + changed.context)
+        assertTrue(selection.keys.isEmpty())
+    }
 }
