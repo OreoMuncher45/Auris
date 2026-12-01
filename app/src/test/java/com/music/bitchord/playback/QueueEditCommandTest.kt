@@ -154,6 +154,18 @@ class QueueEditCommandTest {
     }
 
     @Test
+    fun aBulkEditWhoseKeyedRowLeftAfterApprovalIsRefusedWhole() {
+        val q = load(song("now"), song("a"), song("b"), song("c"))
+        val targets = listOf(target(q, 1), target(q, 2))
+        // b leaves between the host's verdict and the service's turn.
+        exo.removeMediaItem(2)
+        assertEquals(QueueEditGate.Failed, QueueEditWire.resultFrom(handleQueueEdit(exo, QueueEditWire.remove(targets), { false }, toItem), targets))
+        assertEquals(QueueEditGate.Failed, QueueEditWire.resultFrom(handleQueueEdit(exo, QueueEditWire.move(targets, toHead = false), { false }, toItem), targets))
+        assertEquals(listOf("now", "a", "c"), ids())
+        assertEquals(QueueTier.CONTEXT, tiers()[1])
+    }
+
+    @Test
     fun aNoncontiguousMoveFailingAfterTheFirstRowLeavesEveryRowPresent() {
         val q = load(song("now"), song("c1"), song("c2"), song("c3"))
         val door = Door(exo).apply { movesAllowed = 1 }

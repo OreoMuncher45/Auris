@@ -72,10 +72,11 @@ class QueueScreenEditsTest {
         val snapshot = listOf("now", "a", "b").map { song(it) }
         // Same length, different rows.
         player.setMediaItems(listOf("now", "p", "q").map { song(it).toMediaItem() })
-        // Keyed rows that left are dropped, not replaced: nothing upcoming remains to remove.
-        assertEquals(QueueEditGate.NoOp, player.removeQueueRows(QueueEdits.targetsAt(snapshot, listOf(1, 2)), snapshot))
+        // Keyed rows that left are not replaced: the edit is refused and nothing changes.
+        assertEquals(QueueEditGate.Failed, player.removeQueueRows(QueueEdits.targetsAt(snapshot, listOf(1, 2)), snapshot))
         assertEquals(listOf("now", "p", "q"), liveIds())
-        assertEquals(QueueEditGate.NoOp, player.moveQueueRowsToUser(QueueEdits.targetsAt(snapshot, listOf(2)), true, snapshot))
+        assertEquals(QueueEditGate.Failed, player.moveQueueRowsToUser(QueueEdits.targetsAt(snapshot, listOf(2)), true, snapshot))
+        assertEquals(listOf("now", "p", "q"), liveIds())
     }
 
     @Test
