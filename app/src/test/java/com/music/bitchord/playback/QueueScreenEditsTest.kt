@@ -105,13 +105,46 @@ class QueueScreenEditsTest {
         // A move into Next in queue, sent through the session: the item keeps
         // the queue's entry id and its new tier on the way back in.
         val moved = song("a", tier = QueueTier.USER_QUEUE).toMediaItem()
-        assertEquals(true, isHandedBackQueueRow(moved.queueEntryId, moved.requestMetadata.searchQuery))
+        assertEquals(true, isHandedBackQueueRow(moved.queueEntryId, moved.queueTier, moved.requestMetadata.searchQuery))
         val back = moved.toSong().toMediaItem()
         assertEquals("q-a", back.queueEntryId)
         assertEquals(QueueTier.USER_QUEUE, back.queueTier)
         // A plain track id or a search, as Android Auto adds them, still resolves.
         val bare = Song(videoId = "b", title = "b", artist = "", thumbnailUrl = null).toMediaItem()
-        assertFalse(isHandedBackQueueRow(bare.queueEntryId, bare.requestMetadata.searchQuery))
-        assertFalse(isHandedBackQueueRow("q-c", "some search"))
+        assertFalse(isHandedBackQueueRow(bare.queueEntryId, bare.queueTier, bare.requestMetadata.searchQuery))
+        assertFalse(isHandedBackQueueRow("q-c", QueueTier.USER_QUEUE, "some search"))
+    }
+
+    @Test
+    fun anEntryLessRowKeepsItsTierThroughTheSession() {
+        // A restored or party row with no entry id still carries the tier the
+        // queue gave it: it is the queue's row, not a catalogue request.
+        val row = song("a", tier = QueueTier.USER_QUEUE).copy(queueEntryId = null).toMediaItem()
+        assertEquals(null, row.queueEntryId)
+        assertTrue(isHandedBackQueueRow(row.queueEntryId, row.queueTier, row.requestMetadata.searchQuery))
+        assertFalse(isHandedBackQueueRow(null, QueueTier.CONTEXT, null))
+    }
+
+    @Test
+    fun aHandedBackRowKeepsItsUpgradedUriAndConfiguration() {
+        val upgraded = song("a", tier = QueueTier.USER_QUEUE).toMediaItem().buildUpon()
+            .setUri("bitchord://watch?v=a&q=hifi-24")
+            .setCustomCacheKey("a-hifi")
+            .build()
+        val kept = handedBackQueueItem(upgraded, isMissingFile = { false })
+        assertEquals("bitchord://watch?v=a&q=hifi-24", kept.localConfiguration!!.uri.toString())
+        assertEquals("a-hifi", kept.localConfiguration!!.customCacheKey)
+        assertEquals("q-a", kept.queueEntryId)
+        assertEquals(QueueTier.USER_QUEUE, kept.queueTier)
+    }
+
+    @Test
+    fun aHandedBackRowWithAMissingLocalFileIsRebuiltNotTrusted() {
+        val stale = song("a").toMediaItem().buildUpon().setUri("file:///gone/a.flac").build()
+        val rebuilt = song("a").toMediaItem()
+        val out = handedBackQueueItem(stale, isMissingFile = { true }, rebuilt = { rebuilt })
+        assertEquals(rebuilt, out)
+        val present = handedBackQueueItem(stale, isMissingFile = { false }, rebuilt = { rebuilt })
+        assertEquals("file:///gone/a.flac", present.localConfiguration!!.uri.toString())
     }
 }

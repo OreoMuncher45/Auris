@@ -1,8 +1,10 @@
 package com.music.bitchord.playback
 
+import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import com.music.bitchord.data.model.QueueTier
 import com.music.bitchord.data.model.Song
+import com.music.bitchord.download.Downloads
 
 /**
  * The queue screen's edits, carried out on the player as plain removes and
@@ -154,10 +156,32 @@ fun Player.moveQueueRowsToUser(
 /**
  * Whether an item added through the session is one of the queue's own rows
  * handed back by a queue-screen edit (a move into Next in queue, an Undo):
- * only those carry a queue entry id. A browse row, a search or a plain track
- * id carries none, and keeps the service's catalogue resolution. Checked
- * after the service's own browse and folder ids.
+ * those carry a queue entry id, or — for a restored or party row that has none
+ * — a tier other than the default context one. A browse row, a search or a
+ * plain track id carries neither, and keeps the service's catalogue
+ * resolution. Checked after the service's own browse and folder ids.
  */
-internal fun isHandedBackQueueRow(queueEntryId: String?, searchQuery: CharSequence?): Boolean =
-    queueEntryId != null && searchQuery.isNullOrBlank()
+internal fun isHandedBackQueueRow(
+    queueEntryId: String?,
+    queueTier: QueueTier,
+    searchQuery: CharSequence?,
+): Boolean =
+    (queueEntryId != null || queueTier != QueueTier.CONTEXT) && searchQuery.isNullOrBlank()
 
+/**
+ * A handed-back queue row as the session takes it: its own uri and
+ * `localConfiguration` (a quality upgrade rides in the uri), with the metadata
+ * rebuilt the way [toMediaItem] does. A uri naming a local file that has since
+ * gone missing is not trusted: the row is rebuilt from its song instead, which
+ * re-checks the file. [rebuilt] is that rebuild, taken lazily.
+ */
+internal fun handedBackQueueItem(
+    item: MediaItem,
+    isMissingFile: (String) -> Boolean = Downloads::isMissingLocalFile,
+    rebuilt: () -> MediaItem = { item.toSong().toMediaItem() },
+): MediaItem {
+    val config = item.localConfiguration ?: return rebuilt()
+    val uri = config.uri
+    if ((uri.scheme == "file" || uri.scheme == "content") && isMissingFile(uri.toString())) return rebuilt()
+    return item.buildUpon().setMediaMetadata(rebuilt().mediaMetadata).build()
+}
