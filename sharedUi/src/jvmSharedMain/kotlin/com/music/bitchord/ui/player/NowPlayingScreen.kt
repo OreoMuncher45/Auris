@@ -2591,7 +2591,7 @@ fun NowPlayingScreen(
                         onSeek = onSeek,
                         // Faded out with the stats while docking: no taps then.
                         interactive = { dockedPillTakesTaps(dockFade()) },
-                        controlsLocked = { controlsLocked },
+                        locked = { controlsLocked },
                         modifier = pillModifier,
                     )
                 },
@@ -3297,7 +3297,7 @@ fun NowPlayingScreen(
                                     collapsing = !collapse.atRest,
                                 )
                             },
-                            controlsLocked = { controlsLocked },
+                            locked = { controlsLocked },
                             modifier = pillModifier,
                         )
                     },

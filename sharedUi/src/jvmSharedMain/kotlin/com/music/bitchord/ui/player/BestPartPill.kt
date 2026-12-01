@@ -63,7 +63,8 @@ import org.jetbrains.compose.resources.stringResource
  * part, by the pill or by just listening, it goes for the rest of the track. A
  * track with no best part known (no replay curve, no synced lyrics to find a
  * chorus in), a local file, and the stretch while Automix is mixing into the
- * next song never show it.
+ * next song never show it. Nor does a Listen Together guest whose host has taken
+ * control: the seek would be refused, so there is nothing for the pill to offer.
  *
  * Sits over the artwork, so nothing under the artwork moves when it comes and
  * goes. A plain translucent fill and a hairline rim rather than a live blur:
@@ -85,8 +86,12 @@ internal fun BestPartPill(
     onSeek: (Long) -> Unit,
     /** Whether the pill may take a tap; false while it sits under faded-out chrome. */
     interactive: () -> Boolean = { true },
-    /** The party has locked the transport: a seek would be ignored, so a tap does nothing. */
-    controlsLocked: () -> Boolean = { false },
+    /**
+     * Listen Together has locked transport on this device. Hides the pill rather
+     * than taking a tap the player would refuse; it comes back when the lock
+     * lifts, if the best part is still ahead.
+     */
+    locked: () -> Boolean = { false },
     modifier: Modifier = Modifier,
 ) {
     val enabled by PlayerSettings.showBestPart.collectAsStateWithLifecycle()
@@ -142,7 +147,11 @@ internal fun BestPartPill(
     val haptics = rememberHaptics()
     val currentInteractive by rememberUpdatedState(interactive)
     val tappable by remember { derivedStateOf { currentInteractive() } }
-    val shown = bestPartPillShown(hasTarget = at != null, ahead = ahead, heard = heard, mixing = mixing)
+    val currentLocked by rememberUpdatedState(locked)
+    // Read through derivedStateOf: the pill recomposes when the lock flips
+    // (about twice a party), not when the party's state is replaced.
+    val isLocked by remember { derivedStateOf { currentLocked() } }
+    val shown = bestPartOffered(found = at != null, ahead = ahead, heard = heard, mixing = mixing, locked = isLocked)
     AnimatedVisibility(
         visible = shown,
         enter = fadeIn(tween(BEST_PART_FADE_MS)),
@@ -156,11 +165,17 @@ internal fun BestPartPill(
                 .clip(CircleShape)
                 .background(PILL_FILL)
                 .border(1.dp, PILL_RIM, CircleShape)
-                // Not while it fades out either: the exit fade still draws it, and a
-                // tap then would seek back to a part already passed or heard.
-                .clickable(enabled = tappable && shown, role = Role.Button) {
+                .clickable(
+                    // The lock as well as the chrome: the row stays composed
+                    // through its fade-out, and a tap there would mark the part
+                    // heard for a seek the player then refuses. Nor while it
+                    // fades out for any other reason: the exit fade still draws
+                    // it, and a tap then would seek back to a part already passed.
+                    enabled = bestPartTappable(interactive = tappable && shown, locked = isLocked),
+                    role = Role.Button,
+                ) {
                     val target = at ?: return@clickable
-                    if (bestPartTapped(song.videoId, target, locked = controlsLocked(), onSeek = onSeek)) {
+                    if (bestPartTapped(song.videoId, target, locked = isLocked, onSeek = onSeek)) {
                         haptics.play(Haptic.Tap)
                     }
                 }
@@ -185,6 +200,26 @@ internal fun BestPartPill(
         }
     }
 }
+
+/**
+ * Whether the pill is on screen: a best part found, still ahead, not yet heard,
+ * no Automix mix under way, and transport not locked by a Listen Together host.
+ * A lock never marks the part heard, so lifting it brings the pill back while
+ * the part is still ahead.
+ */
+internal fun bestPartOffered(
+    found: Boolean,
+    ahead: Boolean,
+    heard: Boolean,
+    mixing: Boolean,
+    locked: Boolean,
+): Boolean = found && ahead && !heard && !mixing && !locked
+
+/**
+ * Whether the pill takes a tap. Checked apart from [bestPartOffered] because the
+ * pill is still on screen while it fades out, so a lock must stop taps at once.
+ */
+internal fun bestPartTappable(interactive: Boolean, locked: Boolean): Boolean = interactive && !locked
 
 /**
  * The track whose best part has been heard; see [BestPartPill]. Cleared when the

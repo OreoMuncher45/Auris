@@ -32,6 +32,33 @@ class BestPartHeardTest {
         assertTrue(isBestPartHeard("best-c"))
     }
 
+    @Test
+    fun aLockedPartyHidesThePillWithoutMarkingItHeard() {
+        bestPartTrackChanged("best-d")
+        assertFalse(bestPartOffered(found = true, ahead = true, heard = isBestPartHeard("best-d"), mixing = false, locked = true))
+        assertFalse(isBestPartHeard("best-d"))
+    }
+
+    @Test
+    fun liftingTheLockOffersItAgainWhileStillAhead() {
+        bestPartTrackChanged("best-e")
+        val heard = isBestPartHeard("best-e")
+        assertFalse(bestPartOffered(found = true, ahead = true, heard = heard, mixing = false, locked = true))
+        assertTrue(bestPartOffered(found = true, ahead = true, heard = heard, mixing = false, locked = false))
+        // Played through while locked: heard, and gone for the rest of the track.
+        markBestPartHeard("best-e")
+        assertFalse(bestPartOffered(found = true, ahead = true, heard = isBestPartHeard("best-e"), mixing = false, locked = false))
+    }
+
+    @Test
+    fun aTapDuringTheLockFadeOutIsRefused() {
+        // Locked: no longer offered, but still composed while it fades out.
+        assertFalse(bestPartOffered(found = true, ahead = true, heard = false, mixing = false, locked = true))
+        assertFalse(bestPartTappable(interactive = true, locked = true))
+        assertTrue(bestPartTappable(interactive = true, locked = false))
+        assertFalse(bestPartTappable(interactive = false, locked = false))
+    }
+
     /**
      * The crossing is marked from the playhead alone, not by the pill, which
      * leaves composition under a panel: a natural crossing heard with lyrics
@@ -39,44 +66,44 @@ class BestPartHeardTest {
      */
     @Test
     fun aCrossingMadeWhileThePillIsAwayStillCountsAsHeard() {
-        bestPartTrackChanged("best-d")
-        rememberBestPartTarget("best-d", 60_000L)
-        bestPartPositionAt("best-d", 30_000L)
-        assertFalse(isBestPartHeard("best-d"), "still ahead")
-        bestPartPositionAt("best-d", 61_000L)
-        assertTrue(isBestPartHeard("best-d"), "crossed")
+        bestPartTrackChanged("best-p")
+        rememberBestPartTarget("best-p", 60_000L)
+        bestPartPositionAt("best-p", 30_000L)
+        assertFalse(isBestPartHeard("best-p"), "still ahead")
+        bestPartPositionAt("best-p", 61_000L)
+        assertTrue(isBestPartHeard("best-p"), "crossed")
     }
 
     @Test
     fun aSkipPastTheBestPartIsNotAHearing() {
-        bestPartTrackChanged("best-e")
-        rememberBestPartTarget("best-e", 60_000L)
-        bestPartPositionAt("best-e", 200_000L)
-        assertFalse(isBestPartHeard("best-e"))
+        bestPartTrackChanged("best-q")
+        rememberBestPartTarget("best-q", 60_000L)
+        bestPartPositionAt("best-q", 200_000L)
+        assertFalse(isBestPartHeard("best-q"))
     }
 
     @Test
     fun repeatOneOffersTheBestPartAgainButASeekBackDoesNot() {
-        bestPartTrackChanged("best-f")
-        markBestPartHeard("best-f")
+        bestPartTrackChanged("best-r")
+        markBestPartHeard("best-r")
         // A seek back is the same play: same track reported, still heard.
-        bestPartTrackChanged("best-f")
-        assertTrue(isBestPartHeard("best-f"))
+        bestPartTrackChanged("best-r")
+        assertTrue(isBestPartHeard("best-r"))
         // Repeat One starts a new play of the same track.
-        bestPartPlayedAgain("best-f")
-        assertFalse(isBestPartHeard("best-f"))
+        bestPartPlayedAgain("best-r")
+        assertFalse(isBestPartHeard("best-r"))
     }
 
     @Test
     fun aTapWhileTheTransportIsLockedNeitherSeeksNorHidesThePill() {
-        bestPartTrackChanged("best-g")
+        bestPartTrackChanged("best-s")
         val seeks = mutableListOf<Long>()
-        assertFalse(bestPartTapped("best-g", 60_000L, locked = true, onSeek = { seeks += it }))
+        assertFalse(bestPartTapped("best-s", 60_000L, locked = true, onSeek = { seeks += it }))
         assertTrue(seeks.isEmpty())
-        assertFalse(isBestPartHeard("best-g"))
-        assertTrue(bestPartTapped("best-g", 60_000L, locked = false, onSeek = { seeks += it }))
+        assertFalse(isBestPartHeard("best-s"))
+        assertTrue(bestPartTapped("best-s", 60_000L, locked = false, onSeek = { seeks += it }))
         assertEquals(listOf(60_000L), seeks)
-        assertTrue(isBestPartHeard("best-g"))
+        assertTrue(isBestPartHeard("best-s"))
     }
 
     /**
@@ -152,5 +179,20 @@ class BestPartHeardTest {
     fun thePortraitPillTakesNoTapsOnceDockingHasFadedItOut() {
         assertFalse(portraitPillTakesTaps(chromeAlpha = 1f, dockFade = 0f, panelUp = false, collapsing = false), "docked")
         assertTrue(portraitPillTakesTaps(chromeAlpha = 1f, dockFade = 0.4f, panelUp = false, collapsing = false), "still fading")
+    }
+
+    @Test
+    fun aTapWhileLockedDoesNothingAndATapWhileShownSeeks() {
+        bestPartTrackChanged("best-t")
+        val seeks = mutableListOf<Long>()
+        val shown = bestPartOffered(found = true, ahead = true, heard = false, mixing = false, locked = false)
+        // Locked: the pill takes no tap, and a tap that got through would neither seek nor mark it heard.
+        assertFalse(bestPartTappable(interactive = shown, locked = true))
+        assertFalse(bestPartTapped("best-t", 60_000L, locked = true, onSeek = { seeks += it }))
+        assertTrue(seeks.isEmpty())
+        // Shown and unlocked: it takes the tap, which seeks.
+        assertTrue(bestPartTappable(interactive = shown, locked = false))
+        assertTrue(bestPartTapped("best-t", 60_000L, locked = false, onSeek = { seeks += it }))
+        assertEquals(listOf(60_000L), seeks)
     }
 }
