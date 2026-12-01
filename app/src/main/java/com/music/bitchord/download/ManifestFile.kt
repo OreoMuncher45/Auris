@@ -54,6 +54,9 @@ internal object ManifestFile {
     /** The extensions this can produce; a manifest bound for anything else stays declined. */
     val EXTENSIONS = setOf("flac", "m4a")
 
+    /** How many master playlists deep a URL may point before it is refused. */
+    private const val MAX_MASTER_DEPTH = 4
+
     suspend fun write(
         cacheDir: File,
         url: String,
@@ -66,7 +69,8 @@ internal object ManifestFile {
         val manifest = open(url, headers, dash)
         val total = manifest.media.size + 1L
 
-        val init = manifest.fetch(manifest.init)
+        val init = manifest.init?.let { manifest.fetch(it) }
+            ?: error("HLS playlist has no initialisation segment")
         onProgress(1, total)
         // Lazy, so a hi-res track is never more than one segment in memory.
         val scope = coroutineContext
@@ -109,7 +113,7 @@ internal object ManifestFile {
         val entry = try {
             withContext(Dispatchers.IO) {
                 val manifest = open(stream.url, stream.headers, dash)
-                sampleEntry(manifest.fetch(manifest.init))
+                manifest.init?.let { sampleEntry(manifest.fetch(it)) }
             }
         } catch (e: CancellationException) {
             throw e
@@ -170,7 +174,7 @@ internal object ManifestFile {
     )
 
     /** A manifest's index read and its segment addresses resolved, ready to fetch. */
-    private class Opened(val init: String, val media: List<String>, val fetch: (String) -> ByteArray)
+    private class Opened(val init: String?, val media: List<String>, val fetch: (String) -> ByteArray)
 
     private fun open(url: String, headers: Map<String, String>, dash: Boolean): Opened {
         fun fetch(target: String): ByteArray {
@@ -198,16 +202,83 @@ internal object ManifestFile {
         } else {
             String(fetch(url), Charsets.UTF_8)
         }
+        // A master playlist is an index of indexes: its entries are media
+        // playlists, not audio fragments. Handing one to the fragment reader
+        // wrote five variant playlists into a file named `.m4a` — and, before
+        // that, failed with "no initialisation segment". Follow it to the
+        // audio rendition (or the highest-bandwidth variant) and read that.
+        var playlistText = index
+        var hlsMedia: Pair<String?, List<String>>? = null
+        if (!dash) {
+            var depth = 0
+            while (true) {
+                val master = HlsIndex.masterVariant(playlistText)
+                if (master == null) {
+                    hlsMedia = HlsIndex.media(playlistText)
+                    break
+                }
+                if (++depth > MAX_MASTER_DEPTH) error("HLS master playlist has no media playlist")
+                val next = base?.resolve(master)?.toString()
+                    ?: master.toHttpUrlOrNull()?.toString()
+                    ?: error("Invalid HLS variant URL")
+                playlistText = String(fetch(next), Charsets.UTF_8)
+            }
+        }
         val (initRef, mediaRefs) = if (dash) {
             OfflineDash.parse(index).let { it.initialization to it.media }
         } else {
-            hlsSegments(index)
+            hlsMedia!!
         }
         fun resolve(ref: String) = base?.resolve(ref)?.toString()
             ?: ref.toHttpUrlOrNull()?.toString()
             ?: error("Invalid segment URL")
-        return Opened(resolve(initRef), mediaRefs.map(::resolve), ::fetch)
+        return Opened(initRef?.let(::resolve), mediaRefs.map(::resolve), ::fetch)
     }
+
+    /**
+     * Whether an HLS playlist can be joined into one ordinary file.
+     *
+     * Only fragmented MP4 playlists can: the `EXT-X-MAP` segment says where
+     * the stream's headers are. A classic MPEG-TS playlist has no map, and its
+     * fragments are transport-stream packets rather than MP4 boxes — joining
+     * those under a `.m4a`/`.flac` name is not a file any player can open. The
+     * route asks this before choosing the assembler, so such a playlist is
+     * kept as an offline HLS package (which plays through Media3's own HLS
+     * reader) instead of failing the download with "no initialisation
+     * segment".
+     */
+    suspend fun canAssemble(url: String, headers: Map<String, String>): Boolean =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val local = url.startsWith("file:", ignoreCase = true)
+                fun fetch(target: String): String = if (local) {
+                    File(URI(target)).readText()
+                } else {
+                    val request = Request.Builder().url(target).apply {
+                        headers.forEach { (name, value) -> header(name, value) }
+                    }.build()
+                    Http.client.newCall(request).execute().use { response ->
+                        if (!response.isSuccessful) error("Playlist failed (HTTP ${response.code})")
+                        response.body?.string() ?: error("Empty playlist")
+                    }
+                }
+                var current = url
+                var text = fetch(current)
+                var depth = 0
+                while (true) {
+                    val master = HlsIndex.masterVariant(text) ?: break
+                    if (++depth > MAX_MASTER_DEPTH) return@runCatching false
+                    current = if (local) {
+                        java.io.File(File(URI(current)).parentFile, master).toURI().toString()
+                    } else {
+                        current.toHttpUrlOrNull()?.resolve(master)?.toString()
+                            ?: error("Invalid HLS variant URL")
+                    }
+                    text = fetch(current)
+                }
+                HlsIndex.media(text).first != null
+            }.getOrDefault(false)
+        }
 
     /** Everything after the fetching: [init] and [media] in, one [extension] file out. */
     internal fun assemble(cacheDir: File, extension: String, init: ByteArray, media: Sequence<ByteArray>, sink: OutputStream) {
@@ -227,17 +298,8 @@ internal object ManifestFile {
 
     /** The init segment and media segments of an HLS media playlist, refusing what [OfflineHls] refuses. */
     internal fun hlsSegments(playlist: String): Pair<String, List<String>> {
-        if (!playlist.startsWith("#EXTM3U")) error("Invalid HLS playlist")
-        if (playlist.contains("#EXT-X-KEY:") && !playlist.contains("METHOD=NONE")) {
-            error("Encrypted HLS cannot be saved")
-        }
-        val init = Regex("""#EXT-X-MAP:.*URI="([^"]+)"""").find(playlist)?.groupValues?.get(1)
-            ?: error("HLS playlist has no initialisation segment")
-        val media = playlist.lineSequence().map(String::trim)
-            .filter { it.isNotEmpty() && !it.startsWith('#') }
-            .toList()
-        if (media.isEmpty()) error("HLS playlist has no fragments")
-        return init to media
+        val (init, media) = HlsIndex.media(playlist)
+        return (init ?: error("HLS playlist has no initialisation segment")) to media
     }
 
     /**

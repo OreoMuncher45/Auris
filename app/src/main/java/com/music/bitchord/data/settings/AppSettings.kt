@@ -1641,6 +1641,7 @@ object AppSettings {
         offlineModeFlow.value =
             runCatching { prefs.getBoolean(KEY_OFFLINE_MODE, false) }.getOrDefault(false)
         com.music.bitchord.data.spotify.LocalPlaylistStore.init(context)
+        com.music.bitchord.data.spotify.SavedReleaseStore.init(context)
         // The listener's own Automix choices, kept with the songs. Initialized
         // here because this is the first point at which the app has a place to
         // keep files, and a choice that forgets itself when the app closes is

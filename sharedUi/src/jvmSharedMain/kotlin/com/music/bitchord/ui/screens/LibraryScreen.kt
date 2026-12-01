@@ -142,6 +142,17 @@ fun LibraryScreen(
     folders: List<ShelfItem> = emptyList(),
 
     /**
+     * Playlists saved from a catalogue whose save lives in this app — Apple
+     * Music and Spotify — under the Playlists shelf beside the account's own.
+     * A save is not a download: these cards open the live release and are
+     * never put on the On Device shelf.
+     */
+    savedPlaylists: List<ShelfItem> = emptyList(),
+
+    /** As [savedPlaylists], for the Albums shelf. */
+    savedAlbums: List<ShelfItem> = emptyList(),
+
+    /**
      * A shelf's "Show all" — every shelf's row here stops at five cards (see
      * [LibraryGridShelf]), so this is the only way to reach whatever didn't
      * fit.
@@ -298,9 +309,10 @@ fun LibraryScreen(
 
                 LibrarySegment.Playlists -> {
                     val playlists = shelfNamed(PLAYLISTS)
-                    if (playlists != null || !signedIn) {
+                    val combined = playlists?.items.orEmpty() + savedPlaylists
+                    if (combined.isNotEmpty() || playlists != null || !signedIn) {
                         item(key = "shelf:$PLAYLISTS", contentType = LazyContent.SHELF) {
-                            val shelf = filtered(playlists ?: HomeShelf(PLAYLISTS, emptyList()))
+                            val shelf = filtered(HomeShelf(PLAYLISTS, combined))
                             PlaylistShelf(
                                 shelf = shelf,
                                 onItemClick = onShelfItemClick,
@@ -322,7 +334,7 @@ fun LibraryScreen(
                             )
                         }
                     }
-                    if (playlists == null && signedIn && shelfNamed(PODCASTS) == null) {
+                    if (combined.isEmpty() && signedIn && shelfNamed(PODCASTS) == null) {
                         item(key = "empty:playlists", contentType = LazyContent.MESSAGE) { LibraryEmptySegment() }
                     }
                 }
@@ -355,10 +367,11 @@ fun LibraryScreen(
 
                 LibrarySegment.Albums -> {
                     val albums = shelfNamed(ALBUMS)
-                    if (albums != null) {
+                    val combined = albums?.items.orEmpty() + savedAlbums
+                    if (combined.isNotEmpty()) {
                         item(key = "shelf:$ALBUMS", contentType = LazyContent.SHELF) {
                             LibraryListShelf(
-                                shelf = filtered(albums),
+                                shelf = filtered(HomeShelf(ALBUMS, combined)),
                                 onItemClick = onShelfItemClick,
                                 onItemLongPress = onShelfItemLongPress,
                             )

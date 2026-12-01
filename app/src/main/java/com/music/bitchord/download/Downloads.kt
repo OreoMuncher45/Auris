@@ -2043,7 +2043,16 @@ object Downloads {
             // as a manifest, so an exporting user heard FLAC and saved 131kbps
             // AAC. Only a codec the assembler can't file falls through to the
             // package (in-app) or YouTube (export) below.
-            if (packaged && storable.extension in ManifestFile.EXTENSIONS) {
+            //
+            // HLS is only assemblable when it is fragmented MP4. A classic
+            // MPEG-TS playlist has no initialisation segment and its fragments
+            // are transport-stream packets, not MP4 boxes — asking the
+            // assembler for one is what produced "HLS playlist has no
+            // initialisation segment" on every track of a playlist. It falls
+            // through to the offline package, which Media3 plays as HLS.
+            val assemble = packaged && storable.extension in ManifestFile.EXTENSIONS &&
+                (!hls || ManifestFile.canAssemble(stream.url, stream.headers))
+            if (assemble) {
                 return Route(
                     extension = storable.extension,
                     mimeType = storable.mimeType,

@@ -1505,8 +1505,32 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * control on it to have been tapped, so this is a no-op rather than a guess.
      */
     fun toggleLibrary(browseId: String) {
+        val page = _detailStack.value.firstOrNull { it.browseId == browseId } ?: return
+        val current = page.library ?: return
+        // Apple and Spotify releases are saved in this app's own library, not
+        // on the YouTube account: the + has to mean the same thing on every
+        // catalogue, and it must not need a YouTube sign-in to work. The card
+        // points at the release, so opening it again reaches the live page
+        // rather than a downloaded snapshot — nothing lands On Device.
+        if (isSavedReleaseId(browseId)) {
+            val target = !current.saved
+            if (target) {
+                com.music.bitchord.data.spotify.SavedReleaseStore.save(
+                    com.music.bitchord.data.spotify.SavedRelease(
+                        browseId = browseId,
+                        title = page.title,
+                        subtitle = page.subtitle,
+                        thumbnailUrl = page.thumbnailUrl,
+                        isAlbum = page.type == BrowseType.ALBUM,
+                    ),
+                )
+            } else {
+                com.music.bitchord.data.spotify.SavedReleaseStore.remove(browseId)
+            }
+            setSavedOnPage(browseId, target)
+            return
+        }
         if (!requireSignIn()) return
-        val current = _detailStack.value.firstOrNull { it.browseId == browseId }?.library ?: return
         val target = !current.saved
         setSavedOnPage(browseId, target)
         viewModelScope.launch {
@@ -1517,6 +1541,33 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 setSavedOnPage(browseId, current.saved)
             }
         }
+    }
+
+    /**
+     * Whether [browseId] is a catalogue release saved by [SavedReleaseStore]
+     * rather than by the YouTube account.
+     */
+    private fun isSavedReleaseId(browseId: String): Boolean = when {
+        // The account's own Apple library is already saved by Apple. Its + is
+        // not this store's to toggle: adding a card for it here would leave a
+        // duplicate in the Playlists/Albums shelf and never touch the account.
+        browseId.startsWith(com.music.bitchord.data.model.APPLE_LIBRARY_PREFIX) -> false
+        browseId.startsWith("apple:") -> true
+        browseId.startsWith("spotify:") -> true
+        else -> false
+    }
+
+    /**
+     * The library state of an Apple or Spotify release, or null when the page
+     * is not a release that can be saved (an artist, a category, a mix).
+     */
+    private fun savedReleaseState(browseId: String, type: BrowseType): LibraryState? {
+        if (!isSavedReleaseId(browseId)) return null
+        if (type != BrowseType.ALBUM && type != BrowseType.PLAYLIST) return null
+        return LibraryState(
+            playlistId = browseId,
+            saved = com.music.bitchord.data.spotify.SavedReleaseStore.contains(browseId),
+        )
     }
 
     /**
@@ -1741,6 +1792,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private enum class AddOutcome { ADDED, ALREADY_THERE, FAILED }
 
     /**
+     * The YouTube video id a row is added to a playlist under.
+     *
+     * A YouTube row is its own id. A row from another catalogue — Apple,
+     * Spotify, a source module — has only catalogue metadata, and the
+     * playlist endpoint takes a YouTube id, so the recording is looked up
+     * the same way the heart looks it up. Null means no recording was found,
+     * and the caller leaves that row out instead of sending an id the
+     * endpoint will refuse.
+     */
+    private suspend fun youtubeIdFor(song: Song): String? =
+        if (RatingTarget.isRowId(song.videoId)) RatingTarget.resolve(song) else song.videoId
+
+    /**
      * Adds every track of a release — an album, a playlist — to the playlists
      * the picker ticked.
      *
@@ -1780,9 +1844,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val known = openSongs
             ?: YtMusicRepository.allSongs(playlist.browseId).getOrNull()
         val existing = known?.mapNotNull { it.videoId }?.toSet()
-        val ids = songs.mapNotNull { it.videoId }
-            .filter { id -> existing == null || id !in existing }
-            .distinct()
+        // A release from Apple or Spotify reaches this point with catalogue
+        // row ids, not YouTube ones. Sending those to the playlist endpoint
+        // asks YouTube about videos that do not exist, and every batch is
+        // refused — which is the bare "Failed" the picker used to show. Each
+        // row is resolved to the recording behind it first; rows with no
+        // recording are left out rather than failing the whole release.
+        val resolved = songs.map { song -> song to youtubeIdFor(song) }
+        val resolvable = resolved.mapNotNull { (_, id) -> id }.distinct()
+        if (resolvable.isEmpty()) return AddOutcome.FAILED to 0
+        val ids = resolvable.filter { id -> existing == null || id !in existing }
         if (ids.isEmpty()) return AddOutcome.ALREADY_THERE to 0
         var failed = false
         val addedIds = mutableListOf<String>()
@@ -1795,10 +1866,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         libraryStale = true
+        val addedSet = addedIds.toSet()
         // The playlist's own page may be open behind the picker.
         appendToOpenPlaylist(
             playlist.browseId,
-            songs.filter { it.videoId in addedIds.toSet() },
+            resolved.filter { (_, id) -> id != null && id in addedSet }.map { it.first },
         )
         // A playlist that was downloaded whole is a promise about a moving
         // thing: these tracks are now part of it, so they belong on the device
@@ -1817,7 +1889,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val known = openSongs
             ?: YtMusicRepository.allSongs(playlist.browseId).getOrNull()
         if (known?.any { it.videoId == song.videoId } == true) return AddOutcome.ALREADY_THERE
-        return YtMusicRepository.addToPlaylist(playlist.playlistId, listOf(song.videoId)).fold(
+        val videoId = youtubeIdFor(song) ?: return AddOutcome.FAILED
+        return YtMusicRepository.addToPlaylist(playlist.playlistId, listOf(videoId)).fold(
             onSuccess = { added ->
                 libraryStale = true
                 // The playlist's page may be open behind the picker — it is
@@ -1849,10 +1922,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (!requireSignIn()) return
         val name = title.trim().ifBlank { text(R.string.new_playlist) }
         viewModelScope.launch {
+            // The seed is a YouTube id even when the menu was opened on a row
+            // from another catalogue — see [youtubeIdFor].
+            val seed = song?.let { youtubeIdFor(it) }
             YtMusicRepository.createPlaylist(
                 title = name,
                 privacy = privacy,
-                videoIds = listOfNotNull(song?.videoId),
+                videoIds = listOfNotNull(seed),
             ).fold(
                 onSuccess = { playlistId ->
                     // Nothing to look up for a playlist this account has just
@@ -1906,15 +1982,24 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val name = title.trim().ifBlank { text(R.string.new_playlist) }
         viewModelScope.launch {
             if (authStore.isSignedIn) {
-                val initialBatch = videoIds.take(50)
+                // A picker can be filled from an Apple, Spotify or imported
+                // playlist, where the ids are catalogue rows rather than
+                // YouTube videos. The songs travel beside the ids, so each row
+                // is resolved the same way the heart and the add-to-playlist
+                // path resolve it before YouTube is asked to seed anything.
+                val seeds = when {
+                    songs.size == videoIds.size -> songs.map { youtubeIdFor(it) }
+                    else -> videoIds.map { id -> id.takeUnless { RatingTarget.isRowId(it) } }
+                }.filterNotNull().distinct()
+                val initialBatch = seeds.take(50)
                 YtMusicRepository.createPlaylist(
                     title = name,
                     privacy = privacy,
                     videoIds = initialBatch,
                 ).fold(
                     onSuccess = { playlistId ->
-                        if (videoIds.size > 50) {
-                            videoIds.drop(50).chunked(50).forEach { chunk ->
+                        if (seeds.size > 50) {
+                            seeds.drop(50).chunked(50).forEach { chunk ->
                                 YtMusicRepository.addToPlaylist(playlistId, chunk)
                             }
                         }
@@ -1923,7 +2008,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         val created = UserPlaylist(
                             playlistId = playlistId,
                             title = name,
-                            subtitle = "${videoIds.size} songs",
+                            subtitle = "${seeds.size} songs",
                             thumbnailUrl = null,
                         )
                         _playlists.value = listOf(created) +
@@ -4844,6 +4929,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             thumbnailUrl = thumbnailUrl,
             songs = UiState.Loading,
             type = BrowseType.PLAYLIST,
+            library = savedReleaseState(browseId, BrowseType.PLAYLIST),
         )
         // The page's own job, kept so that Play can wait for it. A Spotify
         // page is read in two stages — the tracks arrive, then each one is
@@ -4939,17 +5025,22 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         subtitle: String,
         thumbnailUrl: String?,
     ) {
+        val pageType = when {
+            browseId.startsWith(AppleMusicSearch.ALBUM_PREFIX) ||
+                browseId.startsWith(AppleMusicLibrary.ALBUM_PREFIX) -> BrowseType.ALBUM
+            else -> BrowseType.PLAYLIST
+        }
         _detailStack.value += DetailPage(
             browseId = browseId,
             title = title,
             subtitle = subtitle,
             thumbnailUrl = thumbnailUrl,
             songs = UiState.Loading,
-            type = when {
-                browseId.startsWith(AppleMusicSearch.ALBUM_PREFIX) ||
-                    browseId.startsWith(AppleMusicLibrary.ALBUM_PREFIX) -> BrowseType.ALBUM
-                else -> BrowseType.PLAYLIST
-            },
+            type = pageType,
+            // Every catalogue gets the same control: a release is saved by
+            // its own store rather than by downloading it, and the + is drawn
+            // from the same [DetailPage.library] state YouTube's pages use.
+            library = savedReleaseState(browseId, pageType),
         )
         viewModelScope.launch {
             val page = runCatching {
@@ -4967,6 +5058,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     thumbnailUrl = page?.thumbnailUrl ?: current.thumbnailUrl,
                     songs = page?.songs ?: UiState.Error("Apple Music page unavailable"),
                     type = page?.type ?: current.type,
+                    library = savedReleaseState(browseId, page?.type ?: current.type),
                 )
             }
         }
@@ -5022,17 +5114,21 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     ) {
         val artist = browseId.startsWith(SPOTIFY_ARTIST_PREFIX)
         val album = browseId.startsWith(SPOTIFY_ALBUM_PREFIX)
+        val playlist = browseId.startsWith(SPOTIFY_PAGE_PREFIX)
+        val pageType = when {
+            artist -> BrowseType.ARTIST
+            album -> BrowseType.ALBUM
+            playlist -> BrowseType.PLAYLIST
+            else -> BrowseType.OTHER
+        }
         _detailStack.value += DetailPage(
             browseId = browseId,
             title = title,
             subtitle = subtitle,
             thumbnailUrl = thumbnailUrl,
             songs = UiState.Loading,
-            type = when {
-                artist -> BrowseType.ARTIST
-                album -> BrowseType.ALBUM
-                else -> BrowseType.OTHER
-            },
+            type = pageType,
+            library = savedReleaseState(browseId, pageType),
         )
         viewModelScope.launch {
             fun setSongs(songs: UiState<List<Song>>) {

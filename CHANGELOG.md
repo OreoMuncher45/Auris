@@ -7,6 +7,25 @@ Vassista PR stack carried on top. Generated from the combined branch; not a rele
 
 ## This build — the 3.4 test draft
 
+- **One save, on every catalogue.** Apple Music and Spotify album and playlist
+  pages now carry the same **+** the YouTube pages do. Saving one puts its card
+  in **Library → Playlists** or **Library → Albums** straight away — no download,
+  no YouTube sign-in, and nothing in **On Device**. Downloads still land in
+  **On Device** because that is what they are; they are just no longer the only
+  way to keep a release.
+- **Playlist downloads that are not fMP4 no longer fail.** A classic MPEG-TS HLS
+  playlist has no initialisation segment, and a master playlist is an index of
+  playlists rather than audio; both used to reach the segment assembler and
+  stop every track with `HLS playlist has no initialisation segment`. Masters
+  are followed to their audio rendition, and a playlist that cannot be joined
+  into one file is kept as an offline HLS package Media3 plays. Unquoted
+  `EXT-X-MAP` URIs are read too.
+- **The `+` and add-to-playlist work on rows from other catalogues.** A track
+  menu opened from Apple Music, Spotify, a source module or an imported playlist
+  resolves the recording behind the row before reading its rating, so the heart
+  shows what is already liked. Adding a catalogue row — or a whole release — to
+  a playlist resolves each row to its YouTube id first, instead of sending an id
+  the endpoint refuses and reporting only `Failed`.
 - **Auris 3.2's Automix is back, including its analysis.** The phrase-aware transition engine, track analyser,
   analysis panel and editor, per-song profiles, forced analysis and transition preview are restored from
   `release/v3.2-stable-final`; the long-press seek-window entry and the song menu's **Automix analysis** row are

@@ -1254,6 +1254,32 @@ internal fun BitChordApp(
             )
         }
     }
+    // Releases saved from Apple Music or Spotify without downloading them.
+    // They live in the Playlists/Albums segments, not On Device: a save is a
+    // card that opens the live release, and the store keeps only the pointer.
+    val savedReleases by com.music.bitchord.data.spotify.SavedReleaseStore.releases.collectAsStateWithLifecycle()
+    val savedPlaylistItems = remember(savedReleases, localPlaylistConfiguration) {
+        savedReleases.filter { !it.isAlbum }.map { release ->
+            ShelfItem(
+                title = release.title,
+                subtitle = release.subtitle,
+                thumbnailUrl = release.thumbnailUrl,
+                videoId = null,
+                browseId = release.browseId,
+            )
+        }
+    }
+    val savedAlbumItems = remember(savedReleases, localPlaylistConfiguration) {
+        savedReleases.filter { it.isAlbum }.map { release ->
+            ShelfItem(
+                title = release.title,
+                subtitle = release.subtitle,
+                thumbnailUrl = release.thumbnailUrl,
+                videoId = null,
+                browseId = release.browseId,
+            )
+        }
+    }
     // What a browse id is recorded under in Downloads.collections, when it names
     // a release downloaded whole — see BrowseTarget.downloadId. A downloaded
     // playlist's own page and its card both carry the id under the
@@ -3938,7 +3964,18 @@ internal fun BitChordApp(
             // The library toggle needs tokens only YouTube can mint, and the
             // rating it comes back with is more authoritative than anything
             // the library feed knew — so the menu asks as it opens.
-            LaunchedEffect(song.videoId) { viewModel.loadSongMenu(song.videoId) }
+            //
+            // A row from Apple or Spotify has no YouTube id of its own, so
+            // the menu resolves the recording behind it first. That is what
+            // makes the heart show the rating the recording already has
+            // instead of an empty one until the first tap pays for the lookup.
+            LaunchedEffect(song.videoId) {
+                if (com.music.bitchord.data.RatingTarget.isRowId(song.videoId)) {
+                    viewModel.prepareRatingTarget(song)
+                } else {
+                    viewModel.loadSongMenu(song.videoId)
+                }
+            }
             // "Remove from this playlist" is only a sentence on a playlist
             // page the account can actually edit, and only for a row that
             // carries the per-entry id a removal is expressed in.
@@ -4411,6 +4448,8 @@ internal fun BitChordApp(
             homeFlowLeading = homeFlowLeading,
             listPadding = listPadding,
             localPlaylistItems = localPlaylistItems,
+            savedPlaylistItems = savedPlaylistItems,
+            savedAlbumItems = savedAlbumItems,
             quickPicksSongsState = quickPicksSongsState,
             radioSeeds = radioSeeds,
             replayCards = replayCards,
@@ -6145,13 +6184,18 @@ private fun RootPage(
                 viewModel.closeDetail()
             },
             onAddSuggested = { song -> viewModel.addSuggestedSong(page.browseId, song) },
-            // Saving is an account action, so it isn't offered to a
-            // guest at all — same as the like and add-to-playlist rows
-            // in the track menu.
-            onToggleLibrary = if (signedIn) {
-                { viewModel.toggleLibrary(page.browseId) }
-            } else {
-                null
+            // Saving is one action on every catalogue. YouTube's save is
+            // the account's, so a guest is not shown it; an Apple or
+            // Spotify release is saved in this app's own library and works
+            // without a YouTube account.
+            onToggleLibrary = when {
+                page.library == null -> null
+                page.browseId.startsWith("apple:") ||
+                    page.browseId.startsWith("spotify:") -> {
+                    { viewModel.toggleLibrary(page.browseId) }
+                }
+                signedIn -> { { viewModel.toggleLibrary(page.browseId) } }
+                else -> null
             },
             // Same rule for the artist page's subscribe circle:
             // a channel subscription is the account's, so a
@@ -6617,9 +6661,14 @@ private fun RootPage(
             links = libraryLinks(),
             // Each list remembered against what it is built from, so an
             // unchanged Library is handed the same instances and can skip.
-            deviceItems = libraryDeviceItems(inputs.downloadedReleasesState.value).let { downloaded ->
-                remember(downloaded, inputs.localPlaylistItems) { downloaded + inputs.localPlaylistItems }
+            deviceItems = libraryDeviceItems(inputs.downloadedReleasesState.value),
+            // Imported playlists and saves from the other catalogues are
+            // library playlists, not device files. They belong on the
+            // Playlists shelf; only downloads and folders stay On Device.
+            savedPlaylists = remember(inputs.localPlaylistItems, inputs.savedPlaylistItems) {
+                inputs.savedPlaylistItems + inputs.localPlaylistItems
             },
+            savedAlbums = inputs.savedAlbumItems,
             podcastShelves = remember(podcastsEnabled, podcastLikedShelf, podcastLaterShelf) {
                 if (podcastsEnabled) {
                     listOfNotNull(podcastLikedShelf, podcastLaterShelf)
@@ -6751,6 +6800,8 @@ private data class PageInputs(
     val homeFlowLeading: ShelfItem?,
     val listPadding: PaddingValues,
     val localPlaylistItems: List<ShelfItem>,
+    val savedPlaylistItems: List<ShelfItem>,
+    val savedAlbumItems: List<ShelfItem>,
     val quickPicksSongsState: androidx.compose.runtime.State<List<Song>>,
     val radioSeeds: List<ShelfItem>,
     val replayCards: List<com.music.bitchord.ui.replay.ReplayHeroCard>,
