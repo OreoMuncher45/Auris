@@ -367,4 +367,22 @@ class QueueEditsTest {
         val station = QueueEdits.identity("r1", "new-r1")
         assertEquals(false, removal.belongsTo(live + station) { listOf(station) })
     }
+
+    @Test
+    fun aBulkTargetThatOnlyMatchesByIndexIsRefusedWhenTheEntrylessCopyShifted() {
+        // The user ticked the first bare "a" (index 3) with a keyed "a" ahead of it.
+        val seen = listOf(song("now"), song("a"), song("x"), bare("a"), bare("a"))
+        val ticked = QueueEdits.Target(3, seen[3], occurrence = 0)
+        // The keyed copy left before the screen updated: the second bare "a" now sits at 3.
+        val live = listOf(song("now"), song("x"), bare("a"), bare("a"))
+        assertNull(QueueEdits.resolveStrict(listOf(ticked, QueueEdits.Target(2, seen[2])), live))
+        assertEquals(emptyList(), QueueEdits.resolve(listOf(ticked), live))
+    }
+
+    @Test
+    fun aBulkTargetStillResolvesWhenTheQueueIsUnchanged() {
+        val seen = listOf(song("now"), song("a"), song("x"), bare("a"), bare("a"))
+        val targets = listOf(QueueEdits.Target(2, seen[2]), QueueEdits.Target(4, seen[4], occurrence = 1))
+        assertEquals(listOf(2, 4), QueueEdits.resolveStrict(targets, seen))
+    }
 }
