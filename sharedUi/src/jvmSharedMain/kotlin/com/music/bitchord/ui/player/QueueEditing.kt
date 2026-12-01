@@ -94,6 +94,13 @@ class QueueEditing {
     /** The Undo offer under the queue, if one is up. */
     var undo by mutableStateOf<QueueUndoNotice?>(null)
 
+    /**
+     * The id of the notice whose Undo was sent and is not yet answered. That
+     * notice does not expire meanwhile: a partial restore must still find it
+     * up to offer the rest. Changes only on an Undo tap and its answer.
+     */
+    var undoPending by mutableStateOf<Long?>(null)
+
     /** The queue screen's state; closed while no queue is composed. */
     var ui: () -> QueueUiState = { CLOSED }
 

@@ -363,9 +363,29 @@ class QueueEditsTest {
         val removal = QueueEdits.capture(timeline, listOf(2))
         val live = listOf("now", "a").map { QueueEdits.identity(song(it)) }
         assertEquals(true, removal.belongsTo(live) { listOf(QueueEdits.identity(song("a"))) })
-        // A station's fresh rows still end it.
+        // A station keeps what is playing and replaces every upcoming row: its fresh rows end it.
         val station = QueueEdits.identity("r1", "new-r1")
-        assertEquals(false, removal.belongsTo(live + station) { listOf(station) })
+        val now = QueueEdits.identity(song("now"))
+        assertEquals(false, removal.belongsTo(listOf(now, station)) { listOf(station) })
+    }
+
+    @Test
+    fun anUndoSurvivesAContinuationExtendingTheSameQueue() {
+        // An Auto folder: b removed while a is still the last queued row.
+        val timeline = listOf("now", "a", "b").map { song(it) }
+        val removal = QueueEdits.capture(timeline, listOf(2))
+        // The folder's next page appends c after a: the same queue, continued.
+        val a = QueueEdits.identity(song("a"))
+        val c = QueueEdits.identity("c", "page2-c")
+        val live = listOf(QueueEdits.identity(song("now")), a, c)
+        assertEquals(true, removal.belongsTo(live) { listOf(a, c) })
+        // A new row ahead of every captured upcoming row is not a continuation.
+        assertEquals(false, removal.belongsTo(live) { listOf(c, a) })
+        // Rows without entry ids can't vouch for it either.
+        fun bare(id: String) = Song(videoId = id, title = id, artist = "", thumbnailUrl = null, queueTier = QueueTier.CONTEXT, queueEntryId = null)
+        val bareRemoval = QueueEdits.capture(listOf("now", "a", "b").map(::bare), listOf(2))
+        val bareA = QueueEdits.identity(bare("a"))
+        assertEquals(false, bareRemoval.belongsTo(listOf(QueueEdits.identity(bare("now")), bareA, c)) { listOf(bareA, c) })
     }
 
     @Test
@@ -384,5 +404,18 @@ class QueueEditsTest {
         val seen = listOf(song("now"), song("a"), song("x"), bare("a"), bare("a"))
         val targets = listOf(QueueEdits.Target(2, seen[2]), QueueEdits.Target(4, seen[4], occurrence = 1))
         assertEquals(listOf(2, 4), QueueEdits.resolveStrict(targets, seen))
+    }
+
+    @Test
+    fun aStrictResolveRefusesWhenAKeyedTargetHasLeftTheQueue() {
+        val seen = listOf(song("now"), song("a"), song("b"), song("c"))
+        val targets = listOf(QueueEdits.Target(1, seen[1]), QueueEdits.Target(2, seen[2]))
+        // "a" left the queue before the edit arrived.
+        val live = listOf(song("now"), song("b"), song("c"))
+        assertNull(QueueEdits.resolveStrict(targets, live))
+        assertEquals(listOf(1), QueueEdits.resolve(targets, live))
+        // A keyed row that only moved still resolves, to its new index.
+        val moved = listOf(song("now"), song("c"), song("a"), song("b"))
+        assertEquals(listOf(2, 3), QueueEdits.resolveStrict(targets, moved))
     }
 }

@@ -849,10 +849,12 @@ private fun LazyListScope.queueSection(
     val drag = scope.drag
     items(rows, key = { it.key }) { track ->
         val held = drag.held?.key == track.key
-        if (held) {
+        if (held || drag.startedOn(track.key)) {
             // Scrolled far enough to be disposed, the row takes its gesture
             // with it and neither drag-end callback runs — end the drag here.
-            DisposableEffect(Unit) { onDispose { drag.end(track.key) } }
+            // The row the finger went down on, too: an entry-less held row
+            // can move to another key while that row still has the gesture.
+            DisposableEffect(Unit) { onDispose { drag.leave(track.key) } }
         }
         val motion = if (held) Modifier.alpha(0f) else queueMotion()
         val swipeEnv = scope.swipeEnv
@@ -890,7 +892,7 @@ private fun LazyListScope.queueSection(
                     draggable = !scope.locked,
                     onDragStart = { if (interactive) drag.start(track.key, section) },
                     onDrag = drag::drag,
-                    onDragEnd = { drag.end(track.key) },
+                    onDragEnd = { drag.release(track.key) },
                 )
             }
             else -> InlineQueueRow(
@@ -901,7 +903,7 @@ private fun LazyListScope.queueSection(
                 draggable = !scope.locked,
                 onDragStart = { drag.start(track.key, section) },
                 onDrag = drag::drag,
-                onDragEnd = { drag.end(track.key) },
+                onDragEnd = { drag.release(track.key) },
                 modifier = motion,
             )
         }
@@ -1075,7 +1077,7 @@ private fun rememberQueueDrag(
  * neighbour, and the row itself is drawn at [heldTop] by an overlay — never
  * from its own slot, which jumps a whole row the frame a swap lands.
  */
-private class QueueDrag(private val listState: LazyListState) {
+internal class QueueDrag(private val listState: LazyListState) {
     var tracks = QueueTracks.EMPTY
     var onMove: (Int, Int) -> Unit = { _, _ -> }
 
@@ -1120,18 +1122,50 @@ private class QueueDrag(private val listState: LazyListState) {
     /** Where the last swap sent will put the row, until the list shows it there. */
     private var awaiting: Int? = null
 
+    /**
+     * The key of the row whose handle started this drag: the gesture's own,
+     * fixed for the drag. [held]'s key can change under it (an entry-less row
+     * following its own step takes another copy's key), and the handle that
+     * still owns the pointer must still be able to end the drag.
+     */
+    private var gestureKey: String? = null
+
     fun start(key: String, section: QueueSection) {
         val track = tracks[section].firstOrNull { it.key == key } ?: return
         val item = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == key } ?: return
+        begin(track, section, item.offset, item.size)
+    }
+
+    /** [start] once the row's slot on screen is known. */
+    internal fun begin(track: QueueTrack, section: QueueSection, offset: Int, size: Int) {
         this.section = section
-        heldSize = item.size
-        heldCenter = item.offset + item.size / 2f
-        heldTop = item.offset.toFloat()
+        heldSize = size
+        heldCenter = offset + size / 2f
+        heldTop = offset.toFloat()
         awaiting = null
         sent = null
         refusedThisDrag = false
+        gestureKey = track.key
         held = track
         onActiveChange(true)
+    }
+
+    /** Whether the drag now under way was started on the row [key]. */
+    fun startedOn(key: String): Boolean = held != null && gestureKey == key
+
+    /**
+     * The gesture on row [key]'s handle ended or was cancelled: ends the drag
+     * it started, wherever the held row has gone since, and no newer one.
+     */
+    fun release(key: String) {
+        val current = held ?: return
+        if (gestureKey == key) end(current.key)
+    }
+
+    /** Row [key] left the list: the drag ends if that row was held or had the gesture. */
+    fun leave(key: String) {
+        val current = held ?: return
+        if (current.key == key || gestureKey == key) end(current.key)
     }
 
     /**
@@ -1159,6 +1193,11 @@ private class QueueDrag(private val listState: LazyListState) {
     }
 
 
+    /** Remembers the step just sent, which [follow] lets an entry-less held row follow. */
+    internal fun stepSent(fromTrack: QueueTrack, from: Int, to: Int) {
+        sent = fromTrack.snapshot?.queue?.let { Triple(it, from, to) }
+    }
+
     fun drag(deltaY: Float) = settle(deltaY)
 
     fun scrolled() = settle(0f)
@@ -1166,6 +1205,7 @@ private class QueueDrag(private val listState: LazyListState) {
     fun end(key: String) {
         if (held?.key != key) return
         held = null
+        gestureKey = null
         awaiting = null
         sent = null
         setAutoScroll(0f)
@@ -1232,7 +1272,7 @@ private class QueueDrag(private val listState: LazyListState) {
         }
         val from = fromTrack.timelineIndex
         val to = toTrack.timelineIndex
-        sent = fromTrack.snapshot?.queue?.let { Triple(it, from, to) }
+        stepSent(fromTrack, from, to)
         onMove(from, to)
         awaiting = target.index
     }
