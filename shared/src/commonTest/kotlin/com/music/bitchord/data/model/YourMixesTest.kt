@@ -29,6 +29,15 @@ class YourMixesTest {
     }
 
     @Test
+    fun leavesOutCardsWithNoBrowseTarget() {
+        val page = listOf(
+            KeyedMix(ShelfItem("Discover Mix", "", null, null, null), "Discover Mix"),
+            mix("m", "My Mix 1"),
+        )
+        assertEquals(listOf("m"), yourMixes(page).map { it.browseId })
+    }
+
+    @Test
     fun leavesOutCardsWithNoEnglishTitle() {
         // "Mix Détente 1" is a mood mix, but with no English title to tell
         // its kind by it would otherwise have passed for the listener's own.

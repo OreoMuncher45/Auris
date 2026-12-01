@@ -24,6 +24,8 @@ data class KeyedMix(val item: ShelfItem, val englishTitle: String?)
  *   Beats") rather than by number.
  * - The named mixes ([NAMED_MIXES]) follow, in a fixed order.
  *
+ * A card with no browse id is left out: tapping it has nothing to play.
+ *
  * A card with no English title is left out: there is nothing to tell its kind
  * by, and a translated mood mix would otherwise pass for one of the
  * listener's own.
@@ -31,7 +33,8 @@ data class KeyedMix(val item: ShelfItem, val englishTitle: String?)
 fun yourMixes(mixes: List<KeyedMix>): List<ShelfItem> {
     val yours = mutableListOf<ShelfItem>()
     val named = mutableListOf<Pair<Int, ShelfItem>>()
-    mixes.distinctBy { it.item.browseId ?: it.item.title }.forEach { mix ->
+    // A card with no browse id has nothing to play: a tap would open to a dead end.
+    mixes.filter { it.item.browseId != null }.distinctBy { it.item.browseId }.forEach { mix ->
         val key = mix.englishTitle?.trim() ?: return@forEach
         val rank = NAMED_MIXES.indexOf(key.lowercase())
         val numbered = NUMBERED_MIX.matchEntire(key)
