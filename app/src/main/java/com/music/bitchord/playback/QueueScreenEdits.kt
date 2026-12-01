@@ -148,11 +148,10 @@ fun Player.restoreQueueRows(
         while (end < plan.size && plan[end].first == plan[end - 1].first + 1) end++
         val at = plan[k].first.coerceIn(0, mediaItemCount)
         val before = mediaItemCount
-        if (end - k == 1) {
-            addMediaItem(at, toItem(removal.rows[plan[k].second].song))
-        } else {
-            addMediaItems(at, plan.subList(k, end).map { toItem(removal.rows[it.second].song) })
-        }
+        // Always the list call, even for one row: the session's door overrides
+        // only that one, so a single addMediaItem would skip its lock check
+        // and the user intent that publishes the row to a party.
+        addMediaItems(at, plan.subList(k, end).map { toItem(removal.rows[it.second].song) })
         if (mediaItemCount != before + (end - k)) break
         for (j in k until end) back += plan[j].second
         k = end

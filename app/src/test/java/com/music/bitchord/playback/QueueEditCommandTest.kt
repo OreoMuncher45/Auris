@@ -239,6 +239,23 @@ class QueueEditCommandTest {
     }
 
     @Test
+    fun aOneRowUndoGoesThroughTheSessionsListAddSoThePartyHearsOfIt() {
+        val q = load(song("now"), song("a"), song("b"))
+        val removal = (exo.removeQueueRows(listOf(target(q, 1))) as QueueEditGate.Applied).removal!!
+        // Like the session's door: only the list add is overridden, and it marks user intent.
+        var intents = 0
+        val door = object : ForwardingPlayer(exo) {
+            override fun addMediaItems(index: Int, mediaItems: List<MediaItem>) {
+                intents++
+                super.addMediaItems(index, mediaItems)
+            }
+        }
+        assertEquals(QueueEditGate.Restore(setOf(0), 1), door.restoreQueueRows(removal, toItem))
+        assertEquals(1, intents)
+        assertEquals(listOf("now", "a", "b"), ids())
+    }
+
+    @Test
     fun aMoveOfTheSoleUndoWitnessKeepsTheNoticesQueue() {
         val q = load(song("now"), song("a"), song("b"))
         val removal = (exo.removeQueueRows(listOf(target(q, 1))) as QueueEditGate.Applied).removal!!
