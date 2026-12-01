@@ -213,7 +213,8 @@ internal fun assertQueueEditOnMainThread() {
  * [toItem] builds a restored row's item the way the session takes a
  * handed-back row. [onUserIntent] is the session door's own report of a
  * user's queue change, for the one step that does not go through the door:
- * a row only retagged in place.
+ * a row only retagged in place. [inParty] caps an Undo at
+ * [PARTY_UPCOMING_LIMIT] upcoming rows, checked against the live queue.
  */
 internal fun handleQueueEdit(
     player: Player,
@@ -221,6 +222,7 @@ internal fun handleQueueEdit(
     locked: () -> Boolean,
     toItem: (Song) -> MediaItem = { handedBackQueueItem(it.toMediaItem()) },
     onUserIntent: () -> Unit = {},
+    inParty: () -> Boolean = { false },
 ): Bundle {
     assertQueueEditOnMainThread()
     val targets = QueueEditWire.targets(args)
@@ -234,7 +236,9 @@ internal fun handleQueueEdit(
             after = QueueEditWire.after(args),
             onRetaggedInPlace = onUserIntent,
         )
-        QueueEditWire.OP_RESTORE -> QueueEditWire.removal(args)?.let { player.restoreQueueRows(it, toItem) } ?: QueueEditGate.Failed
+        QueueEditWire.OP_RESTORE -> QueueEditWire.removal(args)?.let {
+            player.restoreQueueRows(it, toItem, upcomingLimit = if (inParty()) PARTY_UPCOMING_LIMIT else null)
+        } ?: QueueEditGate.Failed
         else -> QueueEditGate.Failed
     }
     return QueueEditWire.result(result, targets)

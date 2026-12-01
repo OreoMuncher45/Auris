@@ -130,17 +130,27 @@ private fun Player.userQueueEndIndex(current: Int): Int {
  * rows that are back (inserted, or already there by entry id).
  *
  * [toItem] builds a row's item the way the session takes a handed-back row.
+ *
+ * [upcomingLimit] (a party's [PARTY_UPCOMING_LIMIT]) is checked against the
+ * live queue here, in the same turn as the inserts: a row the party added
+ * since the Undo was allowed may have used the room. Only the rows that still
+ * fit go back, in plan order; the result names just those, so the notice is
+ * offered again for the rest.
  */
 fun Player.restoreQueueRows(
     removal: QueueEdits.Removal,
     toItem: (Song) -> MediaItem = { handedBackQueueItem(it.toMediaItem()) },
+    upcomingLimit: Int? = null,
 ): QueueEditGate.Result {
     val live = liveIdentities()
     val current = currentMediaItemIndex
     // A queue replaced since: its rows are not the ones these came out of.
     if (!removal.belongsTo(live) { upcomingContextIdentities(current) }) return QueueEditGate.Failed
-    val plan = QueueEdits.restorePlanRows(removal, live, current, userQueueEndIndex(current))
-    if (plan.isEmpty()) return QueueEditGate.Satisfied
+    val planned = QueueEdits.restorePlanRows(removal, live, current, userQueueEndIndex(current))
+    if (planned.isEmpty()) return QueueEditGate.Satisfied
+    // Each plan entry's index assumes the ones before it went in, so a prefix stays valid.
+    val room = upcomingLimit?.let { (it - (live.size - current - 1)).coerceAtLeast(0) }
+    val plan = if (room != null && room < planned.size) planned.subList(0, room) else planned
     val back = QueueEdits.alreadyBack(removal, live).toHashSet()
     var k = 0
     while (k < plan.size) {

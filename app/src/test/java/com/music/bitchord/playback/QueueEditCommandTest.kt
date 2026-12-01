@@ -299,6 +299,26 @@ class QueueEditCommandTest {
     }
 
     @Test
+    fun aPartyUndoRestoresOnlyWhatStillFitsUnderTheUpcomingLimit() {
+        // 25 upcoming; two removed (23), then the party adds a row (24) before the Undo runs.
+        val q = load(song("now"), *(1..25).map { song("s$it") }.toTypedArray())
+        val targets = listOf(target(q, 1), target(q, 2))
+        val removal = (QueueEditWire.resultFrom(handleQueueEdit(exo, QueueEditWire.remove(targets), { false }, toItem), targets) as QueueEditGate.Applied).removal!!
+        exo.addMediaItem(song("late").toMediaItem())
+        val answer = handleQueueEdit(exo, QueueEditWire.restore(removal), { false }, toItem, inParty = { true })
+        // One row fits: the first in plan order goes back, and only it is named.
+        assertEquals(QueueEditGate.Restore(setOf(0), 2), QueueEditWire.resultFrom(answer))
+        assertEquals(PARTY_UPCOMING_LIMIT, exo.mediaItemCount - 1)
+        // Full: nothing more goes in.
+        val full = handleQueueEdit(exo, QueueEditWire.restore(removal), { false }, toItem, inParty = { true })
+        assertEquals(QueueEditGate.Restore(setOf(0), 2), QueueEditWire.resultFrom(full))
+        assertEquals(PARTY_UPCOMING_LIMIT, exo.mediaItemCount - 1)
+        // Outside a party the limit does not apply.
+        handleQueueEdit(exo, QueueEditWire.restore(removal), { false }, toItem)
+        assertEquals(PARTY_UPCOMING_LIMIT + 1, exo.mediaItemCount - 1)
+    }
+
+    @Test
     fun theCommandRoundTripsARemovalAndItsRestore() {
         val q = load(song("now"), song("a", tier = QueueTier.USER_QUEUE), song("b"))
         val targets = listOf(target(q, 1))

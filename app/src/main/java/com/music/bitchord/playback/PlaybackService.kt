@@ -10857,6 +10857,7 @@ class PlaybackService : MediaLibraryService() {
                                 args,
                                 locked = { ListenTogether.state.value.controlsLocked },
                                 onUserIntent = { partySync?.onLocalIntent() },
+                                inParty = { ListenTogether.state.value.inParty },
                             ),
                         )
                     },
