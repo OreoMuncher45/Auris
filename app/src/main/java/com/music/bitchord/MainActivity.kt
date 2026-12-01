@@ -1760,7 +1760,12 @@ internal fun BitChordApp(
         }
     }
 
-    val playFrom: (List<Song>, Int, QueueSource) -> Unit = playFrom@{ allSongs, allIndex, source ->
+    /**
+     * [playFrom], installed only while [stillWanted] holds at the moment the
+     * queue is set: a caller whose answer can be overtaken while the queue is
+     * built (an account switch) says so here.
+     */
+    val playFromWhile: (List<Song>, Int, QueueSource, () -> Boolean) -> Unit = playFrom@{ allSongs, allIndex, source, stillWanted ->
         // Taken before anything can turn this play away, applied only once it is accepted.
         val shuffle = QueueShuffle.takeRequestForNextQueue()
         // A Spotify page lists songs it has not found on YouTube Music yet (or
@@ -1792,7 +1797,7 @@ internal fun BitChordApp(
                     source = source,
                     upcomingPartyTracks = upcomingPartyTracks,
                 )
-                c.playSongs(timeline, 0, shuffleRequest = shuffle) { request == playRequestGeneration }
+                c.playSongs(timeline, 0, shuffleRequest = shuffle) { request == playRequestGeneration && stillWanted() }
             } else {
                 val result = QueueCoordinator.buildContextQueue(
                     currentTimeline = currentTimeline,
@@ -1802,11 +1807,14 @@ internal fun BitChordApp(
                     contextSource = source,
                 )
                 c.playSongs(result.timeline, result.startIndex, shuffleRequest = shuffle) {
-                    request == playRequestGeneration
+                    request == playRequestGeneration && stillWanted()
                 }
             }
             // Start playback in the mini-player; the user opens the full view by tapping it.
         }
+    }
+    val playFrom: (List<Song>, Int, QueueSource) -> Unit = { allSongs, allIndex, source ->
+        playFromWhile(allSongs, allIndex, source) { true }
     }
     /**
      * Plays a page's songs.
@@ -1867,15 +1875,17 @@ internal fun BitChordApp(
     // collection action fetched before this callback). The explicit wrappers
     // below are preferred because a track's album is not necessarily where it
     // was played from.
-    val play: (List<Song>, Int) -> Unit = { songs, index ->
+    /** [play], installed only while [stillWanted] holds when the queue is set; see [playFromWhile]. */
+    val playWhile: (List<Song>, Int, () -> Boolean) -> Unit = { songs, index, stillWanted ->
         val first = songs.getOrNull(index)
         val source = QueueSource(
             title = first?.playbackSource ?: first?.albumName ?: queueLabel,
             type = first?.playbackSourceType ?: PlaybackSourceType.QUEUE,
             id = first?.playbackSourceId,
         )
-         playFrom(songs, index, source)
+         playFromWhile(songs, index, source, stillWanted)
      }
+    val play: (List<Song>, Int) -> Unit = { songs, index -> playWhile(songs, index) { true } }
      // Plays a long-form item (podcast episode / audiobook chapter) and, if it
      // was left part-way through, seeks back to that spot once the stream is up.
      val playWithResume: (List<Song>, Int) -> Unit = { songs, index ->
@@ -2720,7 +2730,11 @@ internal fun BitChordApp(
         ) { songs ->
             if (!stillWanted()) return@browseSongs
             setShuffleForNextQueue(false)
-            play(songs, 0)
+            // The queue is built after this; an account switched to meanwhile
+            // must not get this listener's mix.
+            playWhile(songs, 0) {
+                com.music.bitchord.data.innertube.Innertube.listenerStamp().listener == listener
+            }
         }
     }
 
