@@ -2120,6 +2120,7 @@ fun NowPlayingScreen(
         pipelineOpen = overlays.audioPipeline,
         castOpen = overlays.cast,
         panelScrolling = panelScrolling,
+        queueOpen = panels.queueOpen || panels.queueDragging,
         controlsLocked = controlsLocked,
         swipeThreshold = swipeThreshold,
         haptics = haptics,

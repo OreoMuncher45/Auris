@@ -258,4 +258,15 @@
     <string name="home_chip_all">All</string>
     <string name="best_part">Il meglio</string>
     <string name="best_part_description">Vai alla parte migliore</string>
+    <string name="queue_select">Seleziona</string>
+    <string name="queue_select_all">Seleziona tutto</string>
+    <string name="queue_selected_count">Selezionati: %1$d</string>
+    <string name="queue_close_selection">Chiudi selezione</string>
+    <string name="queue_selection_remove">Rimuovi</string>
+    <string name="queue_selection_add_to_playlist">Aggiungi alla playlist</string>
+    <string name="queue_download">Download</string>
+    <string name="queue_removed_song">%1$s rimosso</string>
+    <string name="queue_removed_songs">%1$d brani rimossi</string>
+    <string name="queue_undo_action">Annulla</string>
+    <string name="queue_cleared">«Prossimo in coda» svuotato</string>
 </resources>

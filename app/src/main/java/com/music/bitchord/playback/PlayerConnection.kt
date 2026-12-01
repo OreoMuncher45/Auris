@@ -606,6 +606,20 @@ val MediaItem.queueTier: QueueTier
         }
     }
 
+/**
+ * This item retagged to [tier], everything else kept: its uri and local
+ * configuration (a quality upgrade rides in them), its entry id and metadata.
+ * What a move into Next in queue does to the row it moved.
+ */
+fun MediaItem.withQueueTier(tier: QueueTier): MediaItem {
+    if (queueTier == tier && mediaMetadata.extras?.getString(EXTRA_QUEUE_TIER) == tier.name) return this
+    val extras = Bundle(mediaMetadata.extras ?: Bundle.EMPTY).apply {
+        putString(EXTRA_QUEUE_TIER, tier.name)
+        remove(EXTRA_FROM_AUTOPLAY)
+    }
+    return buildUpon().setMediaMetadata(mediaMetadata.buildUpon().setExtras(extras).build()).build()
+}
+
 /** @see Song.queueEntryId */
 val MediaItem.queueEntryId: String?
     get() = mediaMetadata.extras?.getString(EXTRA_QUEUE_ENTRY_ID)
