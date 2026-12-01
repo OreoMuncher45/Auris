@@ -4191,10 +4191,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     return@collectLatest
                 }
                 val credentials = Innertube.listenerGeneration
+                val askedSource = _searchSource.value
                 val result = YtMusicRepository.searchTypeahead(input).getOrNull()
-                // If the field moved on, or the listener did, drop the result
+                // If the field moved on, or the listener did, or the source was
+                // switched (Library asks for no cards), drop the result
                 // silently: these cards are answered for the account asking.
-                if (_query.value != input || credentials != Innertube.listenerGeneration || libraryNeedsSignIn()) {
+                if (!typeaheadAnswerStillWanted(
+                        asked = input,
+                        current = _query.value,
+                        askedSource = askedSource,
+                        currentSource = _searchSource.value,
+                        sameListener = credentials == Innertube.listenerGeneration,
+                        needsSignIn = libraryNeedsSignIn(),
+                    )
+                ) {
                     _typeaheadResults.value = emptyList()
                     return@collectLatest
                 }
