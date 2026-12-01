@@ -121,8 +121,11 @@ internal object SpotifyGraphQL {
     class SessionChangedException :
         IllegalStateException("the Spotify session changed before the request completed")
 
+    suspend fun boundSession(): AppSettings.SpotifySessionStamp? =
+        currentCoroutineContext()[ExpectedSession]?.stamp
+
     suspend fun hasBoundSession(): Boolean =
-        currentCoroutineContext()[ExpectedSession] != null
+        boundSession() != null
 
     /**
      * Runs [block] with every [SpotifyGraphQL] page/query bound to [stamp].

@@ -1900,8 +1900,8 @@ object AppSettings {
         listenBrainzEnabled.value = prefs.getBoolean(KEY_LISTENBRAINZ_ENABLED, false)
         listenBrainzToken.value = prefs.getString(KEY_LISTENBRAINZ_TOKEN, "").orEmpty()
         listenBrainzPrimaryArtistOnly.value = prefs.getBoolean(KEY_LISTENBRAINZ_PRIMARY_ARTIST_ONLY, false)
-        val loadedSpotifyToken = prefs.getString(KEY_SPOTIFY_SPDC_TOKEN, "").orEmpty()
         synchronized(spotifySessionLock) {
+            val loadedSpotifyToken = prefs.getString(KEY_SPOTIFY_SPDC_TOKEN, "").orEmpty()
             val normalized = loadedSpotifyToken.takeIf { it.isNotBlank() }
             if (lastObservedSpotifyCookie != normalized) {
                 lastObservedSpotifyCookie = normalized
@@ -2881,8 +2881,10 @@ object AppSettings {
             }
             spotifySpdcToken.value = value
             SpotifyToken.invalidate()
+            if (::prefs.isInitialized) {
+                prefs.edit().putString(KEY_SPOTIFY_SPDC_TOKEN, value).apply()
+            }
         }
-        prefs.edit().putString(KEY_SPOTIFY_SPDC_TOKEN, value).apply()
     }
 
     fun setLastfmScrobbleEnabled(value: Boolean) {

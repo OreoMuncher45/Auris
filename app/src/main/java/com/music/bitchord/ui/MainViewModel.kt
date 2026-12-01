@@ -2392,6 +2392,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             // restore or request still in flight for the old one. The chip goes
             // with it, since chips are the session's own.
             AppSettings.spotifySpdcToken.drop(1).collect {
+                resetFlowState()
                 if (AppSettings.homeProvider.value == HomeProvider.SPOTIFY) {
                     homeFacet.value = ""
                     // loadHome keeps the header across a reload of the same
@@ -4613,6 +4614,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         // matched to something this app can play — and Play pressed between
         // the two stages used to queue only the rows that had already
         // matched: eight songs of a daily mix, and nothing after them.
+        val sessionAtStart = AppSettings.spotifySessionStamp()
         val job = viewModelScope.launch {
             val playlistId = browseId.removePrefix(SPOTIFY_PAGE_PREFIX)
             fun setSongs(songs: UiState<List<Song>>) {
@@ -4623,25 +4625,36 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             // The list only had a thumbnail; the full-size cover replaces it
             // once this page has asked for it.
             launch {
-                val cover = runCatching { SpotifyLibrary.cover(playlistId) }.getOrNull() ?: return@launch
+                val cover = runCatching {
+                    com.music.bitchord.data.spotify.SpotifyGraphQL.withSession(sessionAtStart) {
+                        SpotifyLibrary.cover(playlistId)
+                    }
+                }.getOrNull() ?: return@launch
+                if (AppSettings.spotifySessionStamp() != sessionAtStart) return@launch
                 _detailStack.value = _detailStack.value.map {
                     if (ours(it)) it.copy(thumbnailUrl = cover) else it
                 }
             }
             val tracks = runCatching {
-                SpotifyLibrary.tracks(playlistId) { soFar ->
-                    // Called on the IO thread: the write goes to the main thread,
-                    // with the rest of this page's writes, and with this load.
-                    this@launch.launch(Dispatchers.Main.immediate) {
-                        setSongs(UiState.Success(soFar.map { it.asPendingSong() }))
+                com.music.bitchord.data.spotify.SpotifyGraphQL.withSession(sessionAtStart) {
+                    SpotifyLibrary.tracks(playlistId) { soFar ->
+                        if (AppSettings.spotifySessionStamp() != sessionAtStart) return@tracks
+                        // Called on the IO thread: the write goes to the main thread,
+                        // with the rest of this page's writes, and with this load.
+                        this@launch.launch(Dispatchers.Main.immediate) {
+                            if (AppSettings.spotifySessionStamp() != sessionAtStart) return@launch
+                            setSongs(UiState.Success(soFar.map { it.asPendingSong() }))
+                        }
                     }
                 }
             }.getOrElse {
                 // A cancelled load (its page closed or reopened) writes nothing.
                 if (it is CancellationException) throw it
+                if (AppSettings.spotifySessionStamp() != sessionAtStart) return@launch
                 setSongs(UiState.Error(it.message ?: text(R.string.failed)))
                 return@launch
             }
+            if (AppSettings.spotifySessionStamp() != sessionAtStart) return@launch
             if (tracks.isEmpty()) {
                 setSongs(UiState.Error(text(R.string.spotify_empty_tracks)))
                 return@launch
@@ -5457,7 +5470,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             // A first sign-in retires the guest's YouTube pages too: their
             // continuations are bound to the guest session and would refuse
             // every further page. Device and Spotify pages stay.
-            if (wasSignedIn) clearListenerState() else dropListenerPages()
+            if (wasSignedIn) {
+                clearListenerState()
+            } else {
+                dropListenerPages()
+                resetFlowState()
+            }
             reloadForAccount()
             loadChannels(force = true)
             onComplete(true)
@@ -5586,8 +5604,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _playlistOwned.value = emptyMap()
         ownershipInFlight.clear()
         _songMenu.value = null
-        _flowQueue.value = UiState.Success(emptyList())
-        _flowSaved.value = false
+        resetFlowState()
         _library.value = UiState.Loading
         _history.value = UiState.Loading
         if (restoreCached) listenerCache[listenerKey()]?.let { cached ->
@@ -5655,8 +5672,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _playlistOwned.value = emptyMap()
         ownershipInFlight.clear()
         _songMenu.value = null
-        _flowQueue.value = UiState.Success(emptyList())
-        _flowSaved.value = false
+        resetFlowState()
         loadHome()
     }
 
@@ -5708,24 +5724,57 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * it — the launch restore does, on IO, so the check does not decode the
      * snapshot a second time on the main thread. Null means read it here.
      */
+    private data class FlowOwnerStamp(
+        val yt: Innertube.ListenerStamp,
+        val sp: AppSettings.SpotifySessionStamp,
+        val version: Long,
+    )
+
+    private fun currentFlowOwner(): FlowOwnerStamp = FlowOwnerStamp(
+        yt = Innertube.listenerStamp(),
+        sp = AppSettings.spotifySessionStamp(),
+        version = flowSessionVersion.get(),
+    )
+
+    private fun resetFlowState() {
+        flowSessionVersion.incrementAndGet()
+        flowRestore?.cancel()
+        flowRestore = null
+        flowWorkJob?.cancel()
+        flowWorkJob = null
+        flowAutoRefreshJob?.cancel()
+        flowAutoRefreshJob = null
+        flowLoadToken++
+        flowAutoRefreshToken++
+        flowAutoRefreshing = false
+        _flowLoading.value = false
+        _flowQueue.value = UiState.Success(emptyList())
+        _flowSaved.value = false
+    }
+
     private fun maybeAutoRefreshFlow(snapshotAgeMs: Long? = null) {
         if (flowAutoRefreshing || _flowSaved.value) return
         if ((_flowQueue.value as? UiState.Success)?.data.isNullOrEmpty()) return
-        val owner = Innertube.listener
-        val age = snapshotAgeMs ?: FlowStore.snapshotAgeMs(owner) ?: return
+        val owner = currentFlowOwner()
+        val age = snapshotAgeMs ?: FlowStore.snapshotAgeMs(owner.yt.listener, owner.sp.token) ?: return
         if (age < FlowStore.FLOW_AUTO_REFRESH_MS) return
+        val myToken = ++flowAutoRefreshToken
         flowAutoRefreshing = true
-        viewModelScope.launch {
-            runCatching { buildFlowQueue() }.fold(
-                onSuccess = {
-                    if (Innertube.listener == owner) {
-                        _flowQueue.value = UiState.Success(it)
-                        FlowStore.saveSnapshot(it, owner)
-                    }
-                },
-                onFailure = { /* keep current mix; next hour retries */ },
-            )
-            flowAutoRefreshing = false
+        flowAutoRefreshJob?.cancel()
+        flowAutoRefreshJob = viewModelScope.launch {
+            try {
+                runCatching { buildFlowQueue() }.fold(
+                    onSuccess = {
+                        if (currentFlowOwner() == owner) {
+                            _flowQueue.value = UiState.Success(it)
+                            FlowStore.saveSnapshot(it, owner.yt.listener, owner.sp.token)
+                        }
+                    },
+                    onFailure = { /* keep current mix; next hour retries */ },
+                )
+            } finally {
+                if (flowAutoRefreshToken == myToken) flowAutoRefreshing = false
+            }
         }
     }
 
@@ -5889,22 +5938,27 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun refreshFlow(limit: Int = FlowEngine.INITIAL_TRACKS) {
         if (_flowLoading.value) return
-        val owner = Innertube.listener
-        viewModelScope.launch {
+        val owner = currentFlowOwner()
+        val myToken = ++flowLoadToken
+        flowWorkJob?.cancel()
+        flowWorkJob = viewModelScope.launch {
             _flowLoading.value = true
             _flowQueue.value = UiState.Loading
-            runCatching { buildFlowQueue(limit) }.fold(
-                onSuccess = {
-                    if (Innertube.listener == owner) {
-                        _flowQueue.value = UiState.Success(it)
-                        FlowStore.saveSnapshot(it, owner)
-                    }
-                },
-                onFailure = {
-                    if (Innertube.listener == owner) _flowQueue.value = UiState.Error(it.friendly())
-                },
-            )
-            _flowLoading.value = false
+            try {
+                runCatching { buildFlowQueue(limit) }.fold(
+                    onSuccess = {
+                        if (currentFlowOwner() == owner) {
+                            _flowQueue.value = UiState.Success(it)
+                            FlowStore.saveSnapshot(it, owner.yt.listener, owner.sp.token)
+                        }
+                    },
+                    onFailure = {
+                        if (currentFlowOwner() == owner) _flowQueue.value = UiState.Error(it.friendly())
+                    },
+                )
+            } finally {
+                if (flowLoadToken == myToken) _flowLoading.value = false
+            }
         }
     }
 
@@ -5918,6 +5972,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val flowSaveNotice: StateFlow<String?> = _flowSaveNotice.asStateFlow()
     fun consumeFlowSaveNotice() { _flowSaveNotice.value = null }
 
+    private val flowSessionVersion = AtomicLong(0L)
+    private var flowWorkJob: Job? = null
+    private var flowAutoRefreshJob: Job? = null
+    private var flowLoadToken = 0L
+    private var flowAutoRefreshToken = 0L
     private var flowAutoRefreshing = false
 
     /**
@@ -5936,14 +5995,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     // order, and this one reads _flowQueue/_flowSaved, which must exist.
     init {
         flowRestore = viewModelScope.launch {
-            val owner = Innertube.listener
+            val owner = currentFlowOwner()
             // Decoded on IO: the snapshot is a JSON list of every song in the
             // mix, and this init runs inside the app's first composition, so
             // on the main thread it was a parse ahead of the first frame for a
             // page that is not on screen at launch.
             // The age comes back with it, for the refresh check below.
             val snapshot = withContext(Dispatchers.IO) {
-                FlowStore.readSnapshot(owner)?.let { (songs, builtAt) ->
+                FlowStore.readSnapshot(owner.yt.listener, owner.sp.token)?.let { (songs, builtAt) ->
                     val age = System.currentTimeMillis() - builtAt
                     val visible = if (age < FlowStore.FLOW_TTL_MS) {
                         songs.withoutBlockedArtists().takeIf { it.isNotEmpty() }
@@ -5953,7 +6012,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     visible to age
                 }
             }
-            if (Innertube.listener != owner) return@launch
+            if (currentFlowOwner() != owner) return@launch
             val (restored, age) = snapshot ?: return@launch
             // Only into the empty mix the view model starts with: a mix built
             // in the moment before this landed is newer than the snapshot.
@@ -5982,38 +6041,43 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * BACK never rebuilds: reopening resumes this list until New mix.
      */
     suspend fun ensureFlowTracks(limit: Int = FlowEngine.INITIAL_TRACKS): List<Song> {
+        val owner = currentFlowOwner()
         flowRestore?.join()
+        if (currentFlowOwner() != owner) return emptyList()
         ((_flowQueue.value as? UiState.Success)?.data?.takeIf { it.isNotEmpty() })?.let { return it }
-        val owner = Innertube.listener
         val built = buildFlowQueue(limit)
-        if (Innertube.listener == owner) {
-            _flowQueue.value = UiState.Success(built)
-            _flowSaved.value = false
-            FlowStore.saveSnapshot(built, owner)
-        }
+        if (currentFlowOwner() != owner) return emptyList()
+        _flowQueue.value = UiState.Success(built)
+        _flowSaved.value = false
+        FlowStore.saveSnapshot(built, owner.yt.listener, owner.sp.token)
         return built
     }
 
     /** Explicit new mix: the only path that throws the session away. */
     fun newFlowMix(limit: Int = FlowEngine.INITIAL_TRACKS) {
         if (_flowLoading.value) return
-        val owner = Innertube.listener
-        viewModelScope.launch {
+        val owner = currentFlowOwner()
+        val myToken = ++flowLoadToken
+        flowWorkJob?.cancel()
+        flowWorkJob = viewModelScope.launch {
             _flowLoading.value = true
             _flowQueue.value = UiState.Loading
-            runCatching { buildFlowQueue(limit) }.fold(
-                onSuccess = {
-                    if (Innertube.listener == owner) {
-                        _flowQueue.value = UiState.Success(it)
-                        _flowSaved.value = false
-                        FlowStore.saveSnapshot(it, owner)
-                    }
-                },
-                onFailure = {
-                    if (Innertube.listener == owner) _flowQueue.value = UiState.Error(it.friendly())
-                },
-            )
-            _flowLoading.value = false
+            try {
+                runCatching { buildFlowQueue(limit) }.fold(
+                    onSuccess = {
+                        if (currentFlowOwner() == owner) {
+                            _flowQueue.value = UiState.Success(it)
+                            _flowSaved.value = false
+                            FlowStore.saveSnapshot(it, owner.yt.listener, owner.sp.token)
+                        }
+                    },
+                    onFailure = {
+                        if (currentFlowOwner() == owner) _flowQueue.value = UiState.Error(it.friendly())
+                    },
+                )
+            } finally {
+                if (flowLoadToken == myToken) _flowLoading.value = false
+            }
         }
     }
 
@@ -6046,10 +6110,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             refreshFlow()
             return
         }
-        val owner = Innertube.listener
-        viewModelScope.launch {
+        val owner = currentFlowOwner()
+        val myToken = ++flowLoadToken
+        flowWorkJob?.cancel()
+        flowWorkJob = viewModelScope.launch {
             _flowLoading.value = true
-            runCatching {
+            try {
+                runCatching {
                 val tail = current.takeLast(3)
                 val out = current.toMutableList()
                 val played = recentHistoryIds()
@@ -6073,14 +6140,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 out.distinctBy { it.videoId }
             }.fold(
                 onSuccess = {
-                    if (Innertube.listener == owner) {
+                    if (currentFlowOwner() == owner) {
                         _flowQueue.value = UiState.Success(it)
-                        FlowStore.saveSnapshot(it, owner)
+                        FlowStore.saveSnapshot(it, owner.yt.listener, owner.sp.token)
                     }
                 },
                 onFailure = { /* keep current list; growing is best-effort */ },
             )
-            _flowLoading.value = false
+            } finally {
+                if (flowLoadToken == myToken) _flowLoading.value = false
+            }
         }
     }
 

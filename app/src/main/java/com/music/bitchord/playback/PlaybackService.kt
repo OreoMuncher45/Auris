@@ -410,7 +410,11 @@ private enum class SearchProvider { SPOTIFY, YOUTUBE }
     )
 
     private val autoSearchCache = ConcurrentHashMap<String, CachedSearchResponse>()
-    private val autoTrackParentById = ConcurrentHashMap<String, ScopedAutoParent>()
+    private val autoTrackParentLock = Any()
+    private val autoTrackParentById = object : LinkedHashMap<String, ScopedAutoParent>(256, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ScopedAutoParent>?): Boolean =
+            size > MAX_AUTO_PARENT_CACHE_ENTRIES
+    }
     private val spotifyApiJson = Json { ignoreUnknownKeys = true; isLenient = true }
     /**
      * Android Auto's search results, by query, for the session they were read
@@ -478,12 +482,9 @@ private enum class SearchProvider { SPOTIFY, YOUTUBE }
     ) {
         val write = {
             if (listener == null || listener == listenerStamp()) {
-                if (autoTrackParentById.size >= MAX_AUTO_PARENT_CACHE_ENTRIES &&
-                    !autoTrackParentById.containsKey(mediaId)
-                ) {
-                    autoTrackParentById.clear()
+                synchronized(autoTrackParentLock) {
+                    autoTrackParentById[mediaId] = ScopedAutoParent(parentId, listener, spotifySession, trackId)
                 }
-                autoTrackParentById[mediaId] = ScopedAutoParent(parentId, listener, spotifySession, trackId)
             }
         }
         if (spotifySession != null) {
@@ -496,13 +497,17 @@ private enum class SearchProvider { SPOTIFY, YOUTUBE }
     }
 
     private fun resolveAutoParentEntry(mediaId: String): ScopedAutoParent? {
-        val entry = autoTrackParentById[mediaId] ?: return null
+        val entry = synchronized(autoTrackParentLock) { autoTrackParentById[mediaId] } ?: return null
         if (entry.listener != null && entry.listener != listenerStamp()) {
-            autoTrackParentById.remove(mediaId, entry)
+            synchronized(autoTrackParentLock) {
+                if (autoTrackParentById[mediaId] === entry) autoTrackParentById.remove(mediaId)
+            }
             return null
         }
         if (entry.spotifySession != null && entry.spotifySession != spotifySessionStamp()) {
-            autoTrackParentById.remove(mediaId, entry)
+            synchronized(autoTrackParentLock) {
+                if (autoTrackParentById[mediaId] === entry) autoTrackParentById.remove(mediaId)
+            }
             return null
         }
         return entry
@@ -512,7 +517,9 @@ private enum class SearchProvider { SPOTIFY, YOUTUBE }
         resolveAutoParentEntry(mediaId)?.parentId
 
     private fun clearAutoParent(mediaId: String) {
-        autoTrackParentById.remove(mediaId)
+        synchronized(autoTrackParentLock) {
+            autoTrackParentById.remove(mediaId)
+        }
     }
 
     /**
@@ -1020,11 +1027,13 @@ private enum class SearchProvider { SPOTIFY, YOUTUBE }
         if (lastYtBrowseCookie != cookie) {
             ytBrowseSongsCache.clear()
             autoSearchCache.entries.removeIf { it.value.provider == SearchProvider.YOUTUBE }
-            autoTrackParentById.entries.removeIf {
-                it.value.spotifySession == null &&
-                    !it.value.parentId.startsWith("spotify_") &&
-                    it.value.parentId != MEDIA_DOWNLOADS_ID &&
-                    it.value.parentId != MEDIA_LOCAL_MUSIC_ID
+            synchronized(autoTrackParentLock) {
+                autoTrackParentById.entries.removeIf {
+                    it.value.spotifySession == null &&
+                        !it.value.parentId.startsWith("spotify_") &&
+                        it.value.parentId != MEDIA_DOWNLOADS_ID &&
+                        it.value.parentId != MEDIA_LOCAL_MUSIC_ID
+                }
             }
             lastYtBrowseCookie = cookie
         }
@@ -1284,11 +1293,13 @@ private suspend fun fetchFreshPlaylistCards(): List<ShelfItem>? = playlistsMutex
                         it.value.spotifySessionStamp != liveSession ||
                             (it.value.provider == SearchProvider.SPOTIFY && it.value.spotifySessionStamp != liveSession)
                     }
-                    autoTrackParentById.entries.removeIf { (key, scoped) ->
-                        (scoped.spotifySession != null && scoped.spotifySession != liveSession) ||
-                            scoped.parentId.startsWith("spotify_") ||
-                            key.startsWith(SpotifyHomeSource.SPOTIFY_KEY_PREFIX) ||
-                            key.startsWith(AUTO_SPOTIFY_ROW_PREFIX)
+                    synchronized(autoTrackParentLock) {
+                        autoTrackParentById.entries.removeIf { (key, scoped) ->
+                            (scoped.spotifySession != null && scoped.spotifySession != liveSession) ||
+                                scoped.parentId.startsWith("spotify_") ||
+                                key.startsWith(SpotifyHomeSource.SPOTIFY_KEY_PREFIX) ||
+                                key.startsWith(AUTO_SPOTIFY_ROW_PREFIX)
+                        }
                     }
                     lastSpotifySession = liveSession
                 }
@@ -12468,11 +12479,50 @@ if (locked() || hasStaleSpotifyAccount(mediaItems)) {
                         }
                     }
                     registerSpotifyRebuild { nowSession ->
+                        val nowDlRecord = snapshotSpotifyDaylistRecord(nowSession)
+                        val nowSpHomeRecord = snapshotSpotifyHomeRecord(nowSession)
+                        val nowDaylist = if (nowSession == spotifySessionAtStart) daylist else nowDlRecord?.item
+                        val nowSpHome = if (nowSession == spotifySessionAtStart) spHome else nowSpHomeRecord?.item
+                        val needNowRefreshDl = nowSession.token != null && (!isSpotifyDaylistFresh(nowDlRecord) || nowDaylist == null)
+                        val needNowRefreshSpHome = nowSession.token != null && (!isSpotifyHomeFresh(nowSpHomeRecord) || nowSpHome == null)
+                        if (needNowRefreshDl || needNowRefreshSpHome) {
+                            refreshFolderInBackground(
+                                session = session,
+                                parentId = parentId,
+                                params = params,
+                                expectedListener = owner,
+                                expectedSpotifySession = nowSession,
+                            ) {
+                                val (rDl, rSpHome) = coroutineScope {
+                                    val dlTask = if (needNowRefreshDl) async { fetchFreshSpotifyDaylist(expectedSession = nowSession) } else null
+                                    val homeTask = if (needNowRefreshSpHome) async { fetchFreshSpotifyHomeFeed(expectedSession = nowSession) } else null
+                                    dlTask?.await() to homeTask?.await()
+                                }
+                                if (listenerStamp() != owner || spotifySessionStamp() != nowSession) {
+                                    return@refreshFolderInBackground null
+                                }
+                                if (rDl == null && rSpHome == null) {
+                                    null
+                                } else {
+                                    buildSpotifyHubItems(
+                                        spotifySignedIn = nowSession.token != null,
+                                        daylist = snapshotSpotifyDaylistRecord(nowSession)?.item,
+                                        spHome = snapshotSpotifyHomeRecord(nowSession)?.item,
+                                        recents = snapshotRecents()?.songs.orEmpty(),
+                                        quickPicks = snapshotQuickPicks()?.songs.orEmpty(),
+                                        ytHome = snapshotHome()?.feed,
+                                        updateCaches = false,
+                                        owner = owner,
+                                        spotifySession = nowSession,
+                                    ).size
+                                }
+                            }
+                        }
                         val canCache = listenerStamp() == owner && spotifySessionStamp() == nowSession
                         val rebuilt = buildSpotifyHubItems(
                             spotifySignedIn = nowSession.token != null,
-                            daylist = if (nowSession == spotifySessionAtStart) daylist else snapshotSpotifyDaylistRecord(nowSession)?.item,
-                            spHome = if (nowSession == spotifySessionAtStart) spHome else snapshotSpotifyHomeRecord(nowSession)?.item,
+                            daylist = nowDaylist,
+                            spHome = nowSpHome,
                             recents = recents,
                             quickPicks = quickPicks,
                             ytHome = ytHome,
@@ -12480,7 +12530,7 @@ if (locked() || hasStaleSpotifyAccount(mediaItems)) {
                             owner = owner,
                             spotifySession = nowSession,
                         )
-                        wrapChildrenAnswer(rebuilt)
+                        wrapChildrenAnswer(rebuilt, spotifyBound = true)
                     }
                     buildSpotifyHubItems(
                         spotifySignedIn = activeSpotifySession.token != null,
@@ -12611,8 +12661,35 @@ if (locked() || hasStaleSpotifyAccount(mediaItems)) {
                         )
                     }
                     registerSpotifyRebuild { nowSession ->
-                        val nowDaylist = if (nowSession == spotifySessionAtStart) daylist else snapshotSpotifyDaylistRecord(nowSession)?.item
-                        wrapChildrenAnswer(buildQuickPicksRows(nowDaylist))
+                        val nowDlRecord = snapshotSpotifyDaylistRecord(nowSession)
+                        val nowDaylist = if (nowSession == spotifySessionAtStart) daylist else nowDlRecord?.item
+                        if (nowSession.token != null && (!isSpotifyDaylistFresh(nowDlRecord) || nowDaylist == null)) {
+                            refreshFolderInBackground(
+                                session = session,
+                                parentId = parentId,
+                                params = params,
+                                expectedListener = owner,
+                                expectedSpotifySession = nowSession,
+                            ) {
+                                val freshDl = fetchFreshSpotifyDaylist(expectedSession = nowSession)
+                                if (listenerStamp() != owner || spotifySessionStamp() != nowSession) {
+                                    return@refreshFolderInBackground null
+                                }
+                                if (freshDl == null) {
+                                    null
+                                } else {
+                                    val dlCount = if (snapshotSpotifyDaylistRecord(nowSession) != null) 1 else 0
+                                    val qpSongs = snapshotQuickPicks()?.songs.orEmpty().ifEmpty {
+                                        snapshotHome()?.feed?.shelves?.flatMap { it.items }
+                                            ?.mapNotNull { it.toSongOrNull() }
+                                            ?.distinctBy { it.videoId }
+                                            .orEmpty()
+                                    }.filterNot(AppSettings::isSongBlocked)
+                                    (dlCount + qpSongs.size).coerceAtLeast(1)
+                                }
+                            }
+                        }
+                        wrapChildrenAnswer(buildQuickPicksRows(nowDaylist), spotifyBound = true)
                     }
                     buildQuickPicksRows(deliveredDaylist)
                 }
@@ -12634,14 +12711,41 @@ if (locked() || hasStaleSpotifyAccount(mediaItems)) {
                         } else {
                             cachedLikedListing()
                         }
-                        val songs = listing?.songs.orEmpty().filterNot(AppSettings::isSongBlocked)
-                        if (listing != null && listing.listener == owner.listener && listing.generation == owner.generation) cacheSongs(owner, songs)
+                        var songs = listing?.songs.orEmpty().filterNot(AppSettings::isSongBlocked)
+                        var continuation = listing?.continuation
+                        if (listing != null && listing.listener == owner.listener && listing.generation == owner.generation) {
+                            cacheSongs(owner, songs)
+                            var leadPages = 0
+                            val bound = innertubeStamp(owner)
+                            while (songs.isEmpty() && continuation != null && leadPages++ < AUTO_BLOCKED_LEAD_PAGES) {
+                                val token = continuation
+                                val more = try {
+                                    withTimeoutOrNull(2_500L) {
+                                        com.music.bitchord.data.innertube.Innertube.asListener(bound) {
+                                            YtMusicRepository.moreSongs(token).getOrNull()
+                                        }
+                                    }
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (_: Exception) {
+                                    null
+                                } ?: break
+                                if (owner != listenerStamp()) {
+                                    songs = emptyList()
+                                    continuation = null
+                                    break
+                                }
+                                cacheSongs(owner, more.songs)
+                                songs = more.songs.filterNot(AppSettings::isSongBlocked)
+                                continuation = more.continuation
+                            }
+                        }
                         if (listing != null && songs.isNotEmpty()) {
                             autoBrowseItems(
                                 songs,
                                 QueueSource(getString(R.string.auto_liked), PlaybackSourceType.BROWSE, YtMusicRepository.LIKED_MUSIC),
                                 listener = AutoBrowseContexts.owner(listing.listener),
-                                continuation = listing.continuation,
+                                continuation = continuation,
                             )
                         } else {
                             listOf(
@@ -12900,11 +13004,23 @@ if (locked() || hasStaleSpotifyAccount(mediaItems)) {
                             if (spotifySessionStamp() == spSession && songs.isNotEmpty()) {
                                 cacheSpotifySongs(owner, spSession, songs)
                                 songs.forEach { song ->
-                                    rememberAutoParent(song.videoId, parentId, owner, spSession)
+                                    rememberAutoParent(
+                                        spotifyPlaylistRowMediaId(parentId, song.videoId),
+                                        parentId,
+                                        owner,
+                                        spSession,
+                                        trackId = song.videoId,
+                                    )
                                 }
                             }
                             if (spotifySessionStamp() == spSession && songs.isNotEmpty()) {
-                                songs.map { it.toMediaItem(parentBrowseId = parentId).withAutoSpotifySession(spSession) }
+                                songs.map { song ->
+                                    song.toMediaItem(parentBrowseId = parentId)
+                                        .withAutoSpotifySession(spSession)
+                                        .buildUpon()
+                                        .setMediaId(spotifyPlaylistRowMediaId(parentId, song.videoId))
+                                        .build()
+                                }
                             } else {
                                 listOf(
                                     createInfoItem(
@@ -12924,17 +13040,29 @@ if (locked() || hasStaleSpotifyAccount(mediaItems)) {
                             if (spotifySessionStamp() == spSession && songs.isNotEmpty()) {
                                 cacheSpotifySongs(owner, spSession, songs)
                                 songs.forEach { song ->
-                                    rememberAutoParent(song.videoId, parentId, owner, spSession)
+                                    rememberAutoParent(
+                                        spotifyPlaylistRowMediaId(parentId, song.videoId),
+                                        parentId,
+                                        owner,
+                                        spSession,
+                                        trackId = song.videoId,
+                                    )
                                 }
                             }
                             if (spotifySessionStamp() == spSession && songs.isNotEmpty()) {
-                                songs.map { it.toMediaItem(parentBrowseId = parentId).withAutoSpotifySession(spSession) }
+                                songs.map { song ->
+                                    song.toMediaItem(parentBrowseId = parentId)
+                                        .withAutoSpotifySession(spSession)
+                                        .buildUpon()
+                                        .setMediaId(spotifyPlaylistRowMediaId(parentId, song.videoId))
+                                        .build()
+                                }
                             } else {
                                 listOf(
                                     createInfoItem(
                                         "msg:empty_spotify_artist",
                                         getString(R.string.auto_empty_spotify_tracks_title),
-                                        getString(R.string.auto_empty_spotify_tracks_subtitle),
+                                        getString(R.string.auto_empty_spotify_artist_subtitle),
                                     ),
                                 )
                             }
@@ -13144,8 +13272,10 @@ if (locked() || hasStaleSpotifyAccount(mediaItems)) {
                     ).build()
                 MEDIA_SPOTIFY_ID -> createFolderItem(MEDIA_SPOTIFY_ID, getString(R.string.spotify), folderType = MediaMetadata.FOLDER_TYPE_MIXED, isGrid = true)
                 MEDIA_FLOW_PLAY_ID -> {
+                    val spSession = spotifySessionStamp()
                     fromSession = true
-                    createFlowPlayItem(listener = owner.listener)
+                    fromSpotifySession = spSession.token != null
+                    createFlowPlayItem(listener = owner.listener, spotifyToken = spSession.token)
                 }
                 MEDIA_RECENTS_ID -> createFolderItem(MEDIA_RECENTS_ID, getString(R.string.auto_recents), folderType = MediaMetadata.FOLDER_TYPE_PLAYLISTS)
                 MEDIA_QUICK_PICKS_ID -> createFolderItem(MEDIA_QUICK_PICKS_ID, getString(R.string.auto_quick_picks), folderType = MediaMetadata.FOLDER_TYPE_MIXED)
@@ -14092,14 +14222,16 @@ if (matchedFromSpotify.isNotEmpty()) {
                         }
                     }
                     id == MEDIA_FLOW_PLAY_ID -> {
-                        val flowSongs = com.music.bitchord.data.flow.FlowStore.readSnapshot(owner.listener)
-                            ?.takeIf { owner == listenerStamp() }
+                        val spSession = spotifySessionStamp()
+                        if (spSession.token != null) anySpotifyBound = true
+                        val flowSongs = com.music.bitchord.data.flow.FlowStore.readSnapshot(owner.listener, spSession.token)
+                            ?.takeIf { owner == listenerStamp() && spotifySessionStamp() == spSession }
                             ?.first
                             ?.filterNot(AppSettings::isSongBlocked)
                             ?.takeIf { it.isNotEmpty() }
                             ?: (snapshotQuickPicks()?.songs.orEmpty().ifEmpty { cachedQuickPicksSongs() })
                                 .filterNot(AppSettings::isSongBlocked)
-                        if (owner == listenerStamp()) {
+                        if (owner == listenerStamp() && spotifySessionStamp() == spSession) {
                             cacheSongs(owner, flowSongs)
                             resolved.addForSession(inputIndex, flowSongs.map { it.toMediaItem() })
                         } else {
@@ -14488,8 +14620,8 @@ private data class SpotifyHubBundle(
             }
         }
 
-        val eligibleFlowSongs = com.music.bitchord.data.flow.FlowStore.readSnapshot(owner.listener)
-            ?.takeIf { owner == listenerStamp() }
+        val eligibleFlowSongs = com.music.bitchord.data.flow.FlowStore.readSnapshot(owner.listener, spotifySession?.token)
+            ?.takeIf { owner == listenerStamp() && (spotifySession == null || spotifySessionStamp() == spotifySession) }
             ?.first
             ?.filterNot(AppSettings::isSongBlocked)
             .orEmpty()
@@ -14565,9 +14697,10 @@ private data class SpotifyHubBundle(
     private fun createFlowPlayItem(
         eligibleSongs: List<Song>? = null,
         listener: String? = currentListener(),
+        spotifyToken: String? = spotifySessionStamp().token,
     ): MediaItem {
         val songs = eligibleSongs ?: (
-            com.music.bitchord.data.flow.FlowStore.readSnapshot(listener)
+            com.music.bitchord.data.flow.FlowStore.readSnapshot(listener, spotifyToken)
                 ?.first
                 ?.filterNot(AppSettings::isSongBlocked)
                 ?.takeIf { it.isNotEmpty() }
@@ -15136,7 +15269,7 @@ private data class SpotifyHubBundle(
         const val LOOP_MIX_LYRICS_TIMEOUT_MS = 10_000L
         const val MAX_AUTO_SEARCH_QUERY_CHARS = 200
         const val MAX_AUTO_SEARCH_CACHE_ENTRIES = 20
-        const val MAX_AUTO_PARENT_CACHE_ENTRIES = 2_000
+        const val MAX_AUTO_PARENT_CACHE_ENTRIES = 10_000
         private const val EXTRA_AUTO_QUEUE_TOKEN = "bitchord.auto.queue_token"
         private const val EXTRA_AUTO_SPOTIFY_TOKEN = "bitchord.auto.spotify_token"
 

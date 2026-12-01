@@ -121,22 +121,36 @@ object SpotifyLibrary {
         playlistId: String,
         onPage: (List<SpotifyTrack>) -> Unit = {},
     ): TracksResult = withContext(Dispatchers.IO) {
+        val boundSession = SpotifyGraphQL.boundSession()
+        val expectedSession = boundSession ?: AppSettings.spotifySessionStamp()
         val run: suspend () -> TracksResult = {
             val collected = mutableListOf<SpotifyTrack>()
             var offset = 0
             var pages = 0
             var complete = false
+            var knownTotal: Int? = null
             while (pages < MAX_PAGES) {
+                if (AppSettings.spotifySessionStamp() != expectedSession) {
+                    throw SpotifyGraphQL.SessionChangedException()
+                }
                 val page = if (playlistId == LIKED_ID) {
                     likedPage(offset)
                 } else {
                     trackPage(playlistId, offset)
                 }
+                if (AppSettings.spotifySessionStamp() != expectedSession) {
+                    break
+                }
                 collected += page.items
                 offset += page.raw
-                onPage(collected.toList())
+                if (AppSettings.spotifySessionStamp() == expectedSession) {
+                    onPage(collected.toList())
+                } else {
+                    break
+                }
                 pages++
-                val total = page.total
+                page.total?.let { knownTotal = it }
+                val total = knownTotal
                 if (page.raw == 0) {
                     if (total == null || offset >= total) {
                         complete = true
@@ -160,12 +174,16 @@ object SpotifyLibrary {
                     // its pages and a capped page is always short.
                 }
             }
-            TracksResult(tracks = collected, complete = complete)
+            if (AppSettings.spotifySessionStamp() != expectedSession) {
+                TracksResult(tracks = emptyList(), complete = false)
+            } else {
+                TracksResult(tracks = collected, complete = complete)
+            }
         }
-        if (SpotifyGraphQL.hasBoundSession()) {
+        if (boundSession != null) {
             run()
         } else {
-            SpotifyGraphQL.withSession(AppSettings.spotifySessionStamp()) { run() }
+            SpotifyGraphQL.withSession(expectedSession) { run() }
         }
     }
 
