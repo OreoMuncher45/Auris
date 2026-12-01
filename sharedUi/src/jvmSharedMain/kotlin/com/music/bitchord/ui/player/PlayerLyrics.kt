@@ -115,6 +115,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.offset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -217,6 +218,30 @@ private fun Modifier.alphaLayerWithOutset(alpha: () -> Float, outset: Dp): Modif
         } finally {
             canvas.restore()
         }
+    }
+}
+
+/**
+ * Gives a node [margin] of its own on every side, in the size it reports, while
+ * measuring its content at the size it would have had without it. Pair with
+ * [takesBackGlowMargin] on the parent so the row's dimensions do not change.
+ *
+ * An enter/exit fade puts its content in a layer the size of that content, and
+ * Compose clips a layer to its bounds while its alpha is below one. Content
+ * that includes this margin makes that layer reach far enough for a halo.
+ */
+private fun Modifier.withGlowMargin(margin: Dp): Modifier = layout { measurable, constraints ->
+    val m = margin.roundToPx()
+    val placeable = measurable.measure(constraints.offset(-2 * m, -2 * m))
+    layout(placeable.width + 2 * m, placeable.height + 2 * m) { placeable.place(m, m) }
+}
+
+/** The other half of [withGlowMargin]: reports the size without the margin. */
+private fun Modifier.takesBackGlowMargin(margin: Dp): Modifier = layout { measurable, constraints ->
+    val m = margin.roundToPx()
+    val placeable = measurable.measure(constraints.offset(2 * m, 2 * m))
+    layout((placeable.width - 2 * m).coerceAtLeast(0), (placeable.height - 2 * m).coerceAtLeast(0)) {
+        placeable.place(-m, -m)
     }
 }
 
@@ -2782,8 +2807,11 @@ private fun CurrentLyricLine(
                 }
             },
             label = "currentLyricTransition",
-            modifier = Modifier.weight(1f, fill = false),
+            modifier = Modifier.weight(1f, fill = false).takesBackGlowMargin(GLOW_ROOM),
         ) { (itemIndex, lineItem, lineText) ->
+            // The fade's layer is as big as this box: with the margin in it, a
+            // halo is not cut square while the line fades in or out.
+            Box(Modifier.withGlowMargin(GLOW_ROOM)) {
             val itemInstrumental = lineItem == null || lineItem.isGap
             val swept = lineItem?.takeIf { !itemInstrumental && it.isWordSynced }
             if (swept != null) {
@@ -2821,6 +2849,7 @@ private fun CurrentLyricLine(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+            }
             }
         }
         Spacer(Modifier.width(6.dp))
