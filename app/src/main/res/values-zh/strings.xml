@@ -1700,6 +1700,7 @@
     <string name="auto_empty_spotify_subtitle">Open Spotify in %1$s on your phone to refresh</string>
     <string name="auto_empty_spotify_tracks_title">No tracks found</string>
     <string name="auto_empty_spotify_tracks_subtitle">Open this playlist on your phone and retry</string>
+    <string name="auto_empty_spotify_artist_subtitle">请在手机上打开此艺人并重试</string>
     <string name="auto_empty_spotify_album_title">No album tracks found</string>
     <string name="auto_empty_spotify_album_subtitle">Check your Spotify connection in %1$s</string>
 </resources>
