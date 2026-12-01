@@ -75,8 +75,14 @@ object QueueEdits {
     fun identity(videoId: String, queueEntryId: String?): String =
         queueEntryId?.let { "$ENTRY_PREFIX$it" } ?: "v:$videoId"
 
-    /** A row as the screen saw it: where it was, and which entry it was. */
-    data class Target(val index: Int, val song: Song)
+    /**
+     * A row as the screen saw it: where it was, and which entry it was.
+     * [occurrence], for a row without an entry id, is how many entry-less
+     * copies of its track came before it in the queue the screen drew. When
+     * given, the row is taken only where the live queue has the same copy at
+     * the same place; a track that merely matches at that index is not it.
+     */
+    data class Target(val index: Int, val song: Song, val occurrence: Int? = null)
 
     /** The rows at [indices] of the [snapshot] the screen drew them from. */
     fun targetsAt(snapshot: List<Song>, indices: Collection<Int>): List<Target> =
@@ -95,10 +101,31 @@ object QueueEdits {
      *
      * One pass to index [live], then one lookup per target.
      */
-    fun resolve(targets: Collection<Target>, live: List<Song>): List<Int> {
+    fun resolve(targets: Collection<Target>, live: List<Song>): List<Int> = resolveOrRefuse(targets, live, strict = false) ?: emptyList()
+
+    /**
+     * [resolve] for an edit that must not act on a row nobody picked: null
+     * when any target without an entry id is not, in the live queue, the copy
+     * the screen showed (see [Target.occurrence]). The whole edit is then
+     * refused, not carried out on the targets that did match.
+     */
+    fun resolveStrict(targets: Collection<Target>, live: List<Song>): List<Int>? = resolveOrRefuse(targets, live, strict = true)
+
+    private fun resolveOrRefuse(targets: Collection<Target>, live: List<Song>, strict: Boolean): List<Int>? {
         if (targets.isEmpty()) return emptyList()
         val byEntry = HashMap<String, Int>(live.size * 2)
         live.forEachIndexed { i, song -> song.queueEntryId?.let { byEntry.putIfAbsent(it, i) } }
+        // Entry-less copies counted only when a target says which copy it is.
+        var occurrences: IntArray? = null
+        fun occurrenceAt(index: Int): Int {
+            val counts = occurrences ?: run {
+                val seen = HashMap<String, Int>()
+                IntArray(live.size) { i ->
+                    if (live[i].queueEntryId != null) 0 else (seen[live[i].videoId] ?: 0).also { seen[live[i].videoId] = it + 1 }
+                }.also { occurrences = it }
+            }
+            return counts[index]
+        }
         val found = java.util.TreeSet<Int>()
         for (target in targets) {
             val entry = target.song.queueEntryId
@@ -106,9 +133,9 @@ object QueueEdits {
                 byEntry[entry]?.let(found::add)
             } else {
                 val there = live.getOrNull(target.index)
-                if (there != null && there.queueEntryId == null && there.videoId == target.song.videoId) {
-                    found += target.index
-                }
+                val same = there != null && there.queueEntryId == null && there.videoId == target.song.videoId &&
+                    (target.occurrence == null || occurrenceAt(target.index) == target.occurrence)
+                if (same) found += target.index else if (strict) return null
             }
         }
         return found.toList()

@@ -25,4 +25,12 @@ class QueueEntrylessCopiesTest {
         val bareA2 = after.context.first { it.timelineIndex == 3 }
         assertFalse(bareA2.key == swiped.key && sameEntrylessRow(swiped, bareA2))
     }
+
+    @Test
+    fun anEntrylessRowsTargetNamesWhichCopyItIs() {
+        val tracks = splitQueue(listOf(song("now", "e0"), song("a"), song("a")), 0)
+        assertEquals(listOf(0, 1), tracks.context.map { it.toTarget().occurrence })
+        val keyed = splitQueue(listOf(song("now", "e0"), song("a", "eA")), 0)
+        assertEquals(null, keyed.context.single().toTarget().occurrence)
+    }
 }

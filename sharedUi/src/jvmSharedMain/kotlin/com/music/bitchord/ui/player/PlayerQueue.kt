@@ -181,7 +181,13 @@ internal data class QueueTrack(
     val copies: Int = 0,
     /** The queue this row was read from; see [sameEntrylessRow]. */
     val snapshot: QueueSnapshot? = null,
+    /** For a row without an entry id: how many entry-less copies of its track came before it. */
+    val occurrence: Int = 0,
 )
+
+/** The row as an edit target; an entry-less row also names which copy of its track it is. */
+internal fun QueueTrack.toTarget(): QueueEdits.Target =
+    QueueEdits.Target(timelineIndex, song, if (song.queueEntryId == null) occurrence else null)
 
 /**
  * Which queue list a [QueueTrack] was read from, by identity: one list is one
@@ -249,6 +255,7 @@ internal fun splitQueue(queue: List<Song>, currentIndex: Int): QueueTracks {
             index, song, prefix + "_" + (entry ?: "${song.videoId}#${occurrence[index]}"),
             copies = if (entry == null) entryless[song.videoId] ?: 0 else 0,
             snapshot = snapshot,
+            occurrence = occurrence[index],
         )
     }
     val user = ArrayList<QueueTrack>()
@@ -272,13 +279,6 @@ internal fun splitQueue(queue: List<Song>, currentIndex: Int): QueueTracks {
 internal fun swipeUndoBelongsHere(open: Boolean, releasedIn: Int, opening: Int): Boolean = open && releasedIn == opening
 
 /**
- * Whether the list itself shows the playing song. A host with the extended
- * editing leaves it to the player above; one without has nothing else to
- * show the song in this list, so it keeps its row.
- */
-internal fun listsNowPlaying(hasExtendedEditing: Boolean, hasNowPlaying: Boolean): Boolean =
-    !hasExtendedEditing && hasNowPlaying
-/**
  * Whether a row may start a swipe. Not before the queue's opening has
  * committed ([open]): while the sleeve drag only shows the queue, a removal
  * landing then could never offer Undo.
@@ -291,6 +291,13 @@ internal fun queueSwipesEnabled(
     open: Boolean,
 ): Boolean = hasEditing && !controlsLocked && !selecting && !holdingRow && open
 
+/**
+ * Whether the list itself shows the playing song. A host with the extended
+ * editing leaves it to the player above; one without has nothing else to
+ * show the song in this list, so it keeps its row.
+ */
+internal fun listsNowPlaying(hasExtendedEditing: Boolean, hasNowPlaying: Boolean): Boolean =
+    !hasExtendedEditing && hasNowPlaying
 
 /** Placement-only item motion; see [QUEUE_ROW_MOTION]. */
 private fun LazyItemScope.queueMotion(): Modifier =
@@ -707,7 +714,7 @@ private fun QueueSelectionFooter(
     ) { action ->
         // The rows' own songs travel with their indices: an index alone would
         // name whatever sits there by the time the host reads its queue.
-        val targets = selection.selected(rows).map { QueueEdits.Target(it.timelineIndex, it.song) }
+        val targets = selection.selected(rows).map { it.toTarget() }
         if (targets.isEmpty()) return@QueueSelectionBar
         selection.clear()
         onAction(targets, action)

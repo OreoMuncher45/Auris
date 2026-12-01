@@ -71,7 +71,7 @@ fun Player.removeQueueRows(targets: List<QueueEdits.Target>, known: List<Song>? 
     if (targets.isEmpty()) return null
     val live = liveTimeline(known)
     val current = currentMediaItemIndex
-    val valid = QueueEdits.resolve(targets, live).filter { it > current }
+    val valid = (QueueEdits.resolveStrict(targets, live) ?: return null).filter { it > current }
     if (valid.isEmpty()) return null
     refreshPayload(live, valid)
     val removal = QueueEdits.capture(live, valid)
@@ -143,7 +143,7 @@ fun Player.moveQueueRowsToUser(
     if (targets.isEmpty()) return false
     val live = liveTimeline(known)
     val current = currentMediaItemIndex
-    val picked = QueueEdits.resolve(targets, live).filter { it > current }
+    val picked = (QueueEdits.resolveStrict(targets, live) ?: return false).filter { it > current }
     refreshPayload(live, picked)
     val move = QueueEdits.moveToUserQueue(live, current, picked, toHead) ?: return false
     removeRuns(move.remove)
