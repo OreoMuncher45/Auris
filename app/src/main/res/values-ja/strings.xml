@@ -1657,6 +1657,9 @@
     <string name="song_info_no_credits">No credits listed for this song</string>
     <string name="song_info_credits_error">Couldn\'t load the credits.</string>
     <string name="song_info_retry">再試行</string>
+    <string name="find_a_playlist">プレイリストを検索</string>
+    <string name="no_playlists_match">「%1$s」に一致するプレイリストはありません</string>
+    <string name="sort_track_number">トラック番号</string>
     <string name="addon_backup_header">Backup</string>
     <string name="addon_backup_footer">Addons, extensions, their settings and sign-ins, in one file locked with a password you choose. Keep it to restore everything after a reinstall.</string>
     <string name="export_addons">Export add-ons</string>

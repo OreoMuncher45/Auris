@@ -1656,6 +1656,9 @@
     <string name="song_info_no_credits">此歌曲暂无创作人员信息</string>
     <string name="song_info_credits_error">无法加载创作人员信息。</string>
     <string name="song_info_retry">重试</string>
+    <string name="find_a_playlist">查找播放列表</string>
+    <string name="no_playlists_match">没有与“%1$s”匹配的播放列表</string>
+    <string name="sort_track_number">曲目编号</string>
     <string name="addon_backup_header">Backup</string>
     <string name="addon_backup_footer">Addons, extensions, their settings and sign-ins, in one file locked with a password you choose. Keep it to restore everything after a reinstall.</string>
     <string name="export_addons">Export add-ons</string>

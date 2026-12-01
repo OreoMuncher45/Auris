@@ -74,6 +74,7 @@ import androidx.compose.material3.TabRowDefaults
 import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -201,7 +202,12 @@ fun LocalMusicScreen(
     } else {
         AppSettings.localMusicViewType.collectAsStateWithLifecycle()
     }
-    val sortedSongs = remember(songs, sortOrder) { songs.sortedForLibrary(sortOrder) }
+    // Only files carry track tags, and only some of them do: with none there
+    // is nothing for a track-number sort to go by.
+    val hasTrackNumbers = remember(songs) { songs.any { it.trackNumber != null } }
+    // The stored choice is left alone, so Track number returns with tagged files.
+    val effectiveSortOrder = effectiveLibrarySort(sortOrder, hasTrackNumbers)
+    val sortedSongs = remember(songs, effectiveSortOrder) { songs.sortedForLibrary(effectiveSortOrder) }
     var selectedDownloadIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     // Kept separately from the tracks selected for deletion: different albums
     // can share tracks, so inferring an album's selection from those track ids
@@ -233,6 +239,17 @@ fun LocalMusicScreen(
     // album or playlist has one worth showing — a tag-derived grouping's
     // "artwork" is just whichever of its rows happened to be first.
     var drillDownArt by remember { mutableStateOf<String?>(null) }
+    // The order the list was opened in: a sort picked while it is open
+    // reorders it, the one it opened under leaves its order as it was. Null
+    // once another sort has been picked: from then on the list follows the
+    // sort, so going back to the first one sorts by it too.
+    var drillDownSort by remember { mutableStateOf<LocalMusicSort?>(effectiveSortOrder) }
+    LaunchedEffect(effectiveSortOrder) {
+        if (drillDownSort != null && drillDownSort != effectiveSortOrder) drillDownSort = null
+    }
+    val shownDrillDownSongs = remember(drillDownSongs, drillDownSort, effectiveSortOrder) {
+        if (effectiveSortOrder == drillDownSort) drillDownSongs else drillDownSongs.sortedForLibrary(effectiveSortOrder)
+    }
 
     val inDrillDown = drillDownLabel != null
 
@@ -297,7 +314,8 @@ fun LocalMusicScreen(
         } else LocalSearchField(
             query = searchQuery,
             onQueryChange = { searchQuery = it },
-            sortOrder = sortOrder,
+            sortOrder = effectiveSortOrder,
+            offerTrackNumber = hasTrackNumbers,
             onSortOrderChange = {
                 if (isDownloads) AppSettings.setDownloadedMusicSort(it)
                 else AppSettings.setLocalMusicSort(it)
@@ -395,7 +413,7 @@ fun LocalMusicScreen(
                     DrillDownSongList(
                         label = drillDownLabel ?: "",
                         artworkUrl = drillDownArt,
-                        songs = drillDownSongs,
+                        songs = shownDrillDownSongs,
                         viewType = viewType,
                         selectedIds = selectedDownloadIds,
                         currentSong = currentSong,
@@ -414,7 +432,7 @@ fun LocalMusicScreen(
                         onSongSwipe = onSongSwipe,
                         onShuffle = onShuffle,
                         onMore = onCollectionLongPress?.let { more ->
-                            { more(drillDownLabel ?: "", drillDownSongs) }
+                            { more(drillDownLabel ?: "", shownDrillDownSongs) }
                         },
                         onBack = leaveDrillDown,
                         contentPadding = bodyContentPadding,
@@ -464,6 +482,7 @@ fun LocalMusicScreen(
                         onArtistClick = { artist, artistSongs ->
                             drillDownLabel = artist
                             drillDownSongs = artistSongs
+                            drillDownSort = effectiveSortOrder
                             drillDownArt = null
                         },
                         onArtistLongPress = onCollectionLongPress,
@@ -490,6 +509,7 @@ fun LocalMusicScreen(
                             } else {
                                 drillDownLabel = entry.title
                                 drillDownSongs = entry.songs
+                                drillDownSort = effectiveSortOrder
                                 drillDownArt = entry.thumbnailUrl
                             }
                         },
@@ -1512,7 +1532,32 @@ internal fun Song.matchesSearch(query: String): Boolean =
         artist.contains(query, ignoreCase = true) ||
         albumName?.contains(query, ignoreCase = true) == true
 
-private fun List<Song>.sortedForLibrary(order: LocalMusicSort): List<Song> = when (order) {
+private val DISC_FOLDER = Regex("(?i)(?:disc|disk|cd)\\s*(\\d+)")
+
+/** The disc a "Disc N" / "CD N" folder names, for a file whose tags give none. */
+internal fun discFromFolder(path: String?): Int? =
+    DISC_FOLDER.matchEntire(path?.substringBeforeLast('/', "")?.substringAfterLast('/').orEmpty())
+        ?.groupValues?.get(1)?.toIntOrNull()
+
+/**
+ * The folder that stands for a release: a file's own folder, or its parent
+ * when that folder is a disc of it ("Album/Disc 2", "Album/CD1"), so a
+ * release's discs sort as one album by disc number rather than as folders.
+ */
+internal fun releaseFolder(path: String?): String {
+    val folder = path?.substringBeforeLast('/', "").orEmpty()
+    return if (DISC_FOLDER.matches(folder.substringAfterLast('/'))) folder.substringBeforeLast('/', "") else folder
+}
+
+/**
+ * The order actually applied: [stored], except that Track number, with no
+ * track tags to go by ([hasTrackNumbers] false) and so not offered in the
+ * menu, falls back to the default, title A-Z.
+ */
+internal fun effectiveLibrarySort(stored: LocalMusicSort, hasTrackNumbers: Boolean): LocalMusicSort =
+    if (stored == LocalMusicSort.TRACK_NUMBER && !hasTrackNumbers) LocalMusicSort.TITLE_ASC else stored
+
+internal fun List<Song>.sortedForLibrary(order: LocalMusicSort): List<Song> = when (order) {
     LocalMusicSort.TITLE_ASC -> sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.title })
     LocalMusicSort.TITLE_DESC -> sortedWith(compareByDescending<Song> { it.title.lowercase(Locale.ROOT) })
     LocalMusicSort.DATE_ADDED -> sortedWith(
@@ -1521,6 +1566,23 @@ private fun List<Song>.sortedForLibrary(order: LocalMusicSort): List<Song> = whe
     )
     LocalMusicSort.DATE_MODIFIED -> sortedWith(
         compareByDescending<Song> { it.localDateModifiedSeconds ?: Long.MIN_VALUE }
+            .thenBy(String.CASE_INSENSITIVE_ORDER) { it.title },
+    )
+    // Album by album, each in disc then track order. Rows with no tag go
+    // after their album's tagged ones, by title; rows with no album last.
+    LocalMusicSort.TRACK_NUMBER -> sortedWith(
+        compareBy<Song> { it.albumName == null }
+            .thenBy(String.CASE_INSENSITIVE_ORDER) { it.albumName.orEmpty() }
+            // Two releases can share a name ("Greatest Hits"); their folders
+            // keep them apart, or their tracks interleave A1, B1, A2, B2.
+            .thenBy { releaseFolder(it.localPath) }
+            // Untagged after tagged across the whole album, not per disc: a
+            // file tagged only with disc 1 must not sort ahead of disc 2's tracks.
+            .thenBy { it.trackNumber == null }
+            // A disc tag wins; without one, a Disc N folder says which disc.
+            // Unnumbered rows ignore the disc: title orders them.
+            .thenBy { if (it.trackNumber == null) 0 else it.discNumber ?: discFromFolder(it.localPath) ?: 1 }
+            .thenBy { it.trackNumber ?: Int.MAX_VALUE }
             .thenBy(String.CASE_INSENSITIVE_ORDER) { it.title },
     )
 }
@@ -1537,6 +1599,7 @@ private fun LocalSearchField(
     query: String,
     onQueryChange: (String) -> Unit,
     sortOrder: LocalMusicSort,
+    offerTrackNumber: Boolean,
     onSortOrderChange: (LocalMusicSort) -> Unit,
     viewType: LibraryViewType,
     onViewTypeToggle: () -> Unit,
@@ -1624,18 +1687,20 @@ private fun LocalSearchField(
                 .clickable {
                     menuHost?.open(sortOrigin.boundsInWindow()) { close ->
                         val selectedLabel = stringResource(R.string.selected)
-                        LocalMusicSort.entries.forEach { option ->
-                            MenuChoiceRow(
-                                label = option.localizedLabel(),
-                                selected = option == sortOrder,
-                                ink = MaterialTheme.colorScheme.onSurface,
-                                accent = MaterialTheme.colorScheme.primary,
-                                selectedDescription = selectedLabel,
-                            ) {
-                                onSortOrderChange(option)
-                                close()
+                        LocalMusicSort.entries
+                            .filter { offerTrackNumber || it != LocalMusicSort.TRACK_NUMBER }
+                            .forEach { option ->
+                                MenuChoiceRow(
+                                    label = option.localizedLabel(),
+                                    selected = option == sortOrder,
+                                    ink = MaterialTheme.colorScheme.onSurface,
+                                    accent = MaterialTheme.colorScheme.primary,
+                                    selectedDescription = selectedLabel,
+                                ) {
+                                    onSortOrderChange(option)
+                                    close()
+                                }
                             }
-                        }
                     }
                 },
             contentAlignment = Alignment.Center,
@@ -1656,6 +1721,7 @@ private fun LocalMusicSort.localizedLabel(): String = when (this) {
     LocalMusicSort.TITLE_DESC -> stringResource(R.string.sort_title_descending)
     LocalMusicSort.DATE_ADDED -> stringResource(R.string.sort_date_added)
     LocalMusicSort.DATE_MODIFIED -> stringResource(R.string.sort_date_modified)
+    LocalMusicSort.TRACK_NUMBER -> stringResource(R.string.sort_track_number)
 }
 
 /** The Downloads-only replacement for the usual search and sort controls. */

@@ -1679,6 +1679,9 @@
     <string name="song_info_no_credits">Für diesen Titel sind keine Mitwirkenden angegeben</string>
     <string name="song_info_credits_error">Die Mitwirkenden konnten nicht geladen werden.</string>
     <string name="song_info_retry">Erneut versuchen</string>
+    <string name="find_a_playlist">Playlist finden</string>
+    <string name="no_playlists_match">Keine Playlists für „%1$s“</string>
+    <string name="sort_track_number">Titelnummer</string>
     <string name="addon_backup_header">Backup</string>
     <string name="addon_backup_footer">Addons, extensions, their settings and sign-ins, in one file locked with a password you choose. Keep it to restore everything after a reinstall.</string>
     <string name="export_addons">Export add-ons</string>

@@ -330,28 +330,6 @@ fun SongRow(
     /** True while a Downloads row belongs to the current multi-selection. */
     selected: Boolean = false,
 ) {
-    val haptics = rememberHaptics()
-    val swipeStateHolder = remember { mutableStateOf<SwipeToDismissBoxState?>(null) }
-    var boxWidth by remember { mutableFloatStateOf(0f) }
-
-    val currentOnSwipeToQueue by rememberUpdatedState(onSwipeToQueue)
-
-    val swipeState = rememberSwipeToDismissBoxState(
-        confirmValueChange = { value ->
-            if (value != SwipeToDismissBoxValue.Settled && currentOnSwipeToQueue != null) {
-                val offset = try { swipeStateHolder.value?.requireOffset() ?: 0f } catch (e: Exception) { 0f }
-                // Only queue if the physical drag reached half the box width, ignoring short accidental flings.
-                if (abs(offset) >= boxWidth * 0.45f) {
-                    haptics.play(Haptic.Select)
-                    currentOnSwipeToQueue?.invoke()
-                }
-            }
-            false // never actually dismiss; snap back
-        },
-        positionalThreshold = { distance -> distance * 0.5f },
-    )
-    swipeStateHolder.value = swipeState
-
     if (onSwipeToQueue == null) {
         SongRowContent(
             song = song,
@@ -371,35 +349,7 @@ fun SongRow(
         return
     }
 
-    // The row reveals "Queue" from the first pixel of the drag, but it only
-    // *commits* past 45% of the width — so without this the label is a promise
-    // the finger can't check. One light tick at the crossing is the whole point:
-    // let go now and it queues.
-    LaunchedEffect(swipeState, boxWidth) {
-        if (boxWidth <= 0f) return@LaunchedEffect
-        val armAt = boxWidth * 0.45f
-        var armed = false
-        snapshotFlow { try { swipeState.requireOffset() } catch (e: Exception) { 0f } }
-            .collect { offset ->
-                val travelled = abs(offset)
-                when {
-                    !armed && travelled >= armAt -> {
-                        armed = true
-                        haptics.play(Haptic.Tick)
-                    }
-                    // Silent, and with hysteresis: dragging back under the line
-                    // re-arms, but so does the spring-back after a successful
-                    // queue, and that must not buzz the same gesture twice.
-                    armed && travelled < armAt * 0.8f -> armed = false
-                }
-            }
-    }
-
-    SwipeToDismissBox(
-        state = swipeState,
-        modifier = modifier.onSizeChanged { boxWidth = it.width.toFloat() },
-        backgroundContent = { QueueSwipeBackground(swipeState) },
-    ) {
+    SwipeToQueueBox(onSwipeToQueue = onSwipeToQueue, modifier = modifier) {
         SongRowContent(
             song = song,
             onClick = onClick,
@@ -415,6 +365,88 @@ fun SongRow(
             searchPlayingStyle = searchPlayingStyle,
             selected = selected,
         )
+    }
+}
+
+/**
+ * The swipe behind every track row: either way queues the track or plays it
+ * next, per [AppSettings.swipeToPlayNext], and the row springs back rather
+ * than dismissing. [content] is the row itself, and has to paint its own
+ * background so the reveal doesn't show through it.
+ *
+ * Shared by [SongRow] and the live-search rows, so a row typed into view
+ * swipes exactly like one in the full results.
+ */
+/** How far a row must travel, as a share of its width, for a swipe to queue it. */
+private const val SWIPE_TO_QUEUE_FRACTION = 0.45f
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SwipeToQueueBox(
+    onSwipeToQueue: () -> Unit,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    val haptics = rememberHaptics()
+    val swipeStateHolder = remember { mutableStateOf<SwipeToDismissBoxState?>(null) }
+    var boxWidth by remember { mutableFloatStateOf(0f) }
+
+    val currentOnSwipeToQueue by rememberUpdatedState(onSwipeToQueue)
+    // Once per swipe: Material can confirm the same release twice (as the drag
+    // ends, and again as it settles). Cleared when the row is back at rest.
+    val queuedThisSwipe = remember { booleanArrayOf(false) }
+
+    val swipeState = rememberSwipeToDismissBoxState(
+        confirmValueChange = { value ->
+            if (value != SwipeToDismissBoxValue.Settled && !queuedThisSwipe[0]) {
+                val offset = try { swipeStateHolder.value?.requireOffset() ?: 0f } catch (e: Exception) { 0f }
+                // Only queue if the physical drag reached the commit line, ignoring short accidental flings.
+                if (abs(offset) >= boxWidth * SWIPE_TO_QUEUE_FRACTION) {
+                    queuedThisSwipe[0] = true
+                    haptics.play(Haptic.Select)
+                    currentOnSwipeToQueue()
+                }
+            }
+            false // never actually dismiss; snap back
+        },
+        // The same line as the tick and the check above: a release the tick
+        // promised is a release Material sends on, not one it settles back from.
+        positionalThreshold = { distance -> distance * SWIPE_TO_QUEUE_FRACTION },
+    )
+    swipeStateHolder.value = swipeState
+
+    // The row reveals "Queue" from the first pixel of the drag, but it only
+    // *commits* past 45% of the width — so without this the label is a promise
+    // the finger can't check. One light tick at the crossing is the whole point:
+    // let go now and it queues.
+    LaunchedEffect(swipeState, boxWidth) {
+        if (boxWidth <= 0f) return@LaunchedEffect
+        val armAt = boxWidth * SWIPE_TO_QUEUE_FRACTION
+        var armed = false
+        snapshotFlow { try { swipeState.requireOffset() } catch (e: Exception) { 0f } }
+            .collect { offset ->
+                val travelled = abs(offset)
+                when {
+                    !armed && travelled >= armAt -> {
+                        armed = true
+                        haptics.play(Haptic.Tick)
+                    }
+                    // Silent, and with hysteresis: dragging back under the line
+                    // re-arms, but so does the spring-back after a successful
+                    // queue, and that must not buzz the same gesture twice.
+                    armed && travelled < armAt * 0.8f -> armed = false
+                }
+                // Back at rest: the next swipe may queue again.
+                if (travelled < 1f) queuedThisSwipe[0] = false
+            }
+    }
+
+    SwipeToDismissBox(
+        state = swipeState,
+        modifier = modifier.onSizeChanged { boxWidth = it.width.toFloat() },
+        backgroundContent = { QueueSwipeBackground(swipeState) },
+    ) {
+        content()
     }
 }
 
