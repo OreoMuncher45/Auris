@@ -79,4 +79,15 @@ class QueueLateSwipeUndoTest {
         assertNotNull(editing.undo)
         assertFalse(editing.undo === clear)
     }
+
+    @Test
+    fun rowsStartNoSwipeUntilTheQueueOpeningHasCommitted() {
+        // The sleeve drag shows the queue while it is not yet open.
+        assertFalse(queueSwipesEnabled(hasEditing = true, controlsLocked = false, selecting = false, holdingRow = false, open = false))
+        assertTrue(queueSwipesEnabled(hasEditing = true, controlsLocked = false, selecting = false, holdingRow = false, open = true))
+        assertFalse(queueSwipesEnabled(hasEditing = false, controlsLocked = false, selecting = false, holdingRow = false, open = true))
+        assertFalse(queueSwipesEnabled(hasEditing = true, controlsLocked = true, selecting = false, holdingRow = false, open = true))
+        assertFalse(queueSwipesEnabled(hasEditing = true, controlsLocked = false, selecting = true, holdingRow = false, open = true))
+        assertFalse(queueSwipesEnabled(hasEditing = true, controlsLocked = false, selecting = false, holdingRow = true, open = true))
+    }
 }

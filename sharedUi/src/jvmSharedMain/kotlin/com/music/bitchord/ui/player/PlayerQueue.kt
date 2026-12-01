@@ -278,6 +278,19 @@ internal fun swipeUndoBelongsHere(open: Boolean, releasedIn: Int, opening: Int):
  */
 internal fun listsNowPlaying(hasExtendedEditing: Boolean, hasNowPlaying: Boolean): Boolean =
     !hasExtendedEditing && hasNowPlaying
+/**
+ * Whether a row may start a swipe. Not before the queue's opening has
+ * committed ([open]): while the sleeve drag only shows the queue, a removal
+ * landing then could never offer Undo.
+ */
+internal fun queueSwipesEnabled(
+    hasEditing: Boolean,
+    controlsLocked: Boolean,
+    selecting: Boolean,
+    holdingRow: Boolean,
+    open: Boolean,
+): Boolean = hasEditing && !controlsLocked && !selecting && !holdingRow && open
+
 
 /** Placement-only item motion; see [QUEUE_ROW_MOTION]. */
 private fun LazyItemScope.queueMotion(): Modifier =
@@ -413,7 +426,7 @@ internal fun InlineQueue(
     } else {
         null
     }
-    val swipesEnabled = swipeEnv != null && !controlsLocked && !selection.active && drag.held == null
+    val swipesEnabled = queueSwipesEnabled(swipeEnv != null, controlsLocked, selection.active, drag.held != null, open)
     // Read when a swipe lands, not when it began: the queue may have moved on.
     val latestTracks by rememberUpdatedState(tracks)
     val latestSwipesEnabled by rememberUpdatedState(swipesEnabled)
