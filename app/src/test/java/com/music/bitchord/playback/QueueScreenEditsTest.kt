@@ -93,6 +93,14 @@ class QueueScreenEditsTest {
     }
 
     @Test
+    fun partyUndoIsRefusedWhenItWouldPassTheUpcomingLimit() {
+        assertTrue(partyRestoreFits(upcoming = 24, restoring = 1))
+        assertTrue(partyRestoreFits(upcoming = 20, restoring = 5))
+        assertFalse(partyRestoreFits(upcoming = 25, restoring = 1))
+        assertFalse(partyRestoreFits(upcoming = 24, restoring = 2))
+    }
+
+    @Test
     fun aRowTheQueueHandsBackKeepsItsEntryAndTierThroughTheSession() {
         // A move into Next in queue, sent through the session: the item keeps
         // the queue's entry id and its new tier on the way back in.

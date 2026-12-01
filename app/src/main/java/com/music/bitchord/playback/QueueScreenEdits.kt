@@ -90,6 +90,16 @@ fun Player.clearUserQueueRows(known: List<Song>? = null): QueueEdits.Removal? {
     return removal
 }
 
+/** The upcoming rows a party queue holds at most; the add paths stop here too (PartySync's own cap is private). */
+internal const val PARTY_UPCOMING_LIMIT = 25
+
+/**
+ * Whether Undo may put [restoring] rows back into a party queue that holds
+ * [upcoming] upcoming rows without passing [PARTY_UPCOMING_LIMIT].
+ */
+internal fun partyRestoreFits(upcoming: Int, restoring: Int): Boolean =
+    upcoming + restoring <= PARTY_UPCOMING_LIMIT
+
 /**
  * Undo: the removed rows back where they were, against the queue as it is
  * now, placed by the identity of the rows that followed them. Consecutive

@@ -246,6 +246,7 @@ import com.music.bitchord.playback.QueueEdits
 import com.music.bitchord.playback.clearUserQueueRows
 import com.music.bitchord.playback.moveQueueRowsToUser
 import com.music.bitchord.playback.removeQueueRows
+import com.music.bitchord.playback.partyRestoreFits
 import com.music.bitchord.playback.restoreQueueRows
 import com.music.bitchord.ui.player.LocalQueueEditing
 import com.music.bitchord.ui.player.QueueBulkAction
@@ -3181,6 +3182,19 @@ internal fun BitChordApp(
             queueEditing.undo = QueueUndoNotice(System.nanoTime(), kind, removal) undo@{
                 // Refused while a party host has the queue locked: the offer stays up.
                 if (refusedByHost()) return@undo false
+                // A party queue holds at most MAX_PARTY_UPCOMING_QUEUE upcoming
+                // rows, as the add paths enforce: the whole restore is refused
+                // rather than partly applied, and the offer stays up.
+                val c = controller
+                if (c != null && ListenTogether.state.value.inParty &&
+                    !partyRestoreFits(
+                        (c.mediaItemCount - (c.currentMediaItemIndex + 1)).coerceAtLeast(0),
+                        removal.rows.size,
+                    )
+                ) {
+                    showQueueNotice(context.getString(R.string.party_queue_full, 25))
+                    return@undo false
+                }
                 // False when nothing went back (the queue was replaced since):
                 // the offer then stays until it times out, as a refusal does.
                 controller?.restoreQueueRows(removal) == true
