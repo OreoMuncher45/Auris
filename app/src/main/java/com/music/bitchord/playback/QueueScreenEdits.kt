@@ -154,10 +154,14 @@ fun Player.moveQueueRowsToUser(
 /**
  * Whether an item added through the session is one of the queue's own rows
  * handed back by a queue-screen edit (a move into Next in queue, an Undo):
- * only those carry a queue entry id. A browse row, a search or a plain track
- * id carries none, and keeps the service's catalogue resolution. Checked
- * after the service's own browse and folder ids.
+ * those carry a queue entry id, or — for a restored or party row that has none
+ * — a tier other than the default context one. A browse row, a search or a
+ * plain track id carries neither, and keeps the service's catalogue
+ * resolution. Checked after the service's own browse and folder ids.
  */
-internal fun isHandedBackQueueRow(queueEntryId: String?, searchQuery: CharSequence?): Boolean =
-    queueEntryId != null && searchQuery.isNullOrBlank()
-
+internal fun isHandedBackQueueRow(
+    queueEntryId: String?,
+    queueTier: QueueTier,
+    searchQuery: CharSequence?,
+): Boolean =
+    (queueEntryId != null || queueTier != QueueTier.CONTEXT) && searchQuery.isNullOrBlank()
