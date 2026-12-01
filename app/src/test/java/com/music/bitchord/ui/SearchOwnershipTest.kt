@@ -260,4 +260,16 @@ class SearchOwnershipTest {
         assertFalse(ownership.owns(ticket))
         assertFalse(ownership.isNewest(ticket))
     }
+
+    @Test
+    fun `a typeahead answer is dropped once the source has changed`() {
+        fun wanted(current: SearchSource, sameListener: Boolean = true, needsSignIn: Boolean = false, now: String = "q") =
+            typeaheadAnswerStillWanted("q", now, SearchSource.YOUTUBE, current, sameListener, needsSignIn)
+        assertTrue(wanted(SearchSource.YOUTUBE))
+        assertFalse(wanted(SearchSource.LIBRARY))
+        assertFalse(wanted(SearchSource.SPOTIFY))
+        assertFalse(wanted(SearchSource.YOUTUBE, now = "qu"))
+        assertFalse(wanted(SearchSource.YOUTUBE, sameListener = false))
+        assertFalse(wanted(SearchSource.YOUTUBE, needsSignIn = true))
+    }
 }
