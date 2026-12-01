@@ -5586,6 +5586,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _playlistOwned.value = emptyMap()
         ownershipInFlight.clear()
         _songMenu.value = null
+        _flowQueue.value = UiState.Success(emptyList())
+        _flowSaved.value = false
         _library.value = UiState.Loading
         _history.value = UiState.Loading
         if (restoreCached) listenerCache[listenerKey()]?.let { cached ->
@@ -5653,6 +5655,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _playlistOwned.value = emptyMap()
         ownershipInFlight.clear()
         _songMenu.value = null
+        _flowQueue.value = UiState.Success(emptyList())
+        _flowSaved.value = false
         loadHome()
     }
 
@@ -5707,14 +5711,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private fun maybeAutoRefreshFlow(snapshotAgeMs: Long? = null) {
         if (flowAutoRefreshing || _flowSaved.value) return
         if ((_flowQueue.value as? UiState.Success)?.data.isNullOrEmpty()) return
-        val age = snapshotAgeMs ?: FlowStore.snapshotAgeMs() ?: return
+        val owner = Innertube.listener
+        val age = snapshotAgeMs ?: FlowStore.snapshotAgeMs(owner) ?: return
         if (age < FlowStore.FLOW_AUTO_REFRESH_MS) return
         flowAutoRefreshing = true
         viewModelScope.launch {
             runCatching { buildFlowQueue() }.fold(
                 onSuccess = {
-                    _flowQueue.value = UiState.Success(it)
-                    FlowStore.saveSnapshot(it)
+                    if (Innertube.listener == owner) {
+                        _flowQueue.value = UiState.Success(it)
+                        FlowStore.saveSnapshot(it, owner)
+                    }
                 },
                 onFailure = { /* keep current mix; next hour retries */ },
             )
@@ -5882,15 +5889,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun refreshFlow(limit: Int = FlowEngine.INITIAL_TRACKS) {
         if (_flowLoading.value) return
+        val owner = Innertube.listener
         viewModelScope.launch {
             _flowLoading.value = true
             _flowQueue.value = UiState.Loading
             runCatching { buildFlowQueue(limit) }.fold(
                 onSuccess = {
-                    _flowQueue.value = UiState.Success(it)
-                    FlowStore.saveSnapshot(it)
+                    if (Innertube.listener == owner) {
+                        _flowQueue.value = UiState.Success(it)
+                        FlowStore.saveSnapshot(it, owner)
+                    }
                 },
-                onFailure = { _flowQueue.value = UiState.Error(it.friendly()) },
+                onFailure = {
+                    if (Innertube.listener == owner) _flowQueue.value = UiState.Error(it.friendly())
+                },
             )
             _flowLoading.value = false
         }
@@ -5924,13 +5936,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     // order, and this one reads _flowQueue/_flowSaved, which must exist.
     init {
         flowRestore = viewModelScope.launch {
+            val owner = Innertube.listener
             // Decoded on IO: the snapshot is a JSON list of every song in the
             // mix, and this init runs inside the app's first composition, so
             // on the main thread it was a parse ahead of the first frame for a
             // page that is not on screen at launch.
             // The age comes back with it, for the refresh check below.
             val snapshot = withContext(Dispatchers.IO) {
-                FlowStore.readSnapshot()?.let { (songs, builtAt) ->
+                FlowStore.readSnapshot(owner)?.let { (songs, builtAt) ->
                     val age = System.currentTimeMillis() - builtAt
                     val visible = if (age < FlowStore.FLOW_TTL_MS) {
                         songs.withoutBlockedArtists().takeIf { it.isNotEmpty() }
@@ -5940,6 +5953,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     visible to age
                 }
             }
+            if (Innertube.listener != owner) return@launch
             val (restored, age) = snapshot ?: return@launch
             // Only into the empty mix the view model starts with: a mix built
             // in the moment before this landed is newer than the snapshot.
@@ -5970,26 +5984,34 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     suspend fun ensureFlowTracks(limit: Int = FlowEngine.INITIAL_TRACKS): List<Song> {
         flowRestore?.join()
         ((_flowQueue.value as? UiState.Success)?.data?.takeIf { it.isNotEmpty() })?.let { return it }
+        val owner = Innertube.listener
         val built = buildFlowQueue(limit)
-        _flowQueue.value = UiState.Success(built)
-        _flowSaved.value = false
-        FlowStore.saveSnapshot(built)
+        if (Innertube.listener == owner) {
+            _flowQueue.value = UiState.Success(built)
+            _flowSaved.value = false
+            FlowStore.saveSnapshot(built, owner)
+        }
         return built
     }
 
     /** Explicit new mix: the only path that throws the session away. */
     fun newFlowMix(limit: Int = FlowEngine.INITIAL_TRACKS) {
         if (_flowLoading.value) return
+        val owner = Innertube.listener
         viewModelScope.launch {
             _flowLoading.value = true
             _flowQueue.value = UiState.Loading
             runCatching { buildFlowQueue(limit) }.fold(
                 onSuccess = {
-                    _flowQueue.value = UiState.Success(it)
-                    _flowSaved.value = false
-                    FlowStore.saveSnapshot(it)
+                    if (Innertube.listener == owner) {
+                        _flowQueue.value = UiState.Success(it)
+                        _flowSaved.value = false
+                        FlowStore.saveSnapshot(it, owner)
+                    }
                 },
-                onFailure = { _flowQueue.value = UiState.Error(it.friendly()) },
+                onFailure = {
+                    if (Innertube.listener == owner) _flowQueue.value = UiState.Error(it.friendly())
+                },
             )
             _flowLoading.value = false
         }
@@ -6024,6 +6046,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             refreshFlow()
             return
         }
+        val owner = Innertube.listener
         viewModelScope.launch {
             _flowLoading.value = true
             runCatching {
@@ -6050,8 +6073,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 out.distinctBy { it.videoId }
             }.fold(
                 onSuccess = {
-                    _flowQueue.value = UiState.Success(it)
-                    FlowStore.saveSnapshot(it)
+                    if (Innertube.listener == owner) {
+                        _flowQueue.value = UiState.Success(it)
+                        FlowStore.saveSnapshot(it, owner)
+                    }
                 },
                 onFailure = { /* keep current list; growing is best-effort */ },
             )

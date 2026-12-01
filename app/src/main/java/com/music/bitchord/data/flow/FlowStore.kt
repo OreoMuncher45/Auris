@@ -65,6 +65,7 @@ object FlowStore {
     private const val KEY_FLOW_SNAPSHOT_VERSION = "flow_snapshot_version"
     private const val KEY_FLOW_SNAPSHOT_APP = "flow_snapshot_app"
     private const val KEY_FLOW_SNAPSHOT_ALGORITHM = "flow_snapshot_algorithm"
+    private const val KEY_FLOW_SNAPSHOT_LISTENER = "flow_snapshot_listener"
 
     /**
      * The shape of a stored mix.
@@ -81,11 +82,21 @@ object FlowStore {
     /** A mix older than this rebuilds itself in the background, hourly. */
     const val FLOW_AUTO_REFRESH_MS = 60L * 60 * 1000
 
-    /** Age of the stored mix, or null when there is none. */
-    fun snapshotAgeMs(): Long? =
-        readSnapshot()?.let { (_, builtAt) -> System.currentTimeMillis() - builtAt }
+    private fun snapshotListenerDigest(listener: String?): String {
+        val raw = listener?.let { "user:$it" } ?: "guest"
+        return java.security.MessageDigest.getInstance("SHA-256")
+            .digest(raw.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(java.util.Locale.ROOT, it) }
+    }
 
-    fun saveSnapshot(songs: List<Song>) {
+    /** Age of the stored mix for [listener], or null when there is none. */
+    fun snapshotAgeMs(listener: String? = com.music.bitchord.data.innertube.Innertube.listener): Long? =
+        readSnapshot(listener)?.let { (_, builtAt) -> System.currentTimeMillis() - builtAt }
+
+    fun saveSnapshot(
+        songs: List<Song>,
+        listener: String? = com.music.bitchord.data.innertube.Innertube.listener,
+    ) {
         if (!this::prefs.isInitialized || songs.isEmpty()) return
         prefs.edit()
             .putString(KEY_FLOW_SNAPSHOT, encodeFlowSnapshot(songs))
@@ -93,6 +104,7 @@ object FlowStore {
             .putInt(KEY_FLOW_SNAPSHOT_VERSION, SNAPSHOT_VERSION)
             .putInt(KEY_FLOW_SNAPSHOT_APP, BuildConfig.VERSION_CODE)
             .putInt(KEY_FLOW_SNAPSHOT_ALGORITHM, FlowEngine.ALGORITHM_VERSION)
+            .putString(KEY_FLOW_SNAPSHOT_LISTENER, snapshotListenerDigest(listener))
             .apply()
     }
 
@@ -111,7 +123,9 @@ object FlowStore {
      * algorithm changed, and a stored mix from the old one is not what this
      * build would build today.
      */
-    fun readSnapshot(): Pair<List<Song>, Long>? {
+    fun readSnapshot(
+        listener: String? = com.music.bitchord.data.innertube.Innertube.listener,
+    ): Pair<List<Song>, Long>? {
         if (!this::prefs.isInitialized) return null
         val version = prefs.getInt(KEY_FLOW_SNAPSHOT_VERSION, 0)
         // The snapshot's *shape* is what decides whether it can be read, and
@@ -127,6 +141,10 @@ object FlowStore {
         // this build's mix, whatever shape it is in.
         if (prefs.getInt(KEY_FLOW_SNAPSHOT_ALGORITHM, 0) != FlowEngine.ALGORITHM_VERSION) {
             clearSnapshot()
+            return null
+        }
+        val storedListener = prefs.getString(KEY_FLOW_SNAPSHOT_LISTENER, null)
+        if (storedListener != snapshotListenerDigest(listener)) {
             return null
         }
         val text = prefs.getString(KEY_FLOW_SNAPSHOT, null)?.takeIf { it.isNotEmpty() }
@@ -145,6 +163,7 @@ object FlowStore {
             .remove(KEY_FLOW_SNAPSHOT_VERSION)
             .remove(KEY_FLOW_SNAPSHOT_APP)
             .remove(KEY_FLOW_SNAPSHOT_ALGORITHM)
+            .remove(KEY_FLOW_SNAPSHOT_LISTENER)
             .apply()
     }
 
