@@ -92,7 +92,15 @@ class QueueEditHost(
                 }
                 false
             }
-            QueueEditGate.RefuseGesture, QueueEditGate.Ignore, is QueueEditGate.ApplyPartial -> false
+            // An Undo that fits only partly goes out as is: the service restores the rows
+            // that fit, and its answer says so (the toast is said there, as for a shrink race).
+            is QueueEditGate.ApplyPartial -> if (edit is QueueEditGate.Undo) {
+                execute(edit, QueueEditGate.Apply(QueueEditGate.UndoEffect.NONE))
+                true
+            } else {
+                false
+            }
+            QueueEditGate.RefuseGesture, QueueEditGate.Ignore -> false
             is QueueEditGate.Apply -> { execute(edit, verdict); true }
         }
     }
@@ -153,6 +161,8 @@ class QueueEditHost(
     private fun apply(op: QueueEditGate.Operation, result: QueueEditGate.Result) {
         assertQueueEditOnMainThread()
         val outcome = QueueEditGate.outcome(op, result, editing.gen())
+        // Rows left out by the party's limit: the same toast as a refused Undo; the notice shows what remains.
+        if (op.edit is QueueEditGate.Undo && result is QueueEditGate.Restore && result.capped) onQueueFull()
         when (val n = outcome.notice) {
             QueueEditGate.NoticeEffect.Keep -> Unit
             is QueueEditGate.NoticeEffect.Offer -> editing.undo = notice(n.removal, cleared = op.edit == QueueEditGate.Clear)

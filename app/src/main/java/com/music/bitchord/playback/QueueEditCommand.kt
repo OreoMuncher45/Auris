@@ -53,6 +53,7 @@ object QueueEditWire {
     private const val NOT_MOVED = "bitchord.queueEdit.notMoved"
     private const val INSERTED = "bitchord.queueEdit.inserted"
     private const val TOTAL = "bitchord.queueEdit.total"
+    private const val CAPPED = "bitchord.queueEdit.capped"
 
     private const val K_APPLIED = "applied"
     private const val K_PARTIAL = "partial"
@@ -166,6 +167,7 @@ object QueueEditWire {
                 putString(KIND, K_RESTORE)
                 putIntArray(INSERTED, result.inserted.toIntArray())
                 putInt(TOTAL, result.total)
+                putBoolean(CAPPED, result.capped)
             }
             QueueEditGate.NoOp -> putString(KIND, K_NOOP)
             QueueEditGate.Failed -> putString(KIND, K_FAILED)
@@ -186,7 +188,7 @@ object QueueEditWire {
             K_APPLIED -> QueueEditGate.Applied(b.getInt(ROWS), removal(b))
             K_PARTIAL -> QueueEditGate.Partial(b.getInt(ROWS), removal(b))
             K_MOVE -> QueueEditGate.Move(pick(MOVED), pick(NOT_MOVED))
-            K_RESTORE -> QueueEditGate.Restore(b.getIntArray(INSERTED)?.toSet().orEmpty(), b.getInt(TOTAL))
+            K_RESTORE -> QueueEditGate.Restore(b.getIntArray(INSERTED)?.toSet().orEmpty(), b.getInt(TOTAL), b.getBoolean(CAPPED))
             K_NOOP -> QueueEditGate.NoOp
             K_SATISFIED -> QueueEditGate.Satisfied
             else -> QueueEditGate.Failed
