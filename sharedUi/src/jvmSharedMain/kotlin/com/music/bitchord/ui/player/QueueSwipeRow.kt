@@ -168,7 +168,9 @@ internal fun QueueSwipeRow(
     fun dispatch(motion: SwipeMotion, action: QueueSwipeAction): Boolean {
         if (motion.dispatched) return false
         motion.dispatched = true
-        return holder.enabled && holder.canCommit(motion.track, action) &&
+        // Not gated on [SwipeHolder.enabled], which is the start gate: a released
+        // swipe's edit stands when the queue closes (canCommit checks the live row and host lock).
+        return holder.canCommit(motion.track, action) &&
             try {
                 holder.onCommit(motion.track, action, motion.releasedIn)
             } catch (e: CancellationException) {

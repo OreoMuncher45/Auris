@@ -3447,13 +3447,16 @@ internal fun BitChordApp(
             },
             // Removed with an Undo under the queue.
             onRemoveFromQueue = {
-                offerQueueUndo(
-                    controller?.removeQueueRows(
-                        QueueEdits.targetsAt(player.queue, listOf(it)),
-                        player.queue,
-                    ),
-                    false,
-                )
+                // A locked party listener removes nothing, so offers no Undo.
+                if (!refusedByHost()) {
+                    offerQueueUndo(
+                        controller?.removeQueueRows(
+                            QueueEdits.targetsAt(player.queue, listOf(it)),
+                            player.queue,
+                        ),
+                        false,
+                    )
+                }
             },
             onMoveInQueue = { from, to -> controller?.moveMediaItem(from, to) },
             onQueueDragActiveChange = { active -> controller?.setQueueDragActive(active) },
@@ -3607,7 +3610,9 @@ internal fun BitChordApp(
             onClearQueue = {
                 // Keep what's playing and context/autoplay; drop user-queued
                 // tracks, with an Undo under the queue.
-                offerQueueUndo(controller?.clearUserQueueRows(player.queue), true)
+                if (!refusedByHost()) {
+                    offerQueueUndo(controller?.clearUserQueueRows(player.queue), true)
+                }
             },
         )
         }

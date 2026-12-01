@@ -289,7 +289,16 @@ internal fun queueSwipesEnabled(
     selecting: Boolean,
     holdingRow: Boolean,
     open: Boolean,
-): Boolean = hasEditing && !controlsLocked && !selecting && !holdingRow && open
+): Boolean = queueSwipeMayCommit(hasEditing, controlsLocked) && !selecting && !holdingRow && open
+
+/**
+ * Whether a swipe already released may still hand its edit over: the host
+ * must have the editing and not have locked the controls. Not [queueSwipesEnabled]'s
+ * `open`: closing the queue after the release does not take the edit back —
+ * it only costs the late swipe its Undo ([swipeUndoBelongsHere]).
+ */
+internal fun queueSwipeMayCommit(hasEditing: Boolean, controlsLocked: Boolean): Boolean =
+    hasEditing && !controlsLocked
 
 /**
  * Whether the list itself shows the playing song. A host with the extended
@@ -436,7 +445,7 @@ internal fun InlineQueue(
     val swipesEnabled = queueSwipesEnabled(swipeEnv != null, controlsLocked, selection.active, drag.held != null, open)
     // Read when a swipe lands, not when it began: the queue may have moved on.
     val latestTracks by rememberUpdatedState(tracks)
-    val latestSwipesEnabled by rememberUpdatedState(swipesEnabled)
+    val latestMayCommit by rememberUpdatedState(queueSwipeMayCommit(editing != null, controlsLocked))
     val latestOpen by rememberUpdatedState(open)
     val rowScope = run {
         fun resolve(original: QueueTrack): QueueTrack? {
@@ -449,7 +458,7 @@ internal fun InlineQueue(
         }
         val canCommit: (QueueTrack, QueueSwipeAction) -> Boolean = canCommit@{ original, action ->
             val live = resolve(original) ?: return@canCommit false
-            if (!latestSwipesEnabled || editing == null) return@canCommit false
+            if (!latestMayCommit || editing == null) return@canCommit false
             when (action) {
                 QueueSwipeAction.REMOVE -> true
                 QueueSwipeAction.QUEUE -> {

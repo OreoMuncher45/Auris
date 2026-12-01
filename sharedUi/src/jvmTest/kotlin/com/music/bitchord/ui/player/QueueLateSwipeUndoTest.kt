@@ -90,4 +90,19 @@ class QueueLateSwipeUndoTest {
         assertFalse(queueSwipesEnabled(hasEditing = true, controlsLocked = false, selecting = true, holdingRow = false, open = true))
         assertFalse(queueSwipesEnabled(hasEditing = true, controlsLocked = false, selecting = false, holdingRow = true, open = true))
     }
+
+    @Test
+    fun aReleasedSwipeStillCommitsAfterTheQueueClosed() {
+        // Closing ends the start gate, not a swipe already released.
+        assertFalse(queueSwipesEnabled(hasEditing = true, controlsLocked = false, selecting = false, holdingRow = false, open = false))
+        assertTrue(queueSwipeMayCommit(hasEditing = true, controlsLocked = false))
+        // The host lock and a missing host still refuse it.
+        assertFalse(queueSwipeMayCommit(hasEditing = true, controlsLocked = true))
+        assertFalse(queueSwipeMayCommit(hasEditing = false, controlsLocked = false))
+        // The edit lands, only without an Undo.
+        val (editing, removed) = editing()
+        assertTrue(editing.removeBySwipe(2, song, stillOpen = swipeUndoBelongsHere(open = false, releasedIn = 0, opening = 1)))
+        assertEquals(1, removed[0])
+        assertNull(editing.undo)
+    }
 }
