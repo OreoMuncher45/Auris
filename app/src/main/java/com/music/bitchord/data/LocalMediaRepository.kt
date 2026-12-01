@@ -103,6 +103,7 @@ object LocalMediaRepository {
                 )?.use { cursor ->
                     val idCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
                     val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DISPLAY_NAME)
+                    val relativePathCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.RELATIVE_PATH)
                     val albumCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM)
                     val dateAddedCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DATE_ADDED)
                     val dateModifiedCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DATE_MODIFIED)
@@ -110,6 +111,8 @@ object LocalMediaRepository {
                     while (cursor.moveToNext()) {
                         val id = cursor.getLong(idCol)
                         val name = cursor.getString(nameCol) ?: continue
+                        // Enough of a path for the track comparator to tell CD1/ from CD2/.
+                        val path = (cursor.getString(relativePathCol) ?: "") + name
                         val contentUri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id).toString()
                         val tags = ScannedTags(
                             albumName = cursor.getString(albumCol).cleanTag(),
@@ -119,7 +122,7 @@ object LocalMediaRepository {
                         )
                         scanned[contentUri] = tags
                         if (contentUri !in knownUris && isAudioFileName(name)) {
-                            extraSongs.add(buildSongFromUri(context, contentUri, name, tags))
+                            extraSongs.add(buildSongFromUri(context, contentUri, name, tags, path))
                         }
                     }
                 }
@@ -142,6 +145,7 @@ object LocalMediaRepository {
                                         uriStr,
                                         file.name,
                                         ScannedTags(null, null, modified, modified),
+                                        file.absolutePath,
                                     ),
                                 )
                             }
@@ -421,6 +425,7 @@ object LocalMediaRepository {
         uriStr: String,
         fileName: String,
         scanned: ScannedTags? = null,
+        localPath: String? = null,
     ): Song {
         var title = fileName.substringBeforeLast(".")
         var artist = "Unknown Artist"
@@ -454,6 +459,7 @@ object LocalMediaRepository {
             durationText = durationText,
             albumName = albumName ?: scanned?.albumName,
             localUri = uriStr,
+            localPath = localPath,
             localDateAddedSeconds = scanned?.dateAddedSeconds,
             localDateModifiedSeconds = scanned?.dateModifiedSeconds,
             trackNumber = trackNumber,
