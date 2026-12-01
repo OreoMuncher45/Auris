@@ -507,6 +507,37 @@ class QueueEditCommandTest {
     }
 
     @Test
+    fun anUndoOutMarksItsNoticePendingUntilTheAnswerAndAPartialAnswerReoffersTheRest() {
+        val q = load(song("now"), song("a"), song("b"), song("c"))
+        val editing = QueueEditing()
+        val pending = SettableFuture.create<SessionResult>()
+        var request: Bundle? = null
+        var live = true
+        val door = Door(exo)
+        val host = host(editing, send = { args ->
+            if (live) {
+                Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS, handleQueueEdit(exo, args, { false }, toItem)))
+            } else {
+                request = args
+                pending
+            }
+        })
+        assertTrue(host.submit(QueueEditGate.BulkRemove(listOf(target(q, 1), target(q, 3)))))
+        val notice = editing.undo!!
+        live = false
+        notice.onUndo()
+        // Out: the notice's expiry waits (QueueUndoBar reads this).
+        assertEquals(notice.id, editing.undoPending)
+        // Only one row goes back: the notice is offered again for the other.
+        door.addsAllowed = 1
+        pending.set(SessionResult(SessionResult.RESULT_SUCCESS, handleQueueEdit(door, request!!, { false }, toItem)))
+        assertNull(editing.undoPending)
+        val reoffered = editing.undo!!
+        assertTrue(reoffered.id != notice.id)
+        assertEquals(1, reoffered.removal!!.rows.size)
+    }
+
+    @Test
     fun theNoticeIsKeptAtRestWhenItsQueueStillHoldsItsWitnesses() {
         // A delayed timeline after the edits settle: the check reads the live queue.
         val q = load(song("now"), song("a"), song("b"), song("c"))

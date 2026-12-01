@@ -289,15 +289,23 @@ private fun RowScope.BulkActionButton(icon: ImageVector, label: String, enabled:
     }
 }
 
+/**
+ * Takes notice [id] down after [UNDO_VISIBLE_MS], unless its Undo is
+ * [pending]: then it waits for the answer, which restarts this.
+ */
+internal suspend fun QueueEditing.expireUndo(id: Long?, pending: Boolean) {
+    if (id == null || pending) return
+    delay(UNDO_VISIBLE_MS)
+    if (undo?.id == id && undoPending != id) undo = null
+}
+
 /** "Removed …  Undo", under the queue, for a few seconds after a removal or Clear. */
 @Composable
 internal fun QueueUndoBar(editing: QueueEditing, reduceAnimation: Boolean) {
     val notice = editing.undo
-    LaunchedEffect(notice?.id) {
-        val id = notice?.id ?: return@LaunchedEffect
-        delay(UNDO_VISIBLE_MS)
-        if (editing.undo?.id == id) editing.undo = null
-    }
+    // Paused while its Undo is out; a notice still up after the answer gets a full period again.
+    val pending = notice != null && editing.undoPending == notice.id
+    LaunchedEffect(notice?.id, pending) { editing.expireUndo(notice?.id, pending) }
     AnimatedVisibility(
         visible = notice != null,
         enter = if (reduceAnimation) EnterTransition.None else expandVertically() + fadeIn(),

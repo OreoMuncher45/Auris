@@ -36,9 +36,6 @@ class QueueEditHost(
     private val executor: Executor,
     private val newNoticeId: () -> Long = System::nanoTime,
 ) {
-    /** An Undo already sent for this notice, until its answer: a second tap does nothing. */
-    private var undoInFlight: Long? = null
-
     /** [QueueEditGate.Ctx] now, from the controller's queue and the screen's state. */
     fun ctx(undoSupported: Boolean = true): QueueEditGate.Ctx {
         val c = player()
@@ -82,7 +79,8 @@ class QueueEditHost(
      */
     fun submit(edit: QueueEditGate.Edit): Boolean {
         assertQueueEditOnMainThread()
-        if (edit is QueueEditGate.Undo && undoInFlight == edit.noticeId) return false
+        // An Undo already sent for this notice, until its answer: a second tap does nothing.
+        if (edit is QueueEditGate.Undo && editing.undoPending == edit.noticeId) return false
         val verdict = QueueEditGate.verdict(edit, ctx())
         return when (verdict) {
             QueueEditGate.RefuseHost -> { onRefusedByHost(); false }
@@ -132,7 +130,8 @@ class QueueEditHost(
             apply(op, QueueEditGate.Failed)
             return
         }
-        if (edit is QueueEditGate.Undo) undoInFlight = edit.noticeId
+        // The notice's expiry waits for this answer too (see QueueEditing.undoPending).
+        if (edit is QueueEditGate.Undo) editing.undoPending = edit.noticeId
         editing.inOperation++
         future.addListener({
             val result = try {
@@ -143,7 +142,7 @@ class QueueEditHost(
             try {
                 apply(op, result)
             } finally {
-                if (edit is QueueEditGate.Undo && undoInFlight == edit.noticeId) undoInFlight = null
+                if (edit is QueueEditGate.Undo && editing.undoPending == edit.noticeId) editing.undoPending = null
                 editing.inOperation--
                 if (editing.inOperation == 0) checkOwnership()
             }
