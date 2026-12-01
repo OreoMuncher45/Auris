@@ -202,10 +202,12 @@ fun LocalMusicScreen(
     } else {
         AppSettings.localMusicViewType.collectAsStateWithLifecycle()
     }
-    val sortedSongs = remember(songs, sortOrder) { songs.sortedForLibrary(sortOrder) }
     // Only files carry track tags, and only some of them do: with none there
     // is nothing for a track-number sort to go by.
     val hasTrackNumbers = remember(songs) { songs.any { it.trackNumber != null } }
+    // The stored choice is left alone, so Track number returns with tagged files.
+    val effectiveSortOrder = effectiveLibrarySort(sortOrder, hasTrackNumbers)
+    val sortedSongs = remember(songs, effectiveSortOrder) { songs.sortedForLibrary(effectiveSortOrder) }
     var selectedDownloadIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     // Kept separately from the tracks selected for deletion: different albums
     // can share tracks, so inferring an album's selection from those track ids
@@ -312,7 +314,7 @@ fun LocalMusicScreen(
         } else LocalSearchField(
             query = searchQuery,
             onQueryChange = { searchQuery = it },
-            sortOrder = sortOrder,
+            sortOrder = effectiveSortOrder,
             offerTrackNumber = hasTrackNumbers,
             onSortOrderChange = {
                 if (isDownloads) AppSettings.setDownloadedMusicSort(it)
@@ -1546,6 +1548,14 @@ internal fun releaseFolder(path: String?): String {
     val folder = path?.substringBeforeLast('/', "").orEmpty()
     return if (DISC_FOLDER.matches(folder.substringAfterLast('/'))) folder.substringBeforeLast('/', "") else folder
 }
+
+/**
+ * The order actually applied: [stored], except that Track number, with no
+ * track tags to go by ([hasTrackNumbers] false) and so not offered in the
+ * menu, falls back to the default, title A-Z.
+ */
+internal fun effectiveLibrarySort(stored: LocalMusicSort, hasTrackNumbers: Boolean): LocalMusicSort =
+    if (stored == LocalMusicSort.TRACK_NUMBER && !hasTrackNumbers) LocalMusicSort.TITLE_ASC else stored
 
 internal fun List<Song>.sortedForLibrary(order: LocalMusicSort): List<Song> = when (order) {
     LocalMusicSort.TITLE_ASC -> sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.title })
