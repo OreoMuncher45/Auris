@@ -11718,9 +11718,10 @@ class PlaybackService : MediaLibraryService() {
                     // A row the queue itself handed back — moved into Next in
                     // queue, or restored by Undo — carries its entry id and
                     // tier. Those are the queue's, not the catalogue's: rebuilt
-                    // from a cached song it would lose both. Taken as handed.
+                    // from a cached song it would lose both. Taken as handed,
+                    // uri and all: a quality upgrade rides in it.
                     isHandedBackQueueRow(item.queueEntryId, item.queueTier, searchQuery) -> {
-                        resolved.add(item.toSong().toMediaItem())
+                        resolved.add(handedBackQueueItem(item))
                     }
                     // The track the controller named, with what is known of it.
                     // Known from the session's own reads, those details are the

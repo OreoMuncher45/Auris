@@ -124,4 +124,27 @@ class QueueScreenEditsTest {
         assertTrue(isHandedBackQueueRow(row.queueEntryId, row.queueTier, row.requestMetadata.searchQuery))
         assertFalse(isHandedBackQueueRow(null, QueueTier.CONTEXT, null))
     }
+
+    @Test
+    fun aHandedBackRowKeepsItsUpgradedUriAndConfiguration() {
+        val upgraded = song("a", tier = QueueTier.USER_QUEUE).toMediaItem().buildUpon()
+            .setUri("bitchord://watch?v=a&q=hifi-24")
+            .setCustomCacheKey("a-hifi")
+            .build()
+        val kept = handedBackQueueItem(upgraded, isMissingFile = { false })
+        assertEquals("bitchord://watch?v=a&q=hifi-24", kept.localConfiguration!!.uri.toString())
+        assertEquals("a-hifi", kept.localConfiguration!!.customCacheKey)
+        assertEquals("q-a", kept.queueEntryId)
+        assertEquals(QueueTier.USER_QUEUE, kept.queueTier)
+    }
+
+    @Test
+    fun aHandedBackRowWithAMissingLocalFileIsRebuiltNotTrusted() {
+        val stale = song("a").toMediaItem().buildUpon().setUri("file:///gone/a.flac").build()
+        val rebuilt = song("a").toMediaItem()
+        val out = handedBackQueueItem(stale, isMissingFile = { true }, rebuilt = { rebuilt })
+        assertEquals(rebuilt, out)
+        val present = handedBackQueueItem(stale, isMissingFile = { false }, rebuilt = { rebuilt })
+        assertEquals("file:///gone/a.flac", present.localConfiguration!!.uri.toString())
+    }
 }
