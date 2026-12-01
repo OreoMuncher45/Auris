@@ -179,6 +179,7 @@ import com.music.bitchord.data.innertube.InnertubeParser
 import com.music.bitchord.data.model.BrowseType
 import com.music.bitchord.data.model.HomeShelf
 import com.music.bitchord.data.model.LikeStatus
+import com.music.bitchord.data.model.isEndlessMix
 import com.music.bitchord.data.model.PlaybackSourceType
 import com.music.bitchord.data.model.SearchFilter
 import com.music.bitchord.data.model.SearchResult
@@ -2693,6 +2694,14 @@ internal fun BitChordApp(
     }
     val withBrowseSongs: (BrowseTarget, (List<Song>) -> Unit) -> Unit = { target, action ->
         browseSongs(target, { true }, null, action)
+    }
+    /**
+     * [withBrowseSongs] for Play and Shuffle, which start from the top: an
+     * endless mix is read only to its head, as a tap on its card does, since
+     * a whole read of it fails at the page cap.
+     */
+    val withPlayableSongs: (BrowseTarget, (List<Song>) -> Unit) -> Unit = { target, action ->
+        browseSongs(target, { true }, if (target.browseId?.isEndlessMix() == true) MIX_PLAY_HEAD else null, action)
     }
 
     /**
@@ -5421,6 +5430,7 @@ internal fun BitChordApp(
                 download = startDownload,
                 downloadFromCache = downloadFromCache,
                 withBrowseSongs = withBrowseSongs,
+                withPlayableSongs = withPlayableSongs,
                 beginPlayRequest = { ++playRequestGeneration },
                 currentPlayRequest = { playRequestGeneration },
             ),
@@ -6933,6 +6943,8 @@ private data class TrackListActions(
     /** The Cached songs folder's download: the cache's own copies, saved from disk. */
     val downloadFromCache: (List<Song>) -> Unit,
     val withBrowseSongs: (BrowseTarget, (List<Song>) -> Unit) -> Unit,
+    /** [withBrowseSongs], bounded for an endless mix; for Play and Shuffle only. */
+    val withPlayableSongs: (BrowseTarget, (List<Song>) -> Unit) -> Unit,
     /** Claims a new play request, invalidating earlier ones; see [latestPlayRequestOnly]. */
     val beginPlayRequest: () -> Int,
     /** The newest play request's token. */
@@ -7321,7 +7333,7 @@ private fun RootOverlays(
         val actPlay: ((List<Song>) -> Unit) -> () -> Unit = { action ->
             {
                 sheets.browseMenu.target = null
-                tracks.withBrowseSongs(
+                tracks.withPlayableSongs(
                     target,
                     latestPlayRequestOnly(tracks.beginPlayRequest, tracks.currentPlayRequest, action),
                 )
