@@ -276,6 +276,15 @@ class QueueEditCommandTest {
         assertEquals(QueueTier.USER_QUEUE, exo.getMediaItemAt(1).queueTier)
     }
 
+    @Test
+    fun onlyThisAppsOwnControllerMaySendAQueueEdit() {
+        assertTrue(isQueueEditCaller("com.music.bitchord", 10123, "com.music.bitchord", 10123))
+        // Another app, even one claiming this package name from another uid.
+        assertFalse(isQueueEditCaller("com.example.other", 10456, "com.music.bitchord", 10123))
+        assertFalse(isQueueEditCaller("com.music.bitchord", 10456, "com.music.bitchord", 10123))
+        assertFalse(isQueueEditCaller("com.example.other", 10123, "com.music.bitchord", 10123))
+    }
+
     // ---- The host, driving the service's edit ----
 
     private class Selection : QueueSelectionHandle {

@@ -16,6 +16,7 @@ import android.widget.Toast
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.Process
 import android.os.SystemClock
 import com.music.bitchord.data.TelemetryProvenance
 import kotlinx.coroutines.sync.Mutex
@@ -10786,13 +10787,18 @@ class PlaybackService : MediaLibraryService() {
                 .add(swapVersionCommand)
                 .add(reorderQueueCommand)
                 .add(queueDragCommand)
-                .add(queueEditCommand)
+                // The queue screen's own edits: offered to this app's controller only.
+                .apply { if (isOwnController(controller)) add(queueEditCommand) }
                 .build()
             return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
                 .setAvailablePlayerCommands(MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS)
                 .setAvailableSessionCommands(sessionCommands)
                 .build()
         }
+
+        /** Whether [controller] is this app's own: the only one that may send [ACTION_QUEUE_EDIT]. */
+        private fun isOwnController(controller: MediaSession.ControllerInfo): Boolean =
+            isQueueEditCaller(controller.packageName, controller.uid, packageName, Process.myUid())
 
         override fun onPostConnect(session: MediaSession, controller: MediaSession.ControllerInfo) {
             if (session.isAutoCompanionController(controller) || session.isAutomotiveController(controller)) {
@@ -10839,11 +10845,16 @@ class PlaybackService : MediaLibraryService() {
                 // Carried out here, on the player the session holds, in this
                 // one main-thread turn: the answer is what was done, never the
                 // controller's masked guess. See [ACTION_QUEUE_EDIT].
+                // This app's controller only, whatever another app's says it was offered.
                 ACTION_QUEUE_EDIT -> return Futures.immediateFuture(
-                    SessionResult(
-                        SessionResult.RESULT_SUCCESS,
-                        handleQueueEdit(session.player, args, locked = { ListenTogether.state.value.controlsLocked }),
-                    ),
+                    if (!isOwnController(controller)) {
+                        SessionResult(SessionError.ERROR_PERMISSION_DENIED)
+                    } else {
+                        SessionResult(
+                            SessionResult.RESULT_SUCCESS,
+                            handleQueueEdit(session.player, args, locked = { ListenTogether.state.value.controlsLocked }),
+                        )
+                    },
                 )
                 ACTION_QUEUE_DRAG -> {
                     if (args.getBoolean(EXTRA_QUEUE_DRAG_ACTIVE, false)) {

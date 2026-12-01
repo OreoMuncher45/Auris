@@ -26,6 +26,14 @@ import com.music.bitchord.data.model.Song
  */
 const val ACTION_QUEUE_EDIT = "com.music.bitchord.action.QUEUE_EDIT"
 
+/**
+ * Whether a controller may send [ACTION_QUEUE_EDIT]: only this app's own,
+ * by package and uid both. The service is exported for Android Auto and media
+ * browsers, and any of them could otherwise remove, move or restore rows.
+ */
+internal fun isQueueEditCaller(callerPackage: String, callerUid: Int, ownPackage: String, ownUid: Int): Boolean =
+    callerUid == ownUid && callerPackage == ownPackage
+
 /** The wire format of [ACTION_QUEUE_EDIT]: requests one way, results the other. */
 object QueueEditWire {
     const val OP = "bitchord.queueEdit.op"
