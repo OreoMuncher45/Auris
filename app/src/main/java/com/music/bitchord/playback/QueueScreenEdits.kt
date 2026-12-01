@@ -58,99 +58,189 @@ private fun Player.upcomingContextIdentities(current: Int): List<String> =
         getMediaItemAt(i).takeIf { it.queueTier == QueueTier.CONTEXT }?.let { QueueEdits.identity(it.mediaId, it.queueEntryId) }
     }
 
-/** One call per contiguous run, last run first, so earlier indices stay put. */
-private fun Player.removeRuns(indices: Collection<Int>) {
+/** [QueueEdits.resolveStrict] against the player's queue now, with its [QueueEdits.queueVersion]. */
+private fun resolveLive(targets: List<QueueEdits.Target>, live: List<Song>): List<Int>? =
+    QueueEdits.resolveStrict(targets, live) { QueueEdits.queueVersionOf(live) }
+
+/**
+ * Removes the upcoming rows the screen showed as [targets], one call per
+ * contiguous run, and reports what went with what Undo needs to put it back.
+ * Refused ([QueueEditGate.Failed]) when any target is not, in the live queue,
+ * the row the screen showed; [QueueEditGate.NoOp] when none is upcoming. A run
+ * the player did not take out stops the edit there ([QueueEditGate.Partial]).
+ */
+fun Player.removeQueueRows(targets: List<QueueEdits.Target>, known: List<Song>? = null): QueueEditGate.Result {
+    if (targets.isEmpty()) return QueueEditGate.NoOp
+    val live = liveTimeline(known)
+    val current = currentMediaItemIndex
+    val valid = (resolveLive(targets, live) ?: return QueueEditGate.Failed).filter { it > current }
+    return removeIndices(live, valid)
+}
+
+/** Clear: the upcoming Next in queue rows, and nothing else. */
+fun Player.clearUserQueueRows(known: List<Song>? = null): QueueEditGate.Result {
+    val live = liveTimeline(known)
+    return removeIndices(live, QueueEdits.userQueueIndices(live, currentMediaItemIndex))
+}
+
+private fun Player.removeIndices(live: MutableList<Song>, indices: List<Int>): QueueEditGate.Result {
+    if (indices.isEmpty()) return QueueEditGate.NoOp
+    refreshPayload(live, indices)
+    val removed = ArrayList<Int>(indices.size)
+    // Last run first, so earlier indices stay put; each run confirmed by the
+    // count it left, since a refused call (a lock that went on) changes nothing.
     for (run in QueueEdits.removalRuns(indices)) {
+        val before = mediaItemCount
         if (run.first == run.last) removeMediaItem(run.first) else removeMediaItems(run.first, run.last + 1)
+        if (mediaItemCount != before - (run.last - run.first + 1)) break
+        for (i in run) removed += i
+    }
+    return when {
+        removed.isEmpty() -> QueueEditGate.Failed
+        removed.size == indices.size -> QueueEditGate.Applied(removed.size, QueueEdits.capture(live, indices))
+        else -> QueueEditGate.Partial(removed.size, QueueEdits.capture(live, removed))
     }
 }
 
-/**
- * Removes the upcoming rows the screen showed as [targets] and returns what
- * Undo needs to put them back, or null when none of them is still upcoming.
- */
-fun Player.removeQueueRows(targets: List<QueueEdits.Target>, known: List<Song>? = null): QueueEdits.Removal? {
-    if (targets.isEmpty()) return null
-    val live = liveTimeline(known)
+/** How many rows Undo of [removal] would insert into this queue now; entry-less rows always count. */
+fun Player.restoreInserts(removal: QueueEdits.Removal): Int {
+    val live = liveIdentities()
     val current = currentMediaItemIndex
-    val valid = (QueueEdits.resolveStrict(targets, live) ?: return null).filter { it > current }
-    if (valid.isEmpty()) return null
-    refreshPayload(live, valid)
-    val removal = QueueEdits.capture(live, valid)
-    removeRuns(valid)
-    return removal
+    return QueueEdits.restorePlanRows(removal, live, current, userQueueEndIndex(current)).size
 }
 
-/** Clear, undoably: the upcoming Next in queue rows, and nothing else. */
-fun Player.clearUserQueueRows(known: List<Song>? = null): QueueEdits.Removal? {
-    val live = liveTimeline(known)
-    val indices = QueueEdits.userQueueIndices(live, currentMediaItemIndex)
-    if (indices.isEmpty()) return null
-    refreshPayload(live, indices)
-    val removal = QueueEdits.capture(live, indices)
-    removeRuns(indices)
-    return removal
+/** Whether [removal] still belongs to this queue ([QueueEdits.Removal.belongsTo]), read now. */
+fun Player.removalBelongs(removal: QueueEdits.Removal): Boolean {
+    val current = currentMediaItemIndex
+    return removal.belongsTo(liveIdentities()) { upcomingContextIdentities(current) }
 }
 
-/** The upcoming rows a party queue holds at most; the add paths stop here too (PartySync's own cap is private). */
-internal const val PARTY_UPCOMING_LIMIT = 25
-
-/**
- * Whether Undo may put [restoring] rows back into a party queue that holds
- * [upcoming] upcoming rows without passing [PARTY_UPCOMING_LIMIT].
- */
-internal fun partyRestoreFits(upcoming: Int, restoring: Int): Boolean =
-    upcoming + restoring <= PARTY_UPCOMING_LIMIT
+/** Walked over the Next in queue block only, not the whole queue. */
+private fun Player.userQueueEndIndex(current: Int): Int {
+    var userEnd = current + 1
+    while (userEnd < mediaItemCount && getMediaItemAt(userEnd).queueTier == QueueTier.USER_QUEUE) userEnd++
+    return userEnd
+}
 
 /**
  * Undo: the removed rows back where they were, against the queue as it is
  * now, placed by the identity of the rows that followed them. Consecutive
- * rows go in as one insert. False when the queue was replaced since and
- * nothing went back; true once the rows are in (or already were).
+ * rows go in as one insert, each confirmed by the count it added; the first
+ * that did not go in stops the restore, and [QueueEditGate.Restore] names the
+ * rows that are back (inserted, or already there by entry id).
+ *
+ * [toItem] builds a row's item the way the session takes a handed-back row.
  */
-fun Player.restoreQueueRows(removal: QueueEdits.Removal): Boolean {
+fun Player.restoreQueueRows(
+    removal: QueueEdits.Removal,
+    toItem: (Song) -> MediaItem = { handedBackQueueItem(it.toMediaItem()) },
+): QueueEditGate.Result {
     val live = liveIdentities()
     val current = currentMediaItemIndex
     // A queue replaced since: its rows are not the ones these came out of.
-    if (!removal.belongsTo(live) { upcomingContextIdentities(current) }) return false
-    // Walked over the Next in queue block only, not the whole queue.
-    var userEnd = current + 1
-    while (userEnd < mediaItemCount && getMediaItemAt(userEnd).queueTier == QueueTier.USER_QUEUE) userEnd++
-    val plan = QueueEdits.restorePlanByIdentity(removal, live, current, userEnd)
+    if (!removal.belongsTo(live) { upcomingContextIdentities(current) }) return QueueEditGate.Failed
+    val plan = QueueEdits.restorePlanRows(removal, live, current, userQueueEndIndex(current))
+    if (plan.isEmpty()) return QueueEditGate.Satisfied
+    val back = QueueEdits.alreadyBack(removal, live).toHashSet()
     var k = 0
     while (k < plan.size) {
         var end = k + 1
         while (end < plan.size && plan[end].first == plan[end - 1].first + 1) end++
         val at = plan[k].first.coerceIn(0, mediaItemCount)
+        val before = mediaItemCount
         if (end - k == 1) {
-            addMediaItem(at, plan[k].second.toMediaItem())
+            addMediaItem(at, toItem(removal.rows[plan[k].second].song))
         } else {
-            addMediaItems(at, plan.subList(k, end).map { it.second.toMediaItem() })
+            addMediaItems(at, plan.subList(k, end).map { toItem(removal.rows[it.second].song) })
         }
+        if (mediaItemCount != before + (end - k)) break
+        for (j in k until end) back += plan[j].second
         k = end
     }
-    return true
+    return QueueEditGate.Restore(back, removal.rows.size)
 }
 
 /**
  * Moves the upcoming rows the screen showed as [targets] into Next in queue —
  * the same entries, not copies — to its head when [toHead], to its end
- * otherwise. False when there was nothing to move.
+ * otherwise; after [after] instead when that row is still upcoming (a retry
+ * of the rows a partial move left behind goes after the last one that moved).
+ *
+ * Every step is lossless, so no row is ever out of the queue: one
+ * `moveMediaItem` per row, in timeline order, each going after the row placed
+ * before it, then — on the row just moved — a `replaceMediaItem` retagging the
+ * live item to Next in queue (its payload kept). The move goes through the
+ * session's door (lock check, user intent); the retag is forwarded straight to
+ * the player and cannot be refused, so a row that moved is always retagged.
+ *
+ * Rows are followed through this edit's own moves by index, so an entry-less
+ * row is never mistaken for another copy; each step is confirmed against the
+ * live timeline, and a mismatch stops the edit there.
  */
 fun Player.moveQueueRowsToUser(
     targets: List<QueueEdits.Target>,
     toHead: Boolean,
     known: List<Song>? = null,
-): Boolean {
-    if (targets.isEmpty()) return false
+    after: QueueEdits.Target? = null,
+): QueueEditGate.Result {
+    if (targets.isEmpty()) return QueueEditGate.NoOp
     val live = liveTimeline(known)
     val current = currentMediaItemIndex
-    val picked = (QueueEdits.resolveStrict(targets, live) ?: return false).filter { it > current }
-    refreshPayload(live, picked)
-    val move = QueueEdits.moveToUserQueue(live, current, picked, toHead) ?: return false
-    removeRuns(move.remove)
-    addMediaItems(move.insertAt.coerceIn(0, mediaItemCount), move.songs.map { it.toMediaItem() })
-    return true
+    val resolved = resolveLive(targets, live) ?: return QueueEditGate.Failed
+    // resolveStrict returns the indices sorted; pair them back with their targets.
+    val byIndex = HashMap<Int, QueueEdits.Target>(targets.size * 2)
+    for (t in targets) {
+        val at = resolveLive(listOf(t), live)?.firstOrNull() ?: continue
+        byIndex[at] = t
+    }
+    val picked = resolved.filter { it > current && it in byIndex }
+    if (picked.isEmpty()) return QueueEditGate.NoOp
+    val pickedSet = picked.toHashSet()
+    val anchor = after?.let { a -> resolveLive(listOf(a), live)?.firstOrNull()?.takeIf { it > current && it !in pickedSet } }
+        ?: QueueEdits.moveAnchor(live.map { it.queueTier }, current, pickedSet, toHead)
+    // Already there, already queued by hand: nothing to do.
+    if (picked.withIndex().all { (k, i) -> i == anchor + 1 + k && live[i].queueTier == QueueTier.USER_QUEUE }) {
+        return QueueEditGate.NoOp
+    }
+    val expected = picked.map { QueueEdits.identity(live[it]) }
+    // Live positions of every picked row and of the anchor, kept through this
+    // edit's own moves; nothing else runs on this thread in between.
+    val tracked = picked.toIntArray()
+    var anchorAt = anchor
+    fun shift(index: Int, from: Int, to: Int): Int = when {
+        index == from -> to
+        from < to && index in (from + 1)..to -> index - 1
+        to < from && index in to until from -> index + 1
+        else -> index
+    }
+    val moved = ArrayList<QueueEdits.Target>(picked.size)
+    for (k in picked.indices) {
+        val from = tracked[k]
+        val previous = if (k == 0) anchorAt else tracked[k - 1]
+        val to = if (from > previous) previous + 1 else previous
+        if (from !in 0 until mediaItemCount || to !in 0 until mediaItemCount) break
+        // The player keeps an item's instance through a move, so the instance
+        // confirms each step; the same instance at both ends is ambiguous, and
+        // the edit stops before the move rather than guess.
+        val item = getMediaItemAt(from)
+        if (QueueEdits.identity(item.mediaId, item.queueEntryId) != expected[k]) break
+        if (from != to) {
+            if (getMediaItemAt(to) === item) break
+            val count = mediaItemCount
+            moveMediaItem(from, to)
+            if (mediaItemCount != count || getMediaItemAt(to) !== item || getMediaItemAt(from) === item) break
+            for (j in tracked.indices) tracked[j] = shift(tracked[j], from, to)
+            anchorAt = shift(anchorAt, from, to)
+        }
+        if (item.queueTier != QueueTier.USER_QUEUE) {
+            val retagged = item.withQueueTier(QueueTier.USER_QUEUE)
+            replaceMediaItem(to, retagged)
+            if (getMediaItemAt(to).queueTier != QueueTier.USER_QUEUE) break
+        }
+        moved += byIndex.getValue(picked[k])
+    }
+    if (moved.isEmpty()) return QueueEditGate.Failed
+    return QueueEditGate.Move(moved, picked.drop(moved.size).map { byIndex.getValue(it) })
 }
 
 /**
