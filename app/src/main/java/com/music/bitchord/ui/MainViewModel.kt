@@ -6205,6 +6205,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun saveFlow(title: String = "My Flow") {
         val tracks = (_flowQueue.value as? UiState.Success)?.data.orEmpty()
         if (tracks.isEmpty() || _flowSaved.value) return
+        val owner = currentFlowOwner()
         viewModelScope.launch {
             YtMusicRepository.createPlaylist(
                 title = title,
@@ -6212,11 +6213,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 videoIds = tracks.map { it.videoId },
             ).fold(
                 onSuccess = {
-                    _flowSaved.value = true
-                    libraryStale = true
-                    _flowSaveNotice.value = text(R.string.flow_saved)
+                    if (currentFlowOwner() == owner) {
+                        _flowSaved.value = true
+                        libraryStale = true
+                        _flowSaveNotice.value = text(R.string.flow_saved)
+                    }
                 },
-                onFailure = { _flowSaveNotice.value = text(R.string.flow_save_failed) },
+                onFailure = {
+                    if (currentFlowOwner() == owner) {
+                        _flowSaveNotice.value = text(R.string.flow_save_failed)
+                    }
+                },
             )
         }
     }
