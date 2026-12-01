@@ -809,10 +809,10 @@ class PartySync(
         val localIds = localItems.map { it.mediaId }
         val trackIndex = localIds.indexOf(track.videoId)
         val clampedIds = if (trackIndex >= 0) {
-            val upcomingEnd = (trackIndex + 1 + MAX_PARTY_UPCOMING_QUEUE).coerceAtMost(localIds.size)
+            val upcomingEnd = (trackIndex + 1 + PARTY_UPCOMING_LIMIT).coerceAtMost(localIds.size)
             localIds.subList(0, upcomingEnd)
         } else {
-            localIds.take(1 + MAX_PARTY_UPCOMING_QUEUE)
+            localIds.take(1 + PARTY_UPCOMING_LIMIT)
         }
 
         // Covers the ways a running order changes without the playhead moving —
@@ -830,7 +830,7 @@ class PartySync(
         if (party.playback.track?.videoId != track.videoId && clampedIds.size == 1 && upcomingPartyTracks.isNotEmpty()) {
             val toPreserve = upcomingPartyTracks
                 .filterNot { it.fromAutoplay }
-                .take(MAX_PARTY_UPCOMING_QUEUE)
+                .take(PARTY_UPCOMING_LIMIT)
             if (exo.mediaItemCount == 1 && toPreserve.isNotEmpty()) {
                 exo.addMediaItems(toPreserve.map { it.toSong().toMediaItem() })
             }
@@ -973,7 +973,7 @@ class PartySync(
         val partyIndex = partyQueueIndexOf(party.queue, party.playback, currentMediaId)
         if (partyIndex < 0) return
 
-        val desiredUpcoming = partyQueue.subList(partyIndex + 1, partyQueue.size).take(MAX_PARTY_UPCOMING_QUEUE)
+        val desiredUpcoming = partyQueue.subList(partyIndex + 1, partyQueue.size).take(PARTY_UPCOMING_LIMIT)
         val desiredUpcomingIds = desiredUpcoming.map { it.videoId }
 
         val localUpcomingIds = (currentIndex + 1 until exo.mediaItemCount).map {
@@ -1118,11 +1118,8 @@ class PartySync(
          */
         const val INTENT_QUIET_MS = 4_500L
 
-        /** Maximum upcoming tracks in a party queue excluding the currently playing one. */
-        const val MAX_PARTY_UPCOMING_QUEUE = 25
-
-        /** The server's own ceiling; publishing more would only be truncated. */
-        const val MAX_PUBLISHED_QUEUE = 1 + MAX_PARTY_UPCOMING_QUEUE
+        /** The server's own ceiling ([PARTY_UPCOMING_LIMIT] and what plays); publishing more would only be truncated. */
+        const val MAX_PUBLISHED_QUEUE = 1 + PARTY_UPCOMING_LIMIT
     }
 }
 

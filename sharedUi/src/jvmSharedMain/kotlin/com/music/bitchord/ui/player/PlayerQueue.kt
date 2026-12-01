@@ -42,6 +42,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.rememberUpdatedState
@@ -89,6 +90,7 @@ import com.music.bitchord.ui.components.thumbnailBorder
 import com.music.bitchord.ui.icons.BitChordIcons
 import com.music.bitchord.data.model.QueueTier
 import com.music.bitchord.data.model.Song
+import com.music.bitchord.playback.QueueEditGate
 import com.music.bitchord.playback.QueueEdits
 import com.music.bitchord.playback.autoplaySectionStart
 import kotlin.math.abs
@@ -187,14 +189,21 @@ internal data class QueueTrack(
 
 /** The row as an edit target; an entry-less row also names which copy of its track it is. */
 internal fun QueueTrack.toTarget(): QueueEdits.Target =
-    QueueEdits.Target(timelineIndex, song, if (song.queueEntryId == null) occurrence else null)
+    if (song.queueEntryId == null) {
+        QueueEdits.Target(timelineIndex, song, occurrence, snapshot?.version)
+    } else {
+        QueueEdits.Target(timelineIndex, song)
+    }
 
 /**
  * Which queue list a [QueueTrack] was read from, by identity: one list is one
  * state of the queue. Compared by reference, so a row's equality never walks
  * the queue.
  */
-internal class QueueSnapshot(private val queue: List<Song>) {
+internal class QueueSnapshot(val queue: List<Song>) {
+    /** [QueueEdits.queueVersion] of this queue: worked out only when an entry-less row is edited. */
+    val version: Long by lazy(LazyThreadSafetyMode.NONE) { QueueEdits.queueVersionOf(queue) }
+
     override fun equals(other: Any?): Boolean = other is QueueSnapshot && other.queue === queue
     override fun hashCode(): Int = System.identityHashCode(queue)
 }
@@ -210,6 +219,25 @@ internal class QueueSnapshot(private val queue: List<Song>) {
 internal fun sameEntrylessRow(original: QueueTrack, live: QueueTrack): Boolean =
     original.song.queueEntryId != null ||
         (live.snapshot == original.snapshot && live.timelineIndex == original.timelineIndex && live.copies == original.copies)
+
+/**
+ * Whether [after] is [before] with exactly the one move [from] → [to] made
+ * (by row identity): a drag's own step, which a held row without an entry id
+ * may follow to its new place. Any other change lets go of it.
+ */
+internal fun followsOwnMove(before: List<Song>, from: Int, to: Int, after: List<Song>): Boolean {
+    if (before.size != after.size || from !in before.indices || to !in before.indices) return false
+    for (i in after.indices) {
+        val source = when {
+            i == to -> from
+            from < to && i in from until to -> i + 1
+            to < from && i in (to + 1)..from -> i - 1
+            else -> i
+        }
+        if (QueueEdits.identity(before[source]) != QueueEdits.identity(after[i])) return false
+    }
+    return true
+}
 
 /** The groups a queue row can be dragged within; a drag never leaves its own. */
 internal enum class QueueSection { USER, CONTEXT, AUTOPLAY }
@@ -271,17 +299,14 @@ internal fun splitQueue(queue: List<Song>, currentIndex: Int): QueueTracks {
     return QueueTracks(track(currentIndex, "np"), user, context, autoplay)
 }
 
-/**
- * Whether a swipe's edit, landing now, may offer Undo: only in the opening of
- * the queue it was released in — not once it has closed, nor in a later
- * opening it was never part of.
- */
-internal fun swipeUndoBelongsHere(open: Boolean, releasedIn: Int, opening: Int): Boolean = open && releasedIn == opening
+/** The queue's [QueueEditGate.Phase]: the sleeve drag shows it before its opening has committed. */
+internal fun queuePhase(open: Boolean): QueueEditGate.Phase =
+    if (open) QueueEditGate.Phase.OPEN else QueueEditGate.Phase.CLOSED
 
 /**
- * Whether a row may start a swipe. Not before the queue's opening has
- * committed ([open]): while the sleeve drag only shows the queue, a removal
- * landing then could never offer Undo.
+ * Whether a row may start a swipe: [QueueEditGate.swipeStartRefused] (row 3).
+ * Not before the queue's opening has committed ([open]): while the sleeve
+ * drag only shows the queue, a removal landing then could never offer Undo.
  */
 internal fun queueSwipesEnabled(
     hasEditing: Boolean,
@@ -289,13 +314,14 @@ internal fun queueSwipesEnabled(
     selecting: Boolean,
     holdingRow: Boolean,
     open: Boolean,
-): Boolean = queueSwipeMayCommit(hasEditing, controlsLocked) && !selecting && !holdingRow && open
+): Boolean = !QueueEditGate.swipeStartRefused(controlsLocked, hasEditing, queuePhase(open), selecting, holdingRow)
 
 /**
- * Whether a swipe already released may still hand its edit over: the host
- * must have the editing and not have locked the controls. Not [queueSwipesEnabled]'s
- * `open`: closing the queue after the release does not take the edit back —
- * it only costs the late swipe its Undo ([swipeUndoBelongsHere]).
+ * Whether a swipe crossing the line, or let go, would do anything: the host
+ * must have the editing and not have locked the controls. Not
+ * [queueSwipesEnabled]'s `open`: closing the queue after the release does not
+ * take the edit back — it only costs the late swipe its Undo (gate rows 11,
+ * 12). Only the arming and the release ask this; the edit is the gate's.
  */
 internal fun queueSwipeMayCommit(hasEditing: Boolean, controlsLocked: Boolean): Boolean =
     hasEditing && !controlsLocked
@@ -322,14 +348,16 @@ private class QueueRowScope(
     val onJumpTo: (Int) -> Unit,
     /** Null where the host has swipes and Undo: the row then has no ✕. */
     val onRemove: ((Int) -> Unit)?,
-    val onSongMenu: ((Int, Song) -> Unit)?,
+    val onSongMenu: ((QueueTrack) -> Unit)?,
     val selection: QueueSelectionState,
     val swipeEnv: QueueSwipeEnv?,
     val swipesEnabled: Boolean,
     val canCommitSwipe: (QueueTrack, QueueSwipeAction) -> Boolean,
-    val commitSwipe: (QueueTrack, QueueSwipeAction, Int) -> Boolean,
+    val commitSwipe: (QueueTrack, QueueSwipeAction, SwipeRelease) -> Boolean,
     /** Which opening of the queue this is; see [QueueSwipeRow]. */
     val opening: () -> Int,
+    val lockEpoch: () -> Int,
+    val swipeStartRefused: (Boolean) -> Boolean,
 )
 
 /** The live queue, in the player itself. */
@@ -396,13 +424,24 @@ internal fun InlineQueue(
     LaunchedEffect(selection.active) {
         if (selection.active) drag.held?.let { drag.end(it.key) }
     }
-    LaunchedEffect(controlsLocked) { if (controlsLocked) selection.clear() }
+    // Lock on: the selection goes and a drag ends (flushing a party's held
+    // publish); the notice is the host's to withdraw ([QueueEditing.onLockChanged]).
+    LaunchedEffect(controlsLocked) {
+        if (controlsLocked) {
+            selection.clear()
+            drag.held?.let { drag.end(it.key) }
+        }
+    }
     // A replaced queue withdraws the Undo offer: its rows would go back into a
     // queue they never belonged to. Edits to the same queue keep it. Checked
     // only while an offer is up, once per change of the queue, against the
     // whole queue: a witness that has played into history is still there.
+    // Only at rest: while an edit is out the queue may be one it is still
+    // producing, and the check runs once more on the queue it settles on.
     val undoOffer = editing?.undo
-    LaunchedEffect(undoOffer, queue) {
+    val editsOut = editing?.inOperation ?: 0
+    LaunchedEffect(undoOffer, queue, editsOut) {
+        if (editsOut > 0) return@LaunchedEffect
         val removal = undoOffer?.removal ?: return@LaunchedEffect
         val live = HashSet<String>(queue.size * 2)
         queue.forEach { live += QueueEdits.identity(it) }
@@ -419,6 +458,25 @@ internal fun InlineQueue(
             openings[0]++
             selection.clear()
             editing?.undo = null
+        }
+    }
+    // What the gate reads of this screen, and the selection an edit's outcome
+    // reaches, for as long as this queue is composed.
+    val latestOpenForGate by rememberUpdatedState(open)
+    DisposableEffect(editing) {
+        val host = editing
+        val ui: () -> QueueUiState = {
+            QueueUiState(queuePhase(latestOpenForGate), openings[0], selection.active, drag.held != null, selection.version)
+        }
+        host?.ui = ui
+        host?.selection = selection
+        onDispose {
+            if (host != null && host.ui === ui) {
+                // A late edit's gate sees the queue closed, in an opening that is over.
+                val closedIn = openings[0] + 1
+                host.ui = { QueueUiState(QueueEditGate.Phase.CLOSED, closedIn, false, false, selection.version) }
+                host.selection = null
+            }
         }
     }
     // Leaving the queue ends a selection, and the Undo offer with it.
@@ -447,6 +505,35 @@ internal fun InlineQueue(
     val latestTracks by rememberUpdatedState(tracks)
     val latestMayCommit by rememberUpdatedState(queueSwipeMayCommit(editing != null, controlsLocked))
     val latestOpen by rememberUpdatedState(open)
+    val latestLocked by rememberUpdatedState(controlsLocked)
+    val latestCurrent by rememberUpdatedState(currentIndex)
+    // Each drag step through the gate (rows 1, 6, 13). The step itself stays a
+    // plain move: see `onMoveInQueue` in MainActivity.
+    drag.gate = gate@{ held, to ->
+        fun live(t: QueueTrack): Int? {
+            val found = latestTracks.user.firstOrNull { it.key == t.key }
+                ?: latestTracks.context.firstOrNull { it.key == t.key }
+                ?: latestTracks.autoplay.firstOrNull { it.key == t.key }
+            return found?.takeIf { sameEntrylessRow(t, it) }?.timelineIndex
+        }
+        val edit = QueueEditGate.DragMove(held.toTarget(), to.toTarget(), toInHeldSection = true)
+        val heldNow = held
+        val toNow = to
+        QueueEditGate.verdict(
+            edit,
+            QueueEditGate.Ctx(
+                locked = latestLocked,
+                phase = queuePhase(latestOpen),
+                selecting = selection.active,
+                holding = true,
+                extendedEditing = editing != null,
+                undoSupported = editing != null,
+                resolve = { t -> if (t === edit.held) live(heldNow) else if (t === edit.to) live(toNow) else null },
+                eligible = { it > latestCurrent },
+            ),
+        )
+    }
+    drag.onRefusedByHost = { editing?.onRefusedByHost?.invoke() }
     val rowScope = run {
         fun resolve(original: QueueTrack): QueueTrack? {
             val live = latestTracks
@@ -469,38 +556,45 @@ internal fun InlineQueue(
                 }
             }
         }
-        val commit: (QueueTrack, QueueSwipeAction, Int) -> Boolean = commit@{ original, action, releasedIn ->
-            if (!canCommit(original, action)) return@commit false
+        val commit: (QueueTrack, QueueSwipeAction, SwipeRelease) -> Boolean = commit@{ original, action, release ->
+            val host = editing ?: return@commit false
+            // The row as the screen shows it now; one that may be another copy
+            // is stale (row 7) and never named to the host.
             val live = resolve(original) ?: return@commit false
-            when (action) {
-                QueueSwipeAction.REMOVE -> {
-                    val host = editing
-                    if (host != null) {
-                        host.removeBySwipe(
-                            live.timelineIndex,
-                            live.song,
-                            stillOpen = swipeUndoBelongsHere(latestOpen, releasedIn, openings[0]),
-                        )
-                    } else {
-                        onRemove(live.timelineIndex)
-                        true
-                    }
-                }
-                QueueSwipeAction.QUEUE -> editing?.onSwipeToQueue(live.timelineIndex, live.song) == true
+            // Already where the swipe would put it: nothing to do.
+            if (action == QueueSwipeAction.QUEUE) {
+                val user = latestTracks.user
+                val destination = if (swipeEnv?.playNext == true) user.firstOrNull() else user.lastOrNull()
+                if (live.key == destination?.key) return@commit false
             }
+            host.onEdit(
+                QueueEditGate.SwipeCommit(
+                    dir = if (action == QueueSwipeAction.REMOVE) QueueEditGate.Dir.REMOVE else QueueEditGate.Dir.QUEUE,
+                    target = live.toTarget(),
+                    releasedIn = release.releasedIn,
+                    lockEpochAtStart = release.lockEpochAtStart,
+                    pendingOnRow = release.pendingOnRow,
+                ),
+            )
         }
         QueueRowScope(
             locked = controlsLocked,
             drag = drag,
             onJumpTo = onJumpTo,
             onRemove = onRemove.takeIf { editing == null },
-            onSongMenu = editing?.let { e -> { index: Int, song: Song -> e.onSongMenu(index, song) } },
+            onSongMenu = editing?.let { e -> { track: QueueTrack -> e.onSongMenu(track.toTarget()) } },
             selection = selection,
             swipeEnv = swipeEnv,
             swipesEnabled = swipesEnabled,
             canCommitSwipe = canCommit,
             commitSwipe = commit,
             opening = { openings[0] },
+            lockEpoch = { editing?.lockEpoch ?: 0 },
+            swipeStartRefused = { pending ->
+                QueueEditGate.swipeStartRefused(
+                    latestLocked, editing != null, queuePhase(latestOpen), selection.active, drag.held != null, pending,
+                )
+            },
         )
     }
     // The bars floated over the foot of the list; the list keeps clear of them.
@@ -678,7 +772,19 @@ internal fun InlineQueue(
                 ) {
                     QueueUndoBar(editing, reduceAnimation)
                     QueueSelectionFooter(selection, allRows, reduceAnimation, controlsLocked) { targets, action ->
-                        editing.onBulkAction(targets, action)
+                        when (action) {
+                            // Through the gate; the selection stays until the
+                            // outcome clears it, or narrows it to the rows left.
+                            QueueBulkAction.REMOVE -> editing.onEdit(QueueEditGate.BulkRemove(targets))
+                            QueueBulkAction.PLAY_NEXT -> {
+                                val retry = editing.retryAfter?.takeIf { it.first == selection.version }?.second
+                                editing.onEdit(QueueEditGate.BulkPlayNext(targets, after = retry))
+                            }
+                            else -> {
+                                selection.clear()
+                                editing.onBulkAction(targets, action)
+                            }
+                        }
                     }
                 }
             }
@@ -725,7 +831,6 @@ private fun QueueSelectionFooter(
         // name whatever sits there by the time the host reads its queue.
         val targets = selection.selected(rows).map { it.toTarget() }
         if (targets.isEmpty()) return@QueueSelectionBar
-        selection.clear()
         onAction(targets, action)
     }
 }
@@ -770,13 +875,15 @@ private fun LazyListScope.queueSection(
                 canCommit = scope.canCommitSwipe,
                 onCommit = scope.commitSwipe,
                 opening = scope.opening,
+                lockEpoch = scope.lockEpoch,
+                startRefused = scope.swipeStartRefused,
                 modifier = motion,
             ) { interactive ->
                 InlineQueueRow(
                     song = track.song,
                     onClick = { if (interactive) scope.onJumpTo(track.timelineIndex) },
                     onLongPress = scope.onSongMenu?.let { menu ->
-                        { if (interactive) menu(track.timelineIndex, track.song) }
+                        { if (interactive) menu(track) }
                     },
                     locked = scope.locked,
                     controlsVisible = interactive,
@@ -929,6 +1036,8 @@ private fun rememberQueueDrag(
 ): QueueDrag {
     val drag = remember(listState) { QueueDrag(listState) }
     drag.tracks = tracks
+    // After the composition commits: the hold may move to its row's new place.
+    SideEffect { drag.follow(tracks) }
     drag.onMove = onMove
     drag.onActiveChange = onActiveChange
     with(LocalDensity.current) {
@@ -970,6 +1079,17 @@ private class QueueDrag(private val listState: LazyListState) {
     var tracks = QueueTracks.EMPTY
     var onMove: (Int, Int) -> Unit = { _, _ -> }
 
+    /** Each step's verdict ([QueueEditGate.DragMove]): only an Apply sends the move. */
+    var gate: (held: QueueTrack, to: QueueTrack) -> QueueEditGate.Verdict = { _, _ -> QueueEditGate.Apply(QueueEditGate.UndoEffect.NONE) }
+
+    /** The host-only notice, said once per drag. */
+    var onRefusedByHost: () -> Unit = {}
+    private var refusedThisDrag = false
+
+    /** The last step sent: the queue it was sent against, and the move. */
+    private var sent: Triple<List<Song>, Int, Int>? = null
+    private var followed: QueueTracks? = null
+
     /** See [PartySync.beginQueueDrag]: a jam hears about the reorder once, on drop. */
     var onActiveChange: (Boolean) -> Unit = {}
 
@@ -1008,9 +1128,36 @@ private class QueueDrag(private val listState: LazyListState) {
         heldCenter = item.offset + item.size / 2f
         heldTop = item.offset.toFloat()
         awaiting = null
+        sent = null
+        refusedThisDrag = false
         held = track
         onActiveChange(true)
     }
+
+    /**
+     * A new queue under a held row without an entry id. Such a row is only the
+     * same within one state of the queue ([sameEntrylessRow]), so it follows
+     * its own step — the queue it was sent against with that one move made —
+     * to its new place; any other change ends the drag rather than hand the
+     * hold to another copy. Runs once per queue change, never per frame.
+     */
+    fun follow(now: QueueTracks) {
+        if (now === followed) return
+        followed = now
+        val current = held ?: return
+        if (current.song.queueEntryId != null) return
+        val nowQueue = now.nowPlaying?.snapshot?.queue
+        if (current.snapshot?.queue === nowQueue) return
+        val step = sent
+        val next = if (step != null && nowQueue != null && followsOwnMove(step.first, step.second, step.third, nowQueue)) {
+            now[section].firstOrNull { it.timelineIndex == step.third && it.song.videoId == current.song.videoId }
+        } else {
+            null
+        }
+        sent = null
+        if (next != null) held = next else end(current.key)
+    }
+
 
     fun drag(deltaY: Float) = settle(deltaY)
 
@@ -1020,6 +1167,7 @@ private class QueueDrag(private val listState: LazyListState) {
         if (held?.key != key) return
         held = null
         awaiting = null
+        sent = null
         setAutoScroll(0f)
         onActiveChange(false)
     }
@@ -1067,8 +1215,24 @@ private class QueueDrag(private val listState: LazyListState) {
         // along by a row. Waiting a few frames for the scroll to bring in the
         // next row up avoids it.
         if (target.index == listState.firstVisibleItemIndex && listState.canScrollBackward) return
-        val from = rows.firstOrNull { it.key == key }?.timelineIndex ?: return
-        val to = rows.firstOrNull { it.key == target.key }?.timelineIndex ?: return
+        val heldTrack = held ?: return
+        val fromTrack = rows.firstOrNull { it.key == key } ?: return
+        val toTrack = rows.firstOrNull { it.key == target.key } ?: return
+        when (gate(heldTrack, toTrack)) {
+            is QueueEditGate.Apply -> Unit
+            QueueEditGate.RefuseHost -> {
+                if (!refusedThisDrag) {
+                    refusedThisDrag = true
+                    onRefusedByHost()
+                }
+                return
+            }
+            // A held row or a drop slot that is no longer the one it was: the drag ends.
+            else -> return end(key)
+        }
+        val from = fromTrack.timelineIndex
+        val to = toTrack.timelineIndex
+        sent = fromTrack.snapshot?.queue?.let { Triple(it, from, to) }
         onMove(from, to)
         awaiting = target.index
     }
