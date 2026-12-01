@@ -1798,7 +1798,7 @@ internal fun BitChordApp(
                     source = source,
                     upcomingPartyTracks = upcomingPartyTracks,
                 )
-                c.playSongs(timeline, 0, shuffleRequest = shuffle) { request == playRequestGeneration && stillWanted() }
+                c.playSongs(timeline, 0, shuffleRequest = shuffle) { installAllowed(request, playRequestGeneration, stillWanted) }
             } else {
                 val result = QueueCoordinator.buildContextQueue(
                     currentTimeline = currentTimeline,
@@ -1808,7 +1808,7 @@ internal fun BitChordApp(
                     contextSource = source,
                 )
                 c.playSongs(result.timeline, result.startIndex, shuffleRequest = shuffle) {
-                    request == playRequestGeneration && stillWanted()
+                    installAllowed(request, playRequestGeneration, stillWanted)
                 }
             }
             // Start playback in the mini-player; the user opens the full view by tapping it.
@@ -2701,7 +2701,7 @@ internal fun BitChordApp(
      * a whole read of it fails at the page cap.
      */
     val withPlayableSongs: (BrowseTarget, (List<Song>) -> Unit) -> Unit = { target, action ->
-        browseSongs(target, { true }, if (target.browseId?.removePrefix("VL")?.isEndlessMix() == true) MIX_PLAY_HEAD else null, action)
+        browseSongs(target, { true }, playableReadHead(target.browseId), action)
     }
 
     /**
@@ -2742,7 +2742,7 @@ internal fun BitChordApp(
             // The queue is built after this; an account switched to meanwhile
             // must not get this listener's mix.
             playWhile(songs, 0) {
-                com.music.bitchord.data.innertube.Innertube.listenerStamp().listener == listener
+                mixInstallStillWanted(listener, com.music.bitchord.data.innertube.Innertube.listenerStamp().listener)
             }
         }
     }
@@ -9113,3 +9113,15 @@ private const val MIX_PLAY_HEAD = 50
  */
 internal fun mixStillWanted(asked: Int, current: Int, listener: String?, listenerNow: String?): Boolean =
     asked == current && listener == listenerNow
+
+/** A mix fetched for [capturedListener] installs only while that same listener is current (null stays null). */
+internal fun mixInstallStillWanted(capturedListener: String?, currentListener: String?): Boolean =
+    capturedListener == currentListener
+
+/** A queue is installed only for the newest play request and while its caller still wants it. */
+internal fun installAllowed(request: Int, current: Int, stillWanted: () -> Boolean): Boolean =
+    request == current && stillWanted()
+
+/** How many tracks the menu's Play and Shuffle read: an endless mix (also `VL`-prefixed) only to its head, else all. */
+internal fun playableReadHead(browseId: String?): Int? =
+    if (browseId?.removePrefix("VL")?.isEndlessMix() == true) MIX_PLAY_HEAD else null
