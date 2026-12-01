@@ -1580,7 +1580,8 @@ internal fun List<Song>.sortedForLibrary(order: LocalMusicSort): List<Song> = wh
             // file tagged only with disc 1 must not sort ahead of disc 2's tracks.
             .thenBy { it.trackNumber == null }
             // A disc tag wins; without one, a Disc N folder says which disc.
-            .thenBy { it.discNumber ?: discFromFolder(it.localPath) ?: 1 }
+            // Unnumbered rows ignore the disc: title orders them.
+            .thenBy { if (it.trackNumber == null) 0 else it.discNumber ?: discFromFolder(it.localPath) ?: 1 }
             .thenBy { it.trackNumber ?: Int.MAX_VALUE }
             .thenBy(String.CASE_INSENSITIVE_ORDER) { it.title },
     )
