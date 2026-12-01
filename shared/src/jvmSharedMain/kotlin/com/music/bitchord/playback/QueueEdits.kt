@@ -58,13 +58,27 @@ object QueueEdits {
          * Without a witness after the removal ([upcomingAtCapture]), a Context
          * row that was not there then — a station or a new queue — ends it as
          * well; [upcomingContext] gives the identities of the upcoming Context
-         * rows, asked for only then. Rows queued by hand and autoplay's keep it.
+         * rows in queue order, asked for only then. Rows queued by hand and
+         * autoplay's keep it.
+         *
+         * Unless the new rows come after an upcoming Context row of the
+         * captured queue, by entry id: then they continue that queue (the
+         * next page of an Auto folder), which a station never does — it keeps
+         * what is playing and replaces every upcoming row.
          */
         fun belongsTo(live: Collection<String>, upcomingContext: () -> Collection<String> = { emptyList() }): Boolean {
             if (witnesses.isNotEmpty() && witnesses.none { it in live }) return false
             val seen = upcomingAtCapture ?: return true
             if (behindAtCapture.isNotEmpty() && behindAtCapture.none { it in live }) return false
-            return upcomingContext().all { it in seen }
+            var continued = false
+            for (id in upcomingContext()) {
+                if (id in seen) {
+                    if (id.startsWith(ENTRY_PREFIX)) continued = true
+                } else if (!continued) {
+                    return false
+                }
+            }
+            return true
         }
     }
 
