@@ -1,5 +1,7 @@
 package com.music.bitchord.ui.player
 
+import com.music.bitchord.playback.QueueEdits
+
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
@@ -70,10 +72,18 @@ private const val UNDO_VISIBLE_MS = 4_000L
  * not every row on screen.
  */
 @Stable
-internal class QueueSelectionState {
+internal class QueueSelectionState : QueueSelectionHandle {
     var active by mutableStateOf(false)
         private set
     val keys = mutableStateSetOf<String>()
+
+    /**
+     * Bumped on every change of what is ticked: an edit's outcome touches the
+     * selection only if it is still the one the edit was made from. Plain, not
+     * state: only edits read it.
+     */
+    override var version = 0
+        private set
 
     /**
      * Each ticked row without an entry id as it was when ticked. Such a row is
@@ -86,18 +96,41 @@ internal class QueueSelectionState {
     private val pinned = HashMap<String, QueueTrack>()
 
     fun start() {
+        version++
         keys.clear()
         pinned.clear()
         active = true
     }
 
-    fun clear() {
+    override fun clear() {
+        if (active || keys.isNotEmpty()) version++
         active = false
         keys.clear()
         pinned.clear()
     }
 
+    /**
+     * Keeps ticked only the rows [targets] name — what a partial Play next
+     * left behind, so a retry moves only those. Entry-less rows are kept by
+     * their layout key, as ticked.
+     */
+    override fun narrow(targets: List<QueueEdits.Target>) {
+        val keep = HashSet<String>(targets.size * 2)
+        for (t in targets) t.song.queueEntryId?.let { keep += "e:$it" }
+        val entryless = targets.filter { it.song.queueEntryId == null }
+        val gone = keys.filterTo(HashSet()) { key ->
+            if (key in keep) return@filterTo false
+            val row = pinned[key] ?: return@filterTo true
+            entryless.none { it.index == row.timelineIndex && it.song.videoId == row.song.videoId }
+        }
+        if (gone.isEmpty()) return
+        version++
+        keys.removeAll(gone)
+        pinned.keys.retainAll(keys)
+    }
+
     fun toggle(row: QueueTrack) {
+        version++
         val key = tickKey(row)
         if (keys.remove(key)) {
             pinned.remove(key)
@@ -108,6 +141,7 @@ internal class QueueSelectionState {
     }
 
     fun selectAll(rows: List<QueueTrack>) {
+        version++
         rows.forEach { keys.add(tickKey(it)); pin(it) }
     }
 
@@ -133,7 +167,10 @@ internal class QueueSelectionState {
             val row = live[key] ?: return@filterTo true
             !stillTicked(key, row)
         }
-        if (gone.isNotEmpty()) keys.removeAll(gone)
+        if (gone.isNotEmpty()) {
+            version++
+            keys.removeAll(gone)
+        }
         pinned.keys.retainAll(keys)
     }
 
