@@ -1,6 +1,7 @@
 package com.music.bitchord.ui.icons
 
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -181,16 +182,41 @@ object BitChordIcons {
     }
 
     /**
-     * Two units lower than the font sets it: the back card's top edge rises
-     * just past the em box, and the viewport would clip it flat.
+     * The library glyph for the tab bars: two records stacked above a sleeve,
+     * with a single note cut out of the sleeve rather than drawn on it. Filled,
+     * like [TabExplore] and [TabSearch], so the three sit at one weight.
+     *
+     * The cutout is why this is even-odd filled: the note is a second subpath
+     * inside the sleeve and takes its ink away, so the icon reads on a tinted
+     * bar without a background shape of its own.
      */
     val TabLibrary: ImageVector by lazy {
-        fontGlyph(
-            "bc_tab_library",
-            "M154 27.24Q156 0.24 185 0.24H322Q352 0.24 353 27.24Z" +
-                "M116 87.24Q121 56.24 150 56.24H356Q385 56.24 390 87.24Z" +
-                "M133 500.24Q66 500.24 66 434.24V187.24Q66 121.24 133 121.24H378Q446 121.24 446 187.24V434.24Q446 500.24 385 500.24Z",
-        )
+        ImageVector.Builder(
+            name = "bc_tab_library",
+            defaultWidth = 24.dp, defaultHeight = 24.dp,
+            viewportWidth = 24f, viewportHeight = 24f,
+        ).apply {
+            addPath(
+                pathData = addPathNodes(
+                    "M8.95 2.2H15.05A0.7 0.7 0 0 1 15.05 3.6H8.95A0.7 0.7 0 0 1 8.95 2.2Z",
+                ),
+                fill = stroke,
+            )
+            addPath(
+                pathData = addPathNodes(
+                    "M6.95 4.8H17.05A0.7 0.7 0 0 1 17.05 6.2H6.95A0.7 0.7 0 0 1 6.95 4.8Z",
+                ),
+                fill = stroke,
+            )
+            addPath(
+                pathData = addPathNodes(
+                    "M7.3 7.5H16.7A2.8 2.8 0 0 1 19.5 10.3V19A2.8 2.8 0 0 1 16.7 21.8H7.3A2.8 2.8 0 0 1 4.5 19V10.3A2.8 2.8 0 0 1 7.3 7.5Z" +
+                        "M10.75 10.35C10.75 10 11.05 9.8 11.5 9.8C11.9 9.8 12.1 10 12.25 10.35C12.75 11.4 15.65 11.7 15.9 13.95C16.05 15.2 15.45 16.2 14.65 16.6C15.05 15.6 15 14.7 14.55 14.05C14 13.2 13 12.8 12.05 12.5V17.2C12.05 18.4 11.1 19.3 9.95 19.3C8.9 19.3 8.25 18.8 8.25 18.1C8.25 17.1 9.45 16.3 10.75 16.5V10.35Z",
+                ),
+                pathFillType = PathFillType.EvenOdd,
+                fill = stroke,
+            )
+        }.build()
     }
 
     val TabSearch: ImageVector by lazy {

@@ -3662,7 +3662,7 @@ private fun DesktopSidebar(
             DesktopSidebarItem(Icons.Rounded.Podcasts, "Podcasts", destination == DesktopDestination.PODCASTS) {
                 onDestinationSelected(DesktopDestination.PODCASTS)
             }
-            DesktopSidebarItem(BitChordIcons.Library, "Library", destination == DesktopDestination.LIBRARY) {
+            DesktopSidebarItem(BitChordIcons.TabLibrary, "Library", destination == DesktopDestination.LIBRARY) {
                 onDestinationSelected(DesktopDestination.LIBRARY)
             }
             DesktopSidebarItem(BitChordIcons.Search, "Search", destination == DesktopDestination.SEARCH) {
@@ -3801,7 +3801,7 @@ private fun DesktopFloatingNavigation(
     val tabs = listOf(
         DesktopDestination.LISTEN_NOW to (BitChordIcons.Play to "Play"),
         DesktopDestination.EXPLORE to (BitChordIcons.Explore to "Explore"),
-        DesktopDestination.LIBRARY to (BitChordIcons.Library to "Library"),
+        DesktopDestination.LIBRARY to (BitChordIcons.TabLibrary to "Library"),
         DesktopDestination.SEARCH to (BitChordIcons.Search to "Search"),
     )
     val selected = tabs.firstOrNull { it.first == destination }?.first ?: DesktopDestination.LIBRARY
