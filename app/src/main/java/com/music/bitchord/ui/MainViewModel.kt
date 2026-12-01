@@ -5520,10 +5520,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * Runs in [viewModelScope], not the caller's: the sheet the tap came from
      * closes immediately, and a three-hundred-track playlist must not be
      * abandoned halfway because of it.
+     *
+     * [head] bounds the read of a YouTube listing to its first tracks, for a
+     * caller that plays from the top and so must not wait on, or fail for, a
+     * feed with no end.
      */
     fun collectSongs(
         browseId: String,
         artworkFallback: String? = null,
+        head: Int? = null,
         onResult: (Result<List<Song>>) -> Unit,
     ) {
         viewModelScope.launch {
@@ -5565,6 +5570,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     LocalMediaRepository.getLocalMusic(context)
                         .ifEmpty { error(text(R.string.no_local_audio_found)) }
                 }
+                // A caller that only plays from the top asks for [head] tracks:
+                // an `RD…` mix feed never ends, so a whole read of it fails.
+                head != null -> YtMusicRepository.browseSongsHead(browseId, head)
+                    .mapCatching { it.ifEmpty { error("No tracks here") } }
                 else -> YtMusicRepository.allSongs(browseId)
             }
             onResult(result.map { it.withArtwork(artworkFallback) })

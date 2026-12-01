@@ -171,6 +171,15 @@ class PlaylistEntriesTest {
     }
 
     @Test
+    fun `a head read of a feed that never ends stops once it has enough`() = runBlocking {
+        var n = 0
+        val endless: suspend (String) -> JsonElement = { n++; appended(row("v${n.toString().padStart(10, '0')}", "SET$n"), token("P$n")) }
+        val first = appended(row("aaaaaaaaaaa", "SET0"), token("P0"))
+        assertEquals(2, collectSongListing(first, maxPages = 10, whole = false, enough = 2, next = endless).size)
+        assertEquals(1, n)
+    }
+
+    @Test
     fun `a whole listing longer than the page cap fails, and a display listing stops at the cap`() = runBlocking {
         var n = 0
         val endless: suspend (String) -> JsonElement = { n++; appended(row("v${n.toString().padStart(10, '0')}", "SET$n"), token("P$n")) }

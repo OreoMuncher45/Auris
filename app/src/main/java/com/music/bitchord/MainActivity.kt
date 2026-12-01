@@ -2647,7 +2647,7 @@ internal fun BitChordApp(
      * is fetched: a failure is shown only while [stillWanted] holds, so a
      * lookup something else has since replaced fails quietly.
      */
-    val browseSongs: (BrowseTarget, () -> Boolean, (List<Song>) -> Unit) -> Unit = { target, stillWanted, action ->
+    val browseSongs: (BrowseTarget, () -> Boolean, Int?, (List<Song>) -> Unit) -> Unit = { target, stillWanted, head, action ->
         val stamp: (List<Song>) -> Unit = { songs ->
             action(
                 songs.map { song ->
@@ -2668,7 +2668,7 @@ internal fun BitChordApp(
             target.songs.isNotEmpty() -> stamp(target.songs)
             target.browseId == null ->
                 Toast.makeText(context, context.getString(R.string.no_tracks_here), Toast.LENGTH_SHORT).show()
-            else -> viewModel.collectSongs(target.browseId, target.thumbnailUrl) { result ->
+            else -> viewModel.collectSongs(target.browseId, target.thumbnailUrl, head) { result ->
                 result.fold(
                     onSuccess = stamp,
                     onFailure = {
@@ -2682,7 +2682,7 @@ internal fun BitChordApp(
         }
     }
     val withBrowseSongs: (BrowseTarget, (List<Song>) -> Unit) -> Unit = { target, action ->
-        browseSongs(target, { true }, action)
+        browseSongs(target, { true }, null, action)
     }
 
     /**
@@ -2715,6 +2715,8 @@ internal fun BitChordApp(
                 type = BrowseType.PLAYLIST,
             ),
             stillWanted,
+            // Only the top is played, and an `RD…` mix never ends.
+            MIX_PLAY_HEAD,
         ) { songs ->
             if (!stillWanted()) return@browseSongs
             setShuffleForNextQueue(false)
@@ -9068,6 +9070,9 @@ private suspend fun LazyListState.scrollToTopSmoothly() {
     if (firstVisibleItemIndex > SCROLL_TO_TOP_ANIMATED_ROWS) scrollToItem(SCROLL_TO_TOP_ANIMATED_ROWS)
     animateScrollToItem(0)
 }
+
+/** How many of a mix's first tracks a tap reads: a mix feed can run on without end. */
+private const val MIX_PLAY_HEAD = 50
 
 /**
  * Whether a Your Mixes lookup claimed as play request [asked] by [listener]
