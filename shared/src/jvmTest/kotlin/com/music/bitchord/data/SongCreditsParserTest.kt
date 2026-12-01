@@ -2,6 +2,7 @@ package com.music.bitchord.data
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlinx.serialization.json.Json
 
 class SongCreditsParserTest {
@@ -179,5 +180,24 @@ class SongCreditsParserTest {
         val credits = SongCreditsRepository.parseCreditsPage(page)
 
         assertEquals(listOf(SongCredit("Producers", listOf("Pritam", "Sachin-Jigar"))), credits)
+    }
+
+    @Test
+    fun aRefusedCreditsResponseIsAFailureNotNoCredits() {
+        val refused = Json.parseToJsonElement("""{"error":{"code":429,"message":"refused"}}""")
+        assertFailsWith<IllegalStateException> { SongCreditsRepository.creditsPage(refused) }
+
+        val page = Json.parseToJsonElement(
+            """
+            {"contents":{"musicCarouselShelfRenderer":{
+              "header":{"musicCarouselShelfBasicHeaderRenderer":{"title":{"runs":[{"text":"Producers"}]}}},
+              "contents":[
+                {"musicResponsiveListItemRenderer":{"flexColumns":[
+                  {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Pritam"}]}}}]}}
+              ]
+            }}}
+            """.trimIndent()
+        )
+        assertEquals(listOf(SongCredit("Producers", listOf("Pritam"))), SongCreditsRepository.creditsPage(page))
     }
 }

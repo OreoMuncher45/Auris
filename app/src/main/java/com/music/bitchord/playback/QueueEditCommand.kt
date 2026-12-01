@@ -26,6 +26,14 @@ import com.music.bitchord.data.model.Song
  */
 const val ACTION_QUEUE_EDIT = "com.music.bitchord.action.QUEUE_EDIT"
 
+/**
+ * Whether a controller may send [ACTION_QUEUE_EDIT]: only this app's own,
+ * by package and uid both. The service is exported for Android Auto and media
+ * browsers, and any of them could otherwise remove, move or restore rows.
+ */
+internal fun isQueueEditCaller(callerPackage: String, callerUid: Int, ownPackage: String, ownUid: Int): Boolean =
+    callerUid == ownUid && callerPackage == ownPackage
+
 /** The wire format of [ACTION_QUEUE_EDIT]: requests one way, results the other. */
 object QueueEditWire {
     const val OP = "bitchord.queueEdit.op"
@@ -203,13 +211,18 @@ internal fun assertQueueEditOnMainThread() {
  * eligibility re-checked against the live queue by the edit itself.
  *
  * [toItem] builds a restored row's item the way the session takes a
- * handed-back row.
+ * handed-back row. [onUserIntent] is the session door's own report of a
+ * user's queue change, for the one step that does not go through the door:
+ * a row only retagged in place. [inParty] caps an Undo at
+ * [PARTY_UPCOMING_LIMIT] upcoming rows, checked against the live queue.
  */
 internal fun handleQueueEdit(
     player: Player,
     args: Bundle,
     locked: () -> Boolean,
     toItem: (Song) -> MediaItem = { handedBackQueueItem(it.toMediaItem()) },
+    onUserIntent: () -> Unit = {},
+    inParty: () -> Boolean = { false },
 ): Bundle {
     assertQueueEditOnMainThread()
     val targets = QueueEditWire.targets(args)
@@ -217,8 +230,15 @@ internal fun handleQueueEdit(
     val result = when (args.getString(QueueEditWire.OP)) {
         QueueEditWire.OP_REMOVE -> player.removeQueueRows(targets)
         QueueEditWire.OP_CLEAR -> player.clearUserQueueRows()
-        QueueEditWire.OP_MOVE -> player.moveQueueRowsToUser(targets, QueueEditWire.toHead(args), after = QueueEditWire.after(args))
-        QueueEditWire.OP_RESTORE -> QueueEditWire.removal(args)?.let { player.restoreQueueRows(it, toItem) } ?: QueueEditGate.Failed
+        QueueEditWire.OP_MOVE -> player.moveQueueRowsToUser(
+            targets,
+            QueueEditWire.toHead(args),
+            after = QueueEditWire.after(args),
+            onRetaggedInPlace = onUserIntent,
+        )
+        QueueEditWire.OP_RESTORE -> QueueEditWire.removal(args)?.let {
+            player.restoreQueueRows(it, toItem, upcomingLimit = if (inParty()) PARTY_UPCOMING_LIMIT else null)
+        } ?: QueueEditGate.Failed
         else -> QueueEditGate.Failed
     }
     return QueueEditWire.result(result, targets)

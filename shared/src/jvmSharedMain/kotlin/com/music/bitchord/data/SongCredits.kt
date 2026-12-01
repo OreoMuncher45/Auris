@@ -64,7 +64,7 @@ object SongCreditsRepository {
         // The credits page directly: reliable for catalogue tracks.
         var directFailure: Exception? = null
         val direct = try {
-            parseCreditsPage(Innertube.browse("MPTC$videoId"))
+            creditsPage(Innertube.browse("MPTC$videoId"))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -81,7 +81,7 @@ object SongCreditsRepository {
         val browseId = (endpoint["browseId"] as? JsonPrimitive)?.contentOrNull ?: return noCredits()
         val params = (endpoint["params"] as? JsonPrimitive)?.contentOrNull
         // Empty here is no answer either: a failed direct request still makes it a failure.
-        return parseCreditsPage(Innertube.browse(browseId, params)).ifEmpty { noCredits() }
+        return creditsPage(Innertube.browse(browseId, params)).ifEmpty { noCredits() }
     }
 
     /**
@@ -127,6 +127,12 @@ object SongCreditsRepository {
     }
 
     private const val QUEUE_ROW = "playlistPanelVideoRenderer"
+
+    /** [parseCreditsPage] of a browse response, failing when the response is an error object rather than a page with no credits. */
+    internal fun creditsPage(response: JsonElement): List<SongCredit> {
+        if (response is JsonObject && "error" in response) throw IllegalStateException("credits request refused")
+        return parseCreditsPage(response)
+    }
 
     internal fun parseCreditsPage(root: JsonElement): List<SongCredit> {
         val credits = mutableListOf<SongCredit>()
