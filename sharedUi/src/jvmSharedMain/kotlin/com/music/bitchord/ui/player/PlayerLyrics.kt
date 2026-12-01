@@ -2812,44 +2812,44 @@ private fun CurrentLyricLine(
             // The fade's layer is as big as this box: with the margin in it, a
             // halo is not cut square while the line fades in or out.
             Box(Modifier.withGlowMargin(GLOW_ROOM)) {
-            val itemInstrumental = lineItem == null || lineItem.isGap
-            val swept = lineItem?.takeIf { !itemInstrumental && it.isWordSynced }
-            if (swept != null) {
-                // Only the line being sung carries the glow and the feather's
-                // offscreen layer; the one sliding out keeps the plain fade.
-                // The whole target, not the index alone: a source that swaps
-                // in a new version of the same line keeps its index, and the
-                // outgoing copy would glow alongside the incoming one. By
-                // reference first (the target usually holds [current] itself,
-                // at no cost per frame), then by value: a refresh can hand over
-                // an equal copy of the line, which must keep its glow.
-                val sung = itemIndex == index && (lineItem === current || lineItem == current) && lineText == text
-                SweptLyricLine(
-                    line = swept,
-                    clock = clock,
-                    style = lineStyle,
-                    dimAlpha = UNSUNG_ALPHA_STRIP,
-                    ink = ink,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    glowAlpha = if (sung) glow else 0f,
-                    glowLayerOutset = GLOW_ROOM,
-                    feather = sung,
-                    rise = false,
-                )
-            } else {
-                Text(
-                    text = lineText,
-                    style = lineStyle.forText(lineText),
-                    color = if (itemInstrumental) {
-                        ink.copy(alpha = alphas.tertiary)
-                    } else {
-                        ink.copy(alpha = alphas.secondary)
-                    },
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
+                val itemInstrumental = lineItem == null || lineItem.isGap
+                val swept = lineItem?.takeIf { !itemInstrumental && it.isWordSynced }
+                if (swept != null) {
+                    // Only the line being sung carries the glow and the feather's
+                    // offscreen layer; the one sliding out keeps the plain fade.
+                    // The whole target, not the index alone: a source that swaps
+                    // in a new version of the same line keeps its index, and the
+                    // outgoing copy would glow alongside the incoming one. By
+                    // reference first (the target usually holds [current] itself,
+                    // at no cost per frame), then by value: a refresh can hand over
+                    // an equal copy of the line, which must keep its glow.
+                    val sung = itemIndex == index && (lineItem === current || lineItem == current) && lineText == text
+                    SweptLyricLine(
+                        line = swept,
+                        clock = clock,
+                        style = lineStyle,
+                        dimAlpha = UNSUNG_ALPHA_STRIP,
+                        ink = ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        glowAlpha = if (sung) glow else 0f,
+                        glowLayerOutset = GLOW_ROOM,
+                        feather = sung,
+                        rise = false,
+                    )
+                } else {
+                    Text(
+                        text = lineText,
+                        style = lineStyle.forText(lineText),
+                        color = if (itemInstrumental) {
+                            ink.copy(alpha = alphas.tertiary)
+                        } else {
+                            ink.copy(alpha = alphas.secondary)
+                        },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
         Spacer(Modifier.width(6.dp))
