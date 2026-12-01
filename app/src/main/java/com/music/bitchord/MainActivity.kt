@@ -243,11 +243,10 @@ import com.music.bitchord.playback.PlayerDeepLink
 import com.music.bitchord.playback.QueueBuilder
 import com.music.bitchord.playback.QueueCoordinator
 import com.music.bitchord.playback.QueueEdits
-import com.music.bitchord.playback.clearUserQueueRows
-import com.music.bitchord.playback.moveQueueRowsToUser
-import com.music.bitchord.playback.removeQueueRows
-import com.music.bitchord.playback.partyRestoreFits
-import com.music.bitchord.playback.restoreQueueRows
+import com.music.bitchord.playback.PARTY_UPCOMING_LIMIT
+import com.music.bitchord.playback.QueueEditGate
+import com.music.bitchord.playback.QueueEditHost
+import com.music.bitchord.playback.queueEdit
 import com.music.bitchord.ui.player.LocalQueueEditing
 import com.music.bitchord.ui.player.QueueBulkAction
 import com.music.bitchord.ui.player.QueueEditing
@@ -1376,6 +1375,34 @@ internal fun BitChordApp(
         locked
     }
 
+    // The queue screen's swipes, held-row menu, multi-select and Undo. One
+    // object for the life of the app; its callbacks are refreshed below.
+    val queueEditing = remember { QueueEditing() }
+    // The gate's host: every queue edit and add is decided by
+    // [QueueEditGate.verdict] there. The lock is read as the session wrapper
+    // reads it, once per edit. Read through [queueEditRefs], refreshed as this
+    // recomposes, so the host itself is built once.
+    val queueEditRefs = remember { QueueEditRefs() }
+    queueEditRefs.controller = controller
+    queueEditRefs.hostOnly = showHostOnlyNotice
+    queueEditRefs.full = { showQueueNotice(context.getString(R.string.party_queue_full, PARTY_UPCOMING_LIMIT)) }
+    val queueEditHost = remember(queueEditing) {
+        QueueEditHost(
+            editing = queueEditing,
+            player = { queueEditRefs.controller },
+            send = { args -> queueEditRefs.controller?.queueEdit(args) },
+            locked = { ListenTogether.state.value.controlsLocked },
+            inParty = { ListenTogether.state.value.inParty },
+            swipeToPlayNext = { AppSettings.swipeToPlayNext.value },
+            onRefusedByHost = { queueEditRefs.hostOnly() },
+            onQueueFull = { queueEditRefs.full() },
+            executor = ContextCompat.getMainExecutor(context),
+        )
+    }
+    // Lock transitions, as the UI sees them on the main thread: the epoch moves
+    // on, and lock-on withdraws the Undo notice and ends the selection.
+    LaunchedEffect(controlsLocked) { queueEditing.onLockChanged(controlsLocked) }
+
     /**
      * The one play/pause every surface presses.
      *
@@ -2198,68 +2225,41 @@ internal fun BitChordApp(
             }
         }
     }
-    val addToQueue: (Song) -> Unit = { song ->
+    /**
+     * One song into Next in queue — at its head for Play next, else at the end
+     * of what the user queued (a song asked for by name outranks whatever
+     * AutoPlay lined up behind it) — as a new entry. Through the gate first
+     * (rows 1, 18–20): a locked party says so, a full one says that. From a
+     * queue row's menu, [row] names the row and its song is the player's live
+     * item, resolved strictly (rows 7, 8).
+     */
+    val queueOne: (Song, Boolean, QueueEdits.Target?) -> Unit = { song, next, row ->
         scope.launch {
-            if (refusedByHost()) return@launch
-            // The end of what the user queued, not the end of the queue: a song
-            // asked for by name outranks whatever AutoPlay lined up behind it.
+            val verdict = queueEditHost.addVerdict(1, if (next) QueueEditGate.At.HEAD else QueueEditGate.At.END, row)
+            if (verdict !is QueueEditGate.Apply) return@launch
             controller?.let {
-                if (ListenTogether.state.value.inParty) {
-                    val upcoming = (it.mediaItemCount - (it.currentMediaItemIndex + 1)).coerceAtLeast(0)
-                    if (upcoming >= 25) {
-                        showQueueNotice(context.getString(R.string.party_queue_full, 25))
-                        return@launch
-                    }
-                }
+                val source = verdict.indices.firstOrNull()?.let { at -> it.getMediaItemAt(at).toSong() } ?: song
                 val current = it.currentMediaItem?.toSong()
                 val timeline = player.queue.takeIf { q -> q.size == it.mediaItemCount }
                     ?: (0 until it.mediaItemCount).map { idx -> it.getMediaItemAt(idx).toSong() }
                 val at = QueueCoordinator.findUserQueueInsertionIndex(
                     timeline = timeline,
                     currentIndex = it.currentMediaItemIndex,
-                    isNext = false,
+                    isNext = next,
                 )
-                val queued = song.copy(
+                val queued = source.copy(
                     radioName = current?.radioName,
                     playbackSource = current?.playbackSource ?: queueLabel,
                     playbackSourceType = current?.playbackSourceType ?: PlaybackSourceType.QUEUE,
                     playbackSourceId = current?.playbackSourceId,
                 ).asQueueEntry(QueueTier.USER_QUEUE)
                 it.addMediaItem(at, queued.toMediaItem())
-                showQueueNotice(context.getString(R.string.song_added_to_queue))
+                showQueueNotice(context.getString(if (next) R.string.song_will_play_next else R.string.song_added_to_queue))
             }
         }
     }
-    val playNext: (Song) -> Unit = { song ->
-        scope.launch {
-            if (refusedByHost()) return@launch
-            controller?.let {
-                if (ListenTogether.state.value.inParty) {
-                    val upcoming = (it.mediaItemCount - (it.currentMediaItemIndex + 1)).coerceAtLeast(0)
-                    if (upcoming >= 25) {
-                        showQueueNotice(context.getString(R.string.party_queue_full, 25))
-                        return@launch
-                    }
-                }
-                val current = it.currentMediaItem?.toSong()
-                val timeline = player.queue.takeIf { q -> q.size == it.mediaItemCount }
-                    ?: (0 until it.mediaItemCount).map { idx -> it.getMediaItemAt(idx).toSong() }
-                val at = QueueCoordinator.findUserQueueInsertionIndex(
-                    timeline = timeline,
-                    currentIndex = it.currentMediaItemIndex,
-                    isNext = true,
-                )
-                val queued = song.copy(
-                    radioName = current?.radioName,
-                    playbackSource = current?.playbackSource ?: queueLabel,
-                    playbackSourceType = current?.playbackSourceType ?: PlaybackSourceType.QUEUE,
-                    playbackSourceId = current?.playbackSourceId,
-                ).asQueueEntry(QueueTier.USER_QUEUE)
-                it.addMediaItem(at, queued.toMediaItem())
-                showQueueNotice(context.getString(R.string.song_will_play_next))
-            }
-        }
-    }
+    val addToQueue: (Song) -> Unit = { song -> queueOne(song, false, null) }
+    val playNext: (Song) -> Unit = { song -> queueOne(song, true, null) }
     val onSongSwipe: (Song) -> Unit = { song ->
         if (AppSettings.swipeToPlayNext.value) playNext(song) else addToQueue(song)
     }
@@ -2340,26 +2340,21 @@ internal fun BitChordApp(
     val queueSongs: (List<Song>, Boolean) -> Unit = { songs, next ->
         if (songs.isNotEmpty()) {
             scope.launch {
-                if (refusedByHost()) return@launch
+                // Through the gate (rows 1, 18–20): in a party only what fits,
+                // the first of them starting an empty player.
+                val toAdd = when (val v = queueEditHost.addVerdict(songs.size, if (next) QueueEditGate.At.HEAD else QueueEditGate.At.END)) {
+                    is QueueEditGate.Apply -> songs
+                    is QueueEditGate.ApplyPartial -> songs.take(v.count)
+                    else -> return@launch
+                }
                 val c = controller
                 if (c == null || c.mediaItemCount == 0) {
                     // Nothing to queue behind. "Add to queue" on a silent
                     // player can only mean start here — and adding without
                     // preparing would leave the list sitting in a player that
                     // never gets round to it.
-                    play(songs, 0)
+                    play(toAdd, 0)
                 } else {
-                    val toAdd = if (ListenTogether.state.value.inParty) {
-                        val upcoming = (c.mediaItemCount - (c.currentMediaItemIndex + 1)).coerceAtLeast(0)
-                        val slotsLeft = (25 - upcoming).coerceAtLeast(0)
-                        if (slotsLeft <= 0) {
-                            showQueueNotice(context.getString(R.string.party_queue_full, 25))
-                            return@launch
-                        }
-                        songs.take(slotsLeft)
-                    } else {
-                        songs
-                    }
                     val timeline = player.queue.takeIf { q -> q.size == c.mediaItemCount }
                         ?: (0 until c.mediaItemCount).map { idx -> c.getMediaItemAt(idx).toSong() }
                     val at = QueueCoordinator.findUserQueueInsertionIndex(
@@ -3145,21 +3140,14 @@ internal fun BitChordApp(
         }
     }
 
-    // The queue screen's swipes, held-row menu, multi-select and Undo. One
-    // object for the life of the app; its callbacks are refreshed here.
-    val queueEditing = remember { QueueEditing() }
-    // Every edit names its rows by entry, not by index alone, so a queue that
-    // changed under the screen can't have the wrong rows edited.
-    // A Listen Together host that has locked the transport refuses each edit
-    // ([refusedByHost] says why); the row then reports nothing done.
-    queueEditing.onSwipeToQueue = { index, song ->
-        !refusedByHost() && controller?.moveQueueRowsToUser(
-            listOf(QueueEdits.Target(index, song)),
-            AppSettings.swipeToPlayNext.value,
-            player.queue,
-        ) == true
-    }
-    queueEditing.onSongMenu = { _, queueSong ->
+    // Every queue edit goes through [queueEditHost]: the gate decides it,
+    // the service carries it out, and its answer settles Undo and the selection.
+    queueEditing.onEdit = queueEditHost::submit
+    queueEditing.onRefusedByHost = showHostOnlyNotice
+    queueEditing.onSongMenu = { target ->
+        val queueSong = target.song
+        // Play next / Add to queue from here add this row's live song as a new entry.
+        sheets.songMenu.queueTarget = target
         // Hung off the held row, in the player's own window, without the
         // rows that are about the track playing now.
         val held = LongPressOrigin.consume()?.bounds
@@ -3172,53 +3160,13 @@ internal fun BitChordApp(
         }
         sheets.songMenu.song = queueSong
     }
-    val offerQueueUndo: (QueueEdits.Removal?, Boolean) -> Unit = { removal, cleared ->
-        if (removal != null && removal.rows.isNotEmpty()) {
-            val kind = when {
-                cleared -> QueueUndoKind.Cleared
-                removal.rows.size == 1 -> QueueUndoKind.RemovedOne(removal.rows.first().song.title)
-                else -> QueueUndoKind.RemovedMany(removal.rows.size)
-            }
-            queueEditing.undo = QueueUndoNotice(System.nanoTime(), kind, removal) undo@{
-                // Refused while a party host has the queue locked: the offer stays up.
-                if (refusedByHost()) return@undo false
-                // A party queue holds at most MAX_PARTY_UPCOMING_QUEUE upcoming
-                // rows, as the add paths enforce: the whole restore is refused
-                // rather than partly applied, and the offer stays up.
-                val c = controller
-                if (c != null && ListenTogether.state.value.inParty &&
-                    !partyRestoreFits(
-                        (c.mediaItemCount - (c.currentMediaItemIndex + 1)).coerceAtLeast(0),
-                        removal.rows.size,
-                    )
-                ) {
-                    showQueueNotice(context.getString(R.string.party_queue_full, 25))
-                    return@undo false
-                }
-                // False when nothing went back (the queue was replaced since):
-                // the offer then stays until it times out, as a refusal does.
-                controller?.restoreQueueRows(removal) == true
-            }
-        }
-    }
-    queueEditing.onSwipeRemove = remove@{ index, song ->
-        if (refusedByHost()) return@remove false
-        val removal = controller?.removeQueueRows(listOf(QueueEdits.Target(index, song)), player.queue)
-        offerQueueUndo(removal, false)
-        // Only a removal that took a row out counts; the row springs back otherwise.
-        removal != null && removal.rows.isNotEmpty()
-    }
     queueEditing.onBulkAction = { targets, action ->
         // The songs the user ticked, as the screen showed them — not whatever
-        // sits at those indices in the queue by now.
+        // sits at those indices in the queue by now. Remove and Play next are
+        // queue edits and reach [queueEditHost] through onEdit instead.
         val songs = targets.map { it.song }
         when (action) {
-            QueueBulkAction.REMOVE -> if (!refusedByHost()) {
-                offerQueueUndo(controller?.removeQueueRows(targets, player.queue), false)
-            }
-            QueueBulkAction.PLAY_NEXT -> if (!refusedByHost()) {
-                controller?.moveQueueRowsToUser(targets, toHead = true, known = player.queue)
-            }
+            QueueBulkAction.REMOVE, QueueBulkAction.PLAY_NEXT -> Unit
             QueueBulkAction.PLAYLIST -> if (songs.isNotEmpty()) {
                 viewModel.loadPlaylists()
                 sheets.playlistPick.songs = songs
@@ -3396,18 +3344,18 @@ internal fun BitChordApp(
                 }
             },
             // Removed with an Undo under the queue.
-            onRemoveFromQueue = {
-                // A locked party listener removes nothing, so offers no Undo.
-                if (!refusedByHost()) {
-                    offerQueueUndo(
-                        controller?.removeQueueRows(
-                            QueueEdits.targetsAt(player.queue, listOf(it)),
-                            player.queue,
-                        ),
-                        false,
-                    )
-                }
+            onRemoveFromQueue = { index ->
+                // Through the gate: the row as the screen drew it (rows 1, 7, 8, 11b, 12).
+                QueueEdits.drawnTarget(player.queue, index)?.let { queueEditHost.submit(QueueEditGate.RowRemove(it)) }
             },
+            // The one queue edit that stays a plain controller call, by
+            // design: a drag sends a move per neighbour crossed, the moment it
+            // crosses, so the list under the finger and the queue stay in
+            // step, and PartySync's drag bracket ([setQueueDragActive])
+            // publishes the result once on drop. Each step is gated in the
+            // queue itself ([QueueEditGate.DragMove]: the lock says so once
+            // per drag, a stale held row or drop slot ends the drag); the
+            // session wrapper refuses it again if the lock went on since.
             onMoveInQueue = { from, to -> controller?.moveMediaItem(from, to) },
             onQueueDragActiveChange = { active -> controller?.setQueueDragActive(active) },
             // The queue's search asks for both of these by name, and both are
@@ -3560,9 +3508,7 @@ internal fun BitChordApp(
             onClearQueue = {
                 // Keep what's playing and context/autoplay; drop user-queued
                 // tracks, with an Undo under the queue.
-                if (!refusedByHost()) {
-                    offerQueueUndo(controller?.clearUserQueueRows(player.queue), true)
-                }
+                queueEditHost.submit(QueueEditGate.Clear)
             },
         )
         }
@@ -3969,8 +3915,8 @@ internal fun BitChordApp(
                 presentation = presentation,
                 signedIn = signedInState.value,
                 likeStatus = likeStatusesState.value[song.videoId] ?: LikeStatus.INDIFFERENT,
-                onPlayNext = { playNext(song); sheets.songMenu.song = null },
-                onAddToQueue = { addToQueue(song); sheets.songMenu.song = null },
+                onPlayNext = { queueOne(song, true, sheets.songMenu.queueTarget.takeIf { sheets.songMenu.fromQueue }); sheets.songMenu.song = null },
+                onAddToQueue = { queueOne(song, false, sheets.songMenu.queueTarget.takeIf { sheets.songMenu.fromQueue }); sheets.songMenu.song = null },
                 onStartRadio = { startRadio(song); sheets.songMenu.song = null },
                 // Stays open: the row it replaces itself with is the
                 // progress, and closing the sheet would hide the only
@@ -8571,6 +8517,9 @@ internal class RootSheets {
          * rows about the track playing now are left out.
          */
         var fromQueue by mutableStateOf(false)
+
+        /** With [fromQueue]: the held row as the screen drew it, for the menu's adds. */
+        var queueTarget: QueueEdits.Target? = null
         /** The held queue row, in window coordinates, for the menu to hang off. */
         var queueAnchor: androidx.compose.ui.unit.IntRect? = null
         /**
@@ -9016,4 +8965,11 @@ private suspend fun LazyListState.scrollToTopSmoothly() {
     if (firstVisibleItemIndex == 0 && firstVisibleItemScrollOffset == 0) return
     if (firstVisibleItemIndex > SCROLL_TO_TOP_ANIMATED_ROWS) scrollToItem(SCROLL_TO_TOP_ANIMATED_ROWS)
     animateScrollToItem(0)
+}
+
+/** What the queue's [QueueEditHost] reads of the app as it recomposes; see BitChordApp. */
+private class QueueEditRefs {
+    var controller: androidx.media3.session.MediaController? = null
+    var hostOnly: () -> Unit = {}
+    var full: () -> Unit = {}
 }
