@@ -2392,6 +2392,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             // restore or request still in flight for the old one. The chip goes
             // with it, since chips are the session's own.
             AppSettings.spotifySpdcToken.drop(1).collect {
+                dropSpotifyPages()
                 resetFlowState()
                 if (AppSettings.homeProvider.value == HomeProvider.SPOTIFY) {
                     homeFacet.value = ""
@@ -4622,6 +4623,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     if (ours(it)) it.copy(songs = songs) else it
                 }
             }
+            fun retireStalePage() {
+                val kept = _detailStack.value.filterNot(::ours)
+                if (kept.size != _detailStack.value.size) {
+                    _detailStack.value = kept
+                    cancelClosedSpotifyLoads()
+                }
+            }
             // The list only had a thumbnail; the full-size cover replaces it
             // once this page has asked for it.
             launch {
@@ -4630,7 +4638,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         SpotifyLibrary.cover(playlistId)
                     }
                 }.getOrNull() ?: return@launch
-                if (AppSettings.spotifySessionStamp() != sessionAtStart) return@launch
+                if (AppSettings.spotifySessionStamp() != sessionAtStart) {
+                    retireStalePage()
+                    return@launch
+                }
                 _detailStack.value = _detailStack.value.map {
                     if (ours(it)) it.copy(thumbnailUrl = cover) else it
                 }
@@ -4642,7 +4653,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         // Called on the IO thread: the write goes to the main thread,
                         // with the rest of this page's writes, and with this load.
                         this@launch.launch(Dispatchers.Main.immediate) {
-                            if (AppSettings.spotifySessionStamp() != sessionAtStart) return@launch
+                            if (AppSettings.spotifySessionStamp() != sessionAtStart) {
+                                retireStalePage()
+                                return@launch
+                            }
                             setSongs(UiState.Success(soFar.map { it.asPendingSong() }))
                         }
                     }
@@ -4650,11 +4664,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }.getOrElse {
                 // A cancelled load (its page closed or reopened) writes nothing.
                 if (it is CancellationException) throw it
-                if (AppSettings.spotifySessionStamp() != sessionAtStart) return@launch
+                if (AppSettings.spotifySessionStamp() != sessionAtStart) {
+                    retireStalePage()
+                    return@launch
+                }
                 setSongs(UiState.Error(it.message ?: text(R.string.failed)))
                 return@launch
             }
-            if (AppSettings.spotifySessionStamp() != sessionAtStart) return@launch
+            if (AppSettings.spotifySessionStamp() != sessionAtStart) {
+                retireStalePage()
+                return@launch
+            }
             if (tracks.isEmpty()) {
                 setSongs(UiState.Error(text(R.string.spotify_empty_tracks)))
                 return@launch
@@ -5593,6 +5613,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private fun dropSpotifyPages() {
+        val kept = _detailStack.value.filterNot { it.browseId.startsWith("spotify:") }
+        if (kept.size != _detailStack.value.size) {
+            _detailStack.value = kept
+            cancelClosedSpotifyLoads()
+        }
+    }
+
     private fun clearListenerState(restoreCached: Boolean = false) {
         dropListenerPages()
         _account.value = null
@@ -5950,14 +5978,24 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         if (currentFlowOwner() == owner) {
                             _flowQueue.value = UiState.Success(it)
                             FlowStore.saveSnapshot(it, owner.yt.listener, owner.sp.token)
+                        } else if (flowLoadToken == myToken) {
+                            _flowQueue.compareAndSet(UiState.Loading, UiState.Success(emptyList()))
                         }
                     },
                     onFailure = {
-                        if (currentFlowOwner() == owner) _flowQueue.value = UiState.Error(it.friendly())
+                        if (it is CancellationException) throw it
+                        if (currentFlowOwner() == owner) {
+                            _flowQueue.value = UiState.Error(it.friendly())
+                        } else if (flowLoadToken == myToken) {
+                            _flowQueue.compareAndSet(UiState.Loading, UiState.Success(emptyList()))
+                        }
                     },
                 )
             } finally {
-                if (flowLoadToken == myToken) _flowLoading.value = false
+                if (flowLoadToken == myToken) {
+                    _flowLoading.value = false
+                    _flowQueue.compareAndSet(UiState.Loading, UiState.Success(emptyList()))
+                }
             }
         }
     }
@@ -6069,14 +6107,24 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                             _flowQueue.value = UiState.Success(it)
                             _flowSaved.value = false
                             FlowStore.saveSnapshot(it, owner.yt.listener, owner.sp.token)
+                        } else if (flowLoadToken == myToken) {
+                            _flowQueue.compareAndSet(UiState.Loading, UiState.Success(emptyList()))
                         }
                     },
                     onFailure = {
-                        if (currentFlowOwner() == owner) _flowQueue.value = UiState.Error(it.friendly())
+                        if (it is CancellationException) throw it
+                        if (currentFlowOwner() == owner) {
+                            _flowQueue.value = UiState.Error(it.friendly())
+                        } else if (flowLoadToken == myToken) {
+                            _flowQueue.compareAndSet(UiState.Loading, UiState.Success(emptyList()))
+                        }
                     },
                 )
             } finally {
-                if (flowLoadToken == myToken) _flowLoading.value = false
+                if (flowLoadToken == myToken) {
+                    _flowLoading.value = false
+                    _flowQueue.compareAndSet(UiState.Loading, UiState.Success(emptyList()))
+                }
             }
         }
     }
