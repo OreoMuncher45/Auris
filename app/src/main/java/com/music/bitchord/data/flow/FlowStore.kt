@@ -61,10 +61,13 @@ object FlowStore {
     // Fresh for a day; older snapshots rebuild on next use.
 
     private const val KEY_FLOW_SNAPSHOT = "flow_snapshot"
+    private const val KEY_FLOW_SNAPSHOT_PACKED = "flow_snapshot_packed"
     private const val KEY_FLOW_BUILT_AT = "flow_built_at"
     private const val KEY_FLOW_SNAPSHOT_VERSION = "flow_snapshot_version"
     private const val KEY_FLOW_SNAPSHOT_APP = "flow_snapshot_app"
     private const val KEY_FLOW_SNAPSHOT_ALGORITHM = "flow_snapshot_algorithm"
+    private const val KEY_FLOW_SNAPSHOT_LISTENER = "flow_snapshot_listener"
+    private const val SNAPSHOT_FIELD_SEP = "\u001d"
 
     /**
      * The shape of a stored mix.
@@ -73,7 +76,7 @@ object FlowStore {
      * older build is read back as if it were current otherwise, and the mix
      * the listener sees is the one the previous build built.
      */
-    private const val SNAPSHOT_VERSION = 2
+    private const val SNAPSHOT_VERSION = 3
 
     /** A snapshot older than this rebuilds instead of restoring. */
     const val FLOW_TTL_MS = 24L * 60 * 60 * 1000
@@ -81,18 +84,45 @@ object FlowStore {
     /** A mix older than this rebuilds itself in the background, hourly. */
     const val FLOW_AUTO_REFRESH_MS = 60L * 60 * 1000
 
-    /** Age of the stored mix, or null when there is none. */
-    fun snapshotAgeMs(): Long? =
-        readSnapshot()?.let { (_, builtAt) -> System.currentTimeMillis() - builtAt }
+    private fun snapshotOwnerDigest(listener: String?, spotifyToken: String?): String {
+        val ytPart = listener?.let { "yt:$it" } ?: "yt:guest"
+        val spPart = spotifyToken?.takeIf { it.isNotBlank() }?.let { "sp:$it" } ?: "sp:none"
+        val raw = "$ytPart\u0000$spPart"
+        return java.security.MessageDigest.getInstance("SHA-256")
+            .digest(raw.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(java.util.Locale.ROOT, it) }
+    }
 
-    fun saveSnapshot(songs: List<Song>) {
+    /** Age of the stored mix for [listener] and [spotifyToken], or null when there is none. */
+    fun snapshotAgeMs(
+        listener: String? = com.music.bitchord.data.innertube.Innertube.listener,
+        spotifyToken: String? = com.music.bitchord.data.settings.AppSettings.spotifySessionStamp().token,
+    ): Long? =
+        readSnapshot(listener, spotifyToken)?.let { (_, builtAt) -> System.currentTimeMillis() - builtAt }
+
+    fun saveSnapshot(
+        songs: List<Song>,
+        listener: String? = com.music.bitchord.data.innertube.Innertube.listener,
+        spotifyToken: String? = com.music.bitchord.data.settings.AppSettings.spotifySessionStamp().token,
+    ) {
         if (!this::prefs.isInitialized || songs.isEmpty()) return
+        val builtAt = System.currentTimeMillis()
+        val digest = snapshotOwnerDigest(listener, spotifyToken)
+        val packed = listOf(
+            SNAPSHOT_VERSION.toString(),
+            FlowEngine.ALGORITHM_VERSION.toString(),
+            digest,
+            builtAt.toString(),
+            encodeFlowSnapshot(songs),
+        ).joinToString(SNAPSHOT_FIELD_SEP)
         prefs.edit()
-            .putString(KEY_FLOW_SNAPSHOT, encodeFlowSnapshot(songs))
-            .putLong(KEY_FLOW_BUILT_AT, System.currentTimeMillis())
-            .putInt(KEY_FLOW_SNAPSHOT_VERSION, SNAPSHOT_VERSION)
-            .putInt(KEY_FLOW_SNAPSHOT_APP, BuildConfig.VERSION_CODE)
-            .putInt(KEY_FLOW_SNAPSHOT_ALGORITHM, FlowEngine.ALGORITHM_VERSION)
+            .putString(KEY_FLOW_SNAPSHOT_PACKED, packed)
+            .remove(KEY_FLOW_SNAPSHOT)
+            .remove(KEY_FLOW_BUILT_AT)
+            .remove(KEY_FLOW_SNAPSHOT_VERSION)
+            .remove(KEY_FLOW_SNAPSHOT_APP)
+            .remove(KEY_FLOW_SNAPSHOT_ALGORITHM)
+            .remove(KEY_FLOW_SNAPSHOT_LISTENER)
             .apply()
     }
 
@@ -111,40 +141,49 @@ object FlowStore {
      * algorithm changed, and a stored mix from the old one is not what this
      * build would build today.
      */
-    fun readSnapshot(): Pair<List<Song>, Long>? {
+    fun readSnapshot(
+        listener: String? = com.music.bitchord.data.innertube.Innertube.listener,
+        spotifyToken: String? = com.music.bitchord.data.settings.AppSettings.spotifySessionStamp().token,
+    ): Pair<List<Song>, Long>? {
         if (!this::prefs.isInitialized) return null
-        val version = prefs.getInt(KEY_FLOW_SNAPSHOT_VERSION, 0)
-        // The snapshot's *shape* is what decides whether it can be read, and
-        // [SNAPSHOT_VERSION] is that decision. The app's own version used to be
-        // part of it, so every update — every draft, every install — threw the
-        // listener's mix away and made them build a fresh one. An upgrade is
-        // not a new listener.
+        val packed = prefs.getString(KEY_FLOW_SNAPSHOT_PACKED, null)?.takeIf { it.isNotEmpty() }
+            ?: return null
+        val parts = packed.split(SNAPSHOT_FIELD_SEP, limit = 5)
+        if (parts.size != 5) {
+            clearSnapshot()
+            return null
+        }
+        val version = parts[0].toIntOrNull() ?: 0
         if (version != SNAPSHOT_VERSION) {
             clearSnapshot()
             return null
         }
-        // The algorithm that built it. A mix from another algorithm is not
-        // this build's mix, whatever shape it is in.
-        if (prefs.getInt(KEY_FLOW_SNAPSHOT_ALGORITHM, 0) != FlowEngine.ALGORITHM_VERSION) {
+        val algorithm = parts[1].toIntOrNull() ?: 0
+        if (algorithm != FlowEngine.ALGORITHM_VERSION) {
             clearSnapshot()
             return null
         }
-        val text = prefs.getString(KEY_FLOW_SNAPSHOT, null)?.takeIf { it.isNotEmpty() }
-            ?: return null
-        val songs = decodeFlowSnapshot(text)
+        val storedOwner = parts[2]
+        if (storedOwner != snapshotOwnerDigest(listener, spotifyToken)) {
+            return null
+        }
+        val builtAt = parts[3].toLongOrNull() ?: return null
+        val songs = decodeFlowSnapshot(parts[4])
         if (songs.isEmpty()) return null
-        return songs to prefs.getLong(KEY_FLOW_BUILT_AT, 0L)
+        return songs to builtAt
     }
 
     /** Forgets the stored mix, so the next use builds a fresh one. */
     fun clearSnapshot() {
         if (!this::prefs.isInitialized) return
         prefs.edit()
+            .remove(KEY_FLOW_SNAPSHOT_PACKED)
             .remove(KEY_FLOW_SNAPSHOT)
             .remove(KEY_FLOW_BUILT_AT)
             .remove(KEY_FLOW_SNAPSHOT_VERSION)
             .remove(KEY_FLOW_SNAPSHOT_APP)
             .remove(KEY_FLOW_SNAPSHOT_ALGORITHM)
+            .remove(KEY_FLOW_SNAPSHOT_LISTENER)
             .apply()
     }
 

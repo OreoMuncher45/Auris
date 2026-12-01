@@ -1073,7 +1073,7 @@ object AppSettings {
      */
     val showCacheFolder = MutableStateFlow(false)
 
-    // ── Replay ──────────────────────────────────────────────────────────────
+    // -- Replay --------------------------------------------------------------
 
     /**
      * Whether Replay may work out a genre chart.
@@ -1087,7 +1087,7 @@ object AppSettings {
      */
     val replayGenres = MutableStateFlow(true)
 
-    // ── Library ─────────────────────────────────────────────────────────────
+    // -- Library -------------------------------------------------------------
 
     /** Hides short clips, recorder output and non-music formats from Local Music. */
     val filterNonMusicAudio = MutableStateFlow(true)
@@ -1299,7 +1299,7 @@ object AppSettings {
     /** Empty means every MediaStore folder; otherwise this is a persisted SAF tree URI. */
     val localMusicFolderUri = MutableStateFlow("")
 
-    // ── WebDAV ────────────────────────────────────────────────────────────
+    // -- WebDAV ------------------------------------------------------------
 
     /**
      * Remote music library over WebDAV (e.g. Nextcloud's Music folder).
@@ -1313,7 +1313,7 @@ object AppSettings {
     val webdavUsername = MutableStateFlow("")
     val webdavPassword = MutableStateFlow("")
 
-    // ── SMB ───────────────────────────────────────────────────────────────
+    // -- SMB ---------------------------------------------------------------
 
     /**
      * Remote music library on an SMB file share (a NAS, a Windows box).
@@ -1343,7 +1343,7 @@ object AppSettings {
     /** How many playlists [pinnedPlaylists] can hold at once. */
     const val MAX_PINNED_PLAYLISTS = 5
 
-    // ── Scrobbling ──────────────────────────────────────────────────────
+    // -- Scrobbling ------------------------------------------------------
 
     /** One release gate shared by the settings UI and the playback service. */
     val scrobblingAvailable = true
@@ -1365,7 +1365,36 @@ object AppSettings {
     val listenBrainzPrimaryArtistOnly = MutableStateFlow(false)
     val spotifySpdcToken = MutableStateFlow("")
 
-    // ── Discord Rich Presence ───────────────────────────────────────────
+    /**
+     * Active Spotify cookie and its monotonic session generation.
+     * Two stamps are equal only while the same Spotify session remains active;
+     * switching away and back (A -> B -> A or A -> signed out -> A) advances
+     * [generation] so stale in-flight fetches and cached cards are rejected.
+     */
+    data class SpotifySessionStamp(val token: String?, val generation: Long)
+
+    private val spotifySessionLock = Any()
+    @Volatile private var spotifySessionGenerationValue = 0L
+    @Volatile private var lastObservedSpotifyCookie: String? = null
+
+    fun <T> withSpotifySessionLock(block: (SpotifySessionStamp) -> T): T =
+        synchronized(spotifySessionLock) {
+            val current = spotifySpdcToken.value.takeIf { it.isNotBlank() }
+            if (lastObservedSpotifyCookie != current) {
+                lastObservedSpotifyCookie = current
+                spotifySessionGenerationValue++
+            }
+            block(SpotifySessionStamp(current, spotifySessionGenerationValue))
+        }
+
+    fun spotifySessionStamp(): SpotifySessionStamp = withSpotifySessionLock { it }
+
+    fun <T> whileSpotifySession(stamp: SpotifySessionStamp, block: () -> T): T? =
+        withSpotifySessionLock { live ->
+            if (live == stamp) block() else null
+        }
+
+    // -- Discord Rich Presence -------------------------------------------
 
     /**
      * The connected Discord account's token, mirrored out of [AuthStore] so
@@ -1906,7 +1935,15 @@ object AppSettings {
         listenBrainzEnabled.value = prefs.getBoolean(KEY_LISTENBRAINZ_ENABLED, false)
         listenBrainzToken.value = prefs.getString(KEY_LISTENBRAINZ_TOKEN, "").orEmpty()
         listenBrainzPrimaryArtistOnly.value = prefs.getBoolean(KEY_LISTENBRAINZ_PRIMARY_ARTIST_ONLY, false)
-        spotifySpdcToken.value = prefs.getString(KEY_SPOTIFY_SPDC_TOKEN, "").orEmpty()
+        synchronized(spotifySessionLock) {
+            val loadedSpotifyToken = prefs.getString(KEY_SPOTIFY_SPDC_TOKEN, "").orEmpty()
+            val normalized = loadedSpotifyToken.takeIf { it.isNotBlank() }
+            if (lastObservedSpotifyCookie != normalized) {
+                lastObservedSpotifyCookie = normalized
+                spotifySessionGenerationValue++
+            }
+            spotifySpdcToken.value = loadedSpotifyToken
+        }
         replayGenres.value = prefs.getBoolean(KEY_REPLAY_GENRES, true)
         filterNonMusicAudio.value = prefs.getBoolean(KEY_FILTER_NON_MUSIC_AUDIO, true)
         localMusicSort.value = readLocalMusicSort(KEY_LOCAL_MUSIC_SORT)
@@ -2505,7 +2542,7 @@ object AppSettings {
         prefs.edit().putString(KEY_APP_UI, value.name).apply()
     }
 
-    // ── Classipod ─────────────────────────────────────────────────────────
+    // -- Classipod ---------------------------------------------------------
 
     /** iPod faceplate colorway, one of ClassipodTheme.COLORWAYS keys. */
     val classipodColorway = MutableStateFlow("Silver")
@@ -2903,9 +2940,18 @@ object AppSettings {
     }
 
     fun setSpotifySpdcToken(value: String) {
-        spotifySpdcToken.value = value
-        prefs.edit().putString(KEY_SPOTIFY_SPDC_TOKEN, value).apply()
-        SpotifyToken.invalidate()
+        synchronized(spotifySessionLock) {
+            val normalized = value.takeIf { it.isNotBlank() }
+            if (lastObservedSpotifyCookie != normalized || spotifySpdcToken.value != value) {
+                lastObservedSpotifyCookie = normalized
+                spotifySessionGenerationValue++
+            }
+            spotifySpdcToken.value = value
+            SpotifyToken.invalidate()
+            if (::prefs.isInitialized) {
+                prefs.edit().putString(KEY_SPOTIFY_SPDC_TOKEN, value).apply()
+            }
+        }
     }
 
     fun setLastfmScrobbleEnabled(value: Boolean) {
@@ -3338,7 +3384,7 @@ object AppSettings {
         setDiscordAccount("", "", null)
     }
 
-    // ── Backup ──────────────────────────────────────────────────────────────
+    // -- Backup --------------------------------------------------------------
 
     /**
      * Every stored preference, for an export.
@@ -3659,6 +3705,3 @@ object AppSettings {
     /** Prefix for the per-page settings scroll offsets — see [settingsScrollOffset]. */
     private const val KEY_SETTINGS_SCROLL_PREFIX = "settings_scroll_"
 }
-
-
-

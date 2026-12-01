@@ -2140,6 +2140,11 @@ internal fun BitChordApp(
         val originalController = controller
         if (originalController != null && !refusedByHost()) {
             val request = ++playRequestGeneration
+            val flowYtStamp = com.music.bitchord.data.innertube.Innertube.listenerStamp()
+            val flowSpStamp = AppSettings.spotifySessionStamp()
+            fun flowSessionCurrent() =
+                com.music.bitchord.data.innertube.Innertube.listenerStamp() == flowYtStamp &&
+                    AppSettings.spotifySessionStamp() == flowSpStamp
             val originalManualQueue = (0 until originalController.mediaItemCount)
                 .map { originalController.getMediaItemAt(it) }
                 .filterNot { it.fromAutoplay }
@@ -2148,9 +2153,10 @@ internal fun BitChordApp(
                 // One build per session: the screen shows this same list,
                 // so what plays is never a different mix.
                 val built = viewModel.ensureFlowTracks()
+                if (!flowSessionCurrent()) return@launch
                 val tracks = if (shuffled) built.shuffled() else built
                 if (tracks.isEmpty()) {
-                    if (request == playRequestGeneration) {
+                    if (request == playRequestGeneration && flowSessionCurrent()) {
                         Toast.makeText(context, R.string.couldnt_load_tracks, Toast.LENGTH_SHORT).show()
                     }
                     return@launch
@@ -2160,7 +2166,7 @@ internal fun BitChordApp(
                     .map { activeController.getMediaItemAt(it) }
                     .filterNot { it.fromAutoplay }
                     .map { it.mediaId }
-                if (request != playRequestGeneration || activeManualQueue != originalManualQueue) {
+                if (request != playRequestGeneration || !flowSessionCurrent() || activeManualQueue != originalManualQueue) {
                     return@launch
                 }
                 // Same mix already queued: resume it, never restart from the
@@ -2168,11 +2174,11 @@ internal fun BitChordApp(
                 if (activeManualQueue.isNotEmpty() &&
                     activeManualQueue.toSet() == tracks.map { it.videoId }.toSet()
                 ) {
-                    if (request == playRequestGeneration) activeController.play()
+                    if (request == playRequestGeneration && flowSessionCurrent()) activeController.play()
                     return@launch
                 }
                 activeController.beginRadioQueue()
-                if (!activeController.playSongs(tracks, 0) { request == playRequestGeneration }) {
+                if (!activeController.playSongs(tracks, 0) { request == playRequestGeneration && flowSessionCurrent() }) {
                     // The snapshot is already erased; keep what still plays restorable.
                     activeController.commitRadioQueue()
                     return@launch

@@ -274,9 +274,11 @@ internal class SessionAnswer<V>(
     val stale: V? = null,
     /** Runs, on the delivering thread, when the session has ended and [value] is not handed over. */
     val onStale: () -> Unit = {},
+    val spotifyBound: Boolean = false,
 ) {
     /** The same answer in another shape. */
-    fun <R> map(transform: (V) -> R): SessionAnswer<R> = SessionAnswer(transform(value), bound, stale?.let(transform), onStale)
+    fun <R> map(transform: (V) -> R): SessionAnswer<R> =
+        SessionAnswer(transform(value), bound, stale?.let(transform), onStale, spotifyBound)
 }
 
 /** Why an Auto request read for one session was not answered under another. */
@@ -303,7 +305,7 @@ internal fun <V> com.google.common.util.concurrent.SettableFuture<V>.deliver(
     answer: SessionAnswer<V>,
     whileOwner: (complete: () -> Boolean) -> Boolean?,
 ) {
-    if (!answer.bound) {
+    if (!answer.bound && !answer.spotifyBound) {
         set(answer.value)
         return
     }

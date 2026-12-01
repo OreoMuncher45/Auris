@@ -12,10 +12,12 @@ import android.webkit.WebViewClient
 import com.music.bitchord.data.DebugLog as Log
 import com.music.bitchord.data.Http
 import com.music.bitchord.data.settings.AppSettings
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -27,10 +29,17 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import java.io.IOException
 import java.util.Base64
+import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import com.music.bitchord.data.web.QuietWebChromeClient
 
 /**
@@ -52,6 +61,8 @@ internal object SpotifyToken {
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     private val harvestMutex = Mutex()
+    private val sessionMutex = Mutex()
+    private val clientTokenMutex = Mutex()
 
     @Volatile private var appContext: Context? = null
 
@@ -88,9 +99,12 @@ internal object SpotifyToken {
     @Volatile private var anonymous: CachedToken? = null
     @Volatile private var anonymousClientId: String? = null
 
+    private data class CachedClientToken(val token: String, val expiresAtMs: Long) {
+        fun usableAt(now: Long): Boolean = now < expiresAtMs - 30_000
+    }
+
     @Volatile private var cachedSession: SessionInfo? = null
-    @Volatile private var cachedClientToken: String? = null
-    @Volatile private var clientTokenExpiresAtMs = 0L
+    @Volatile private var cachedClientToken: CachedClientToken? = null
 
     private data class SessionInfo(val clientVersion: String, val deviceId: String)
     private data class HarvestedToken(val token: String, val expiresAt: Long, val clientId: String?)
@@ -105,7 +119,6 @@ internal object SpotifyToken {
         anonymous = null
         anonymousClientId = null
         cachedClientToken = null
-        clientTokenExpiresAtMs = 0L
         cachedSession = null
         epoch++
         // The kept copies go too: a refusal is the backend saying these are
@@ -125,9 +138,16 @@ internal object SpotifyToken {
      * stopped accepting would otherwise be sent for the rest of its 12 hours.
      * Costs one page read after an error, at most. The device id stays.
      */
-    fun forgetClientVersion() = synchronized(stateLock) {
+    fun forgetClientVersion(expectedVersion: String? = null) = synchronized(stateLock) {
+        val prefs = store()
+        if (expectedVersion != null) {
+            val currentVersion = cachedSession?.clientVersion ?: prefs?.getString(K_CLIENT_VERSION, null)
+            if (currentVersion != expectedVersion) {
+                return@synchronized
+            }
+        }
         cachedSession = null
-        store()?.edit()?.remove(K_CLIENT_VERSION)?.remove(K_CLIENT_VERSION_AT)?.apply()
+        prefs?.edit()?.remove(K_CLIENT_VERSION)?.remove(K_CLIENT_VERSION_AT)?.apply()
         Unit
     }
 
@@ -202,8 +222,7 @@ internal object SpotifyToken {
             val clientExpires = live(K_CLIENT_EXPIRES)
             val client = prefs.getString(K_CLIENT, null)
             if (clientExpires != null && client != null) {
-                cachedClientToken = client
-                clientTokenExpiresAtMs = clientExpires
+                cachedClientToken = CachedClientToken(client, clientExpires)
             }
             restored = true
         }
@@ -348,7 +367,7 @@ internal object SpotifyToken {
             // it does not need the token — so it is read while the web player
             // loads instead of after it.
             val harvested = coroutineScope {
-                launch(Dispatchers.IO) { session() }
+                launch(Dispatchers.IO) { sessionSuspend() }
                 withContext(Dispatchers.Main) {
                     harvestViaWebView(context, cookie, acceptAnonymous = mode == Mode.ANONYMOUS)
                 }
@@ -583,7 +602,7 @@ internal object SpotifyToken {
         restore()
         val startEpoch = epoch
         val now = System.currentTimeMillis()
-        cachedClientToken?.let { if (now < clientTokenExpiresAtMs - 30_000) return it }
+        cachedClientToken?.takeIf { it.usableAt(now) }?.let { return it.token }
 
         val clientId = cachedClientId ?: anonymousClientId
         if (clientId == null) {
@@ -653,15 +672,156 @@ internal object SpotifyToken {
         synchronized(stateLock) {
             // Minted for a session that has since been invalidated: not this one's.
             if (epoch != startEpoch) return null
-            cachedClientToken = token
-            clientTokenExpiresAtMs = now + ttlSeconds * 1000
+            val expiresAtMs = now + ttlSeconds * 1000
+            cachedClientToken = CachedClientToken(token, expiresAtMs)
             store()?.edit()
                 ?.putString(K_CLIENT, token)
-                ?.putLong(K_CLIENT_EXPIRES, clientTokenExpiresAtMs)
+                ?.putLong(K_CLIENT_EXPIRES, expiresAtMs)
                 ?.apply()
         }
         Log.d(TAG, "minted client token, good for ${ttlSeconds}s")
         return token
+    }
+
+    /**
+     * Cancellable, deadline-bounded variant of [clientToken].
+     * Preserves the lock-free cached-token fast path and enforces [timeoutMs]
+     * across mutex waits, session lookup, and the HTTP request.
+     */
+    suspend fun clientToken(timeoutMs: Long?): String? {
+        restore()
+        val startEpoch = epoch
+        val now = System.currentTimeMillis()
+        cachedClientToken?.takeIf { it.usableAt(now) }?.let { return it.token }
+        if (timeoutMs != null && timeoutMs <= 0L) return null
+        val deadlineNanos = timeoutMs?.let { System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(it) }
+        fun remainingBudgetMs(): Long? =
+            deadlineNanos?.let { TimeUnit.NANOSECONDS.toMillis(it - System.nanoTime()) }
+
+        val mintBlock: suspend () -> String? = {
+            withContext(Dispatchers.IO) {
+                clientTokenMutex.withLock {
+                    if (epoch != startEpoch) return@withLock null
+                    restore()
+                    val lockNow = System.currentTimeMillis()
+                    cachedClientToken?.takeIf { it.usableAt(lockNow) }?.let { return@withLock it.token }
+                    val remBeforeSession = remainingBudgetMs()
+                    if (remBeforeSession != null && remBeforeSession <= 0L) return@withLock null
+                    val clientId = cachedClientId ?: anonymousClientId
+                    if (clientId == null) {
+                        Log.w(TAG, "no client id yet (access token not minted); skipping client token")
+                        return@withLock null
+                    }
+                    val session = sessionSuspend(remBeforeSession) ?: return@withLock null
+                    val remBeforeHttp = remainingBudgetMs()
+                    if (remBeforeHttp != null && remBeforeHttp <= 0L) return@withLock null
+
+                    val payload = buildJsonObject {
+                        putJsonObject("client_data") {
+                            put("client_version", session.clientVersion)
+                            put("client_id", clientId)
+                            putJsonObject("js_sdk_data") {
+                                put("device_brand", "unknown")
+                                put("device_model", "unknown")
+                                put("os", "android")
+                                put("os_version", android.os.Build.VERSION.RELEASE.orEmpty())
+                                put("device_id", session.deviceId)
+                                put("device_type", "smartphone")
+                            }
+                        }
+                    }
+
+                    val request = Request.Builder()
+                        .url("https://clienttoken.spotify.com/v1/clienttoken")
+                        .post(payload.toString().toByteArray(Charsets.UTF_8).toRequestBody("application/json".toMediaType()))
+                        .header("Accept", "application/json")
+                        .header("User-Agent", CANVAS_UA)
+                        .build()
+
+                    val client = if (remBeforeHttp != null) {
+                        Http.client.newBuilder()
+                            .callTimeout(remBeforeHttp.coerceAtLeast(1L), TimeUnit.MILLISECONDS)
+                            .build()
+                    } else {
+                        boundedClient
+                    }
+                    var lastCode = -1
+                    val body = try {
+                        suspendCancellableCoroutine<String?> { cont ->
+                            val call = client.newCall(request)
+                            cont.invokeOnCancellation { call.cancel() }
+                            call.enqueue(object : Callback {
+                                override fun onFailure(call: Call, e: IOException) {
+                                    if (cont.isActive) cont.resumeWithException(e)
+                                }
+
+                                override fun onResponse(call: Call, response: Response) {
+                                    if (!cont.isActive) {
+                                        response.close()
+                                        return
+                                    }
+                                    try {
+                                        val text = response.use { res ->
+                                            lastCode = res.code
+                                            if (res.isSuccessful) res.body?.string() else null
+                                        }
+                                        if (cont.isActive) cont.resume(text)
+                                    } catch (error: Exception) {
+                                        if (cont.isActive) cont.resumeWithException(error)
+                                    }
+                                }
+                            })
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Log.w(TAG, "client-token request threw: ${e.message}")
+                        null
+                    }
+                    if (body == null) {
+                        Log.w(TAG, "client-token request failed, http $lastCode")
+                        return@withLock null
+                    }
+
+                    val root = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull()
+                    if (root == null) {
+                        Log.w(TAG, "client-token response wasn't JSON")
+                        return@withLock null
+                    }
+                    val responseType = root["response_type"]?.jsonPrimitive?.contentOrNull
+                    if (responseType != "RESPONSE_GRANTED_TOKEN_RESPONSE") {
+                        Log.w(TAG, "client-token request rejected: $responseType")
+                        return@withLock null
+                    }
+                    val granted = root["granted_token"]?.jsonObject
+                    val token = granted?.get("token")?.jsonPrimitive?.contentOrNull
+                    if (token == null) {
+                        Log.w(TAG, "client-token response had no granted_token.token")
+                        return@withLock null
+                    }
+                    val ttlSeconds = granted["expires_after_seconds"]?.jsonPrimitive?.contentOrNull
+                        ?.toLongOrNull() ?: 3600L
+
+                    synchronized(stateLock) {
+                        if (epoch != startEpoch) return@withLock null
+                        val expiresAtMs = System.currentTimeMillis() + ttlSeconds * 1000
+                        cachedClientToken = CachedClientToken(token, expiresAtMs)
+                        store()?.edit()
+                            ?.putString(K_CLIENT, token)
+                            ?.putLong(K_CLIENT_EXPIRES, expiresAtMs)
+                            ?.apply()
+                    }
+                    Log.d(TAG, "minted client token, good for ${ttlSeconds}s")
+                    token
+                }
+            }
+        }
+
+        return if (timeoutMs != null) {
+            withTimeoutOrNull(timeoutMs) { mintBlock() }
+        } else {
+            mintBlock()
+        }
     }
 
     /**
@@ -672,7 +832,10 @@ internal object SpotifyToken {
      * a build about once a day, and a request that names an old one is
      * refused.
      */
-    suspend fun clientVersion(): String? = withContext(Dispatchers.IO) { session()?.clientVersion }
+    suspend fun clientVersion(): String? = clientVersion(timeoutMs = null)
+
+    suspend fun clientVersion(timeoutMs: Long?): String? =
+        withContext(Dispatchers.IO) { sessionSuspend(timeoutMs)?.clientVersion }
 
     /**
      * The `sp_t` cookie the web player hands to every visitor.
@@ -681,51 +844,35 @@ internal object SpotifyToken {
      * per install, kept across launches, so Spotify sees a returning visitor
      * rather than a new one every time the app starts.
      */
-    suspend fun spToken(): String? = withContext(Dispatchers.IO) { session()?.deviceId }
+    suspend fun spToken(): String? = spToken(timeoutMs = null)
 
-    /**
-     * [SessionInfo.clientVersion] and [SessionInfo.deviceId] both come off the
-     * plain, unauthenticated web player page — the client version from a JSON
-     * blob it embeds for itself, the device id from the `sp_t` cookie it hands
-     * out to every visitor. Fetched once and held for the process: neither
-     * changes inside a session.
-     *
-     * Kept across process starts too, so a cold start with a live token goes
-     * straight to its request rather than reading the page first. The device id
-     * is the install's for good, as the browser cookie it stands for would be;
-     * the client version is trusted for [SESSION_MAX_AGE_MS], about one of
-     * Spotify's daily builds, and [invalidate] drops it with the tokens.
-     *
-     * Synchronized so the read started beside the harvest and the first
-     * request's headers share one fetch rather than racing two.
-     */
-    @Synchronized
-    private fun session(): SessionInfo? {
+    suspend fun spToken(timeoutMs: Long?): String? =
+        withContext(Dispatchers.IO) { sessionSuspend(timeoutMs)?.deviceId }
+
+    private fun cachedOrKeptSession(startEpoch: Long): SessionInfo? {
         cachedSession?.let { return it }
-        val startEpoch = epoch
         val prefs = store()
-        val keptDevice = prefs?.getString(K_DEVICE_ID, null)
-        val keptVersion = prefs?.getString(K_CLIENT_VERSION, null)
-        val versionAge = System.currentTimeMillis() - (prefs?.getLong(K_CLIENT_VERSION_AT, 0L) ?: 0L)
-        if (keptDevice != null && keptVersion != null && versionAge in 0 until SESSION_MAX_AGE_MS) {
-            return SessionInfo(keptVersion, keptDevice).also { kept ->
-                synchronized(stateLock) { if (epoch == startEpoch) cachedSession = kept }
+        return synchronized(stateLock) {
+            cachedSession?.let { return@synchronized it }
+            val keptDevice = prefs?.getString(K_DEVICE_ID, null)
+            val keptVersion = prefs?.getString(K_CLIENT_VERSION, null)
+            val versionAge = System.currentTimeMillis() - (prefs?.getLong(K_CLIENT_VERSION_AT, 0L) ?: 0L)
+            if (keptDevice != null && keptVersion != null && versionAge in 0 until SESSION_MAX_AGE_MS) {
+                SessionInfo(keptVersion, keptDevice).also { kept ->
+                    if (epoch == startEpoch) cachedSession = kept
+                }
+            } else {
+                null
             }
         }
+    }
 
-        val request = Request.Builder()
-            .url("https://open.spotify.com")
-            .header("User-Agent", CANVAS_UA)
-            .build()
-        val (html, deviceId) = runCatching {
-            boundedClient.newCall(request).execute().use { response ->
-                val body = response.body?.string()
-                val spT = response.headers("Set-Cookie").firstNotNullOfOrNull { header ->
-                    Regex("""sp_t=([^;]+)""").find(header)?.groupValues?.get(1)
-                }
-                body to spT
-            }
-        }.getOrNull() ?: (null to null)
+    private fun parseAndStoreSession(
+        html: String?,
+        deviceId: String?,
+        keptDevice: String?,
+        startEpoch: Long,
+    ): SessionInfo? {
         if (html == null) {
             Log.w(TAG, "couldn't load the web player page for session info")
             return null
@@ -746,22 +893,137 @@ internal object SpotifyToken {
             return null
         }
 
-        val session = SessionInfo(
-            clientVersion,
-            keptDevice ?: deviceId ?: java.util.UUID.randomUUID().toString(),
-        )
-        // Still this caller's answer either way; only cached and kept when no
-        // invalidation came in while the page was being read.
-        synchronized(stateLock) {
+        // Select and publish the canonical device ID under [stateLock] so
+        // concurrent cache misses between [spToken] and [clientToken] always
+        // converge on a single device ID while keeping network I/O unlocked.
+        val prefs = store()
+        return synchronized(stateLock) {
+            val existing = cachedSession
+            if (epoch == startEpoch && existing != null) {
+                return@synchronized existing
+            }
+            val canonicalDeviceId = existing?.deviceId
+                ?: prefs?.getString(K_DEVICE_ID, null)
+                ?: keptDevice
+                ?: deviceId
+                ?: java.util.UUID.randomUUID().toString()
+            val canonicalSession = SessionInfo(clientVersion, canonicalDeviceId)
             if (epoch == startEpoch) {
-                cachedSession = session
+                cachedSession = canonicalSession
                 prefs?.edit()
-                    ?.putString(K_DEVICE_ID, session.deviceId)
-                    ?.putString(K_CLIENT_VERSION, session.clientVersion)
+                    ?.putString(K_DEVICE_ID, canonicalSession.deviceId)
+                    ?.putString(K_CLIENT_VERSION, canonicalSession.clientVersion)
                     ?.putLong(K_CLIENT_VERSION_AT, System.currentTimeMillis())
                     ?.apply()
+            } else if (prefs?.getString(K_DEVICE_ID, null) == null) {
+                prefs?.edit()?.putString(K_DEVICE_ID, canonicalDeviceId)?.apply()
+            }
+            canonicalSession
+        }
+    }
+
+    private suspend fun sessionSuspend(timeoutMs: Long? = null): SessionInfo? {
+        val startEpoch = epoch
+        cachedOrKeptSession(startEpoch)?.let { return it }
+        if (timeoutMs != null && timeoutMs <= 0L) return null
+        val deadlineNanos = timeoutMs?.let { System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(it) }
+        val fetchBlock: suspend () -> SessionInfo? = {
+            sessionMutex.withLock {
+                cachedOrKeptSession(startEpoch)?.let { return@withLock it }
+                val remainingMs = deadlineNanos?.let {
+                    TimeUnit.NANOSECONDS.toMillis(it - System.nanoTime())
+                }
+                if (remainingMs != null && remainingMs <= 0L) return@withLock null
+                val keptDevice = store()?.getString(K_DEVICE_ID, null)
+                val request = Request.Builder()
+                    .url("https://open.spotify.com")
+                    .header("User-Agent", CANVAS_UA)
+                    .build()
+                val client = if (remainingMs != null) {
+                    Http.client.newBuilder()
+                        .callTimeout(remainingMs.coerceAtLeast(1L), TimeUnit.MILLISECONDS)
+                        .build()
+                } else {
+                    boundedClient
+                }
+                val (html, deviceId) = try {
+                    suspendCancellableCoroutine<Pair<String?, String?>> { cont ->
+                        val call = client.newCall(request)
+                        cont.invokeOnCancellation { call.cancel() }
+                        call.enqueue(object : Callback {
+                            override fun onFailure(call: Call, e: IOException) {
+                                if (cont.isActive) cont.resumeWithException(e)
+                            }
+
+                            override fun onResponse(call: Call, response: Response) {
+                                if (!cont.isActive) {
+                                    response.close()
+                                    return
+                                }
+                                try {
+                                    val parsed = response.use { resp ->
+                                        val body = resp.body?.string()
+                                        val spT = resp.headers("Set-Cookie").firstNotNullOfOrNull { header ->
+                                            Regex("""sp_t=([^;]+)""").find(header)?.groupValues?.get(1)
+                                        }
+                                        body to spT
+                                    }
+                                    if (cont.isActive) cont.resume(parsed)
+                                } catch (error: Exception) {
+                                    if (cont.isActive) cont.resumeWithException(error)
+                                }
+                            }
+                        })
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null to null
+                }
+                parseAndStoreSession(html, deviceId, keptDevice, startEpoch)
             }
         }
-        return session
+        return if (timeoutMs != null) {
+            withTimeoutOrNull(timeoutMs) { fetchBlock() }
+        } else {
+            fetchBlock()
+        }
+    }
+
+    /**
+     * [SessionInfo.clientVersion] and [SessionInfo.deviceId] both come off the
+     * plain, unauthenticated web player page — the client version from a JSON
+     * blob it embeds for itself, the device id from the `sp_t` cookie it hands
+     * out to every visitor. Fetched once and held for the process: neither
+     * changes inside a session.
+     *
+     * Kept across process starts too, so a cold start with a live token goes
+     * straight to its request rather than reading the page first. The device id
+     * is the install's for good, as the browser cookie it stands for would be;
+     * the client version is trusted for [SESSION_MAX_AGE_MS], about one of
+     * Spotify's daily builds, and [invalidate] drops it with the tokens.
+     *
+     * Synchronized for non-suspend callers ([clientToken]).
+     */
+    @Synchronized
+    private fun session(): SessionInfo? {
+        val startEpoch = epoch
+        cachedOrKeptSession(startEpoch)?.let { return it }
+        val keptDevice = store()?.getString(K_DEVICE_ID, null)
+
+        val request = Request.Builder()
+            .url("https://open.spotify.com")
+            .header("User-Agent", CANVAS_UA)
+            .build()
+        val (html, deviceId) = runCatching {
+            boundedClient.newCall(request).execute().use { response ->
+                val body = response.body?.string()
+                val spT = response.headers("Set-Cookie").firstNotNullOfOrNull { header ->
+                    Regex("""sp_t=([^;]+)""").find(header)?.groupValues?.get(1)
+                }
+                body to spT
+            }
+        }.getOrNull() ?: (null to null)
+        return parseAndStoreSession(html, deviceId, keptDevice, startEpoch)
     }
 }
