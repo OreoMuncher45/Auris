@@ -2701,7 +2701,7 @@ internal fun BitChordApp(
      * a whole read of it fails at the page cap.
      */
     val withPlayableSongs: (BrowseTarget, (List<Song>) -> Unit) -> Unit = { target, action ->
-        browseSongs(target, { true }, if (target.browseId?.isEndlessMix() == true) MIX_PLAY_HEAD else null, action)
+        browseSongs(target, { true }, if (target.browseId?.removePrefix("VL")?.isEndlessMix() == true) MIX_PLAY_HEAD else null, action)
     }
 
     /**
