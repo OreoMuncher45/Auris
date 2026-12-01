@@ -3,6 +3,7 @@ package com.music.bitchord
 import com.music.bitchord.data.LocalMediaRepository
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.settings.LocalMusicSort
+import com.music.bitchord.ui.screens.effectiveLibrarySort
 import com.music.bitchord.ui.screens.sortedForLibrary
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -115,5 +116,12 @@ class LocalTrackNumberSortTest {
             listOf("cd1t1", "cd1t2", "cd2t1", "cd2t2"),
             songs.sortedForLibrary(LocalMusicSort.TRACK_NUMBER).map { it.videoId },
         )
+    }
+
+    @Test
+    fun trackNumberFallsBackToTitleWhenNoTagsAreShown() {
+        assertEquals(LocalMusicSort.TITLE_ASC, effectiveLibrarySort(LocalMusicSort.TRACK_NUMBER, hasTrackNumbers = false))
+        assertEquals(LocalMusicSort.TRACK_NUMBER, effectiveLibrarySort(LocalMusicSort.TRACK_NUMBER, hasTrackNumbers = true))
+        assertEquals(LocalMusicSort.DATE_ADDED, effectiveLibrarySort(LocalMusicSort.DATE_ADDED, hasTrackNumbers = false))
     }
 }

@@ -155,3 +155,18 @@ internal fun isAccountPrivateSearchKey(key: String): Boolean {
  */
 internal fun editEndsOnListenerChange(accountFilter: Boolean, submitted: Boolean, query: String): Boolean =
     accountFilter && !submitted && query.isNotBlank()
+
+/**
+ * Whether a typeahead answer fetched for [asked] under [askedSource] may still
+ * be shown. The field, the listener and the source must all be as they were:
+ * a request started under YouTube must not put catalogue cards up under the
+ * device Library, which never asks for them.
+ */
+internal fun typeaheadAnswerStillWanted(
+    asked: String,
+    current: String,
+    askedSource: SearchSource,
+    currentSource: SearchSource,
+    sameListener: Boolean,
+    needsSignIn: Boolean,
+): Boolean = asked == current && askedSource == currentSource && sameListener && !needsSignIn
