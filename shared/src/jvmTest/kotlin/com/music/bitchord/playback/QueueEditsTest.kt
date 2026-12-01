@@ -385,4 +385,17 @@ class QueueEditsTest {
         val targets = listOf(QueueEdits.Target(2, seen[2]), QueueEdits.Target(4, seen[4], occurrence = 1))
         assertEquals(listOf(2, 4), QueueEdits.resolveStrict(targets, seen))
     }
+
+    @Test
+    fun aStrictResolveRefusesWhenAKeyedTargetHasLeftTheQueue() {
+        val seen = listOf(song("now"), song("a"), song("b"), song("c"))
+        val targets = listOf(QueueEdits.Target(1, seen[1]), QueueEdits.Target(2, seen[2]))
+        // "a" left the queue before the edit arrived.
+        val live = listOf(song("now"), song("b"), song("c"))
+        assertNull(QueueEdits.resolveStrict(targets, live))
+        assertEquals(listOf(1), QueueEdits.resolve(targets, live))
+        // A keyed row that only moved still resolves, to its new index.
+        val moved = listOf(song("now"), song("c"), song("a"), song("b"))
+        assertEquals(listOf(2, 3), QueueEdits.resolveStrict(targets, moved))
+    }
 }

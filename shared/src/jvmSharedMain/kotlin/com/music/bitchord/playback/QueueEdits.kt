@@ -151,8 +151,9 @@ object QueueEdits {
 
     /**
      * [resolve] for an edit that must not act on a row nobody picked: null
-     * when any target without an entry id is not, in the live queue, the copy
-     * the screen showed (see [Target.occurrence]). The whole edit is then
+     * when any target is no longer in the live queue: a keyed target whose
+     * entry has left it, or one without an entry id that is not the copy the
+     * screen showed (see [Target.occurrence]). The whole edit is then
      * refused, not carried out on the targets that did match.
      */
     fun resolveStrict(targets: Collection<Target>, live: List<Song>): List<Int>? = resolveOrRefuse(targets, live, strict = true)
@@ -192,7 +193,8 @@ object QueueEdits {
         for (target in targets) {
             val entry = target.song.queueEntryId
             if (entry != null) {
-                byEntry[entry]?.let(found::add)
+                val at = byEntry[entry]
+                if (at != null) found += at else if (strict) return null
             } else {
                 val there = live.getOrNull(target.index)
                 val same = there != null && there.queueEntryId == null && there.videoId == target.song.videoId &&
