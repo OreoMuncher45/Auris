@@ -33,7 +33,10 @@ import com.music.bitchord.ui.screens.MoodGenrePlaylistsScreen
 import com.music.bitchord.ui.screens.SearchScreen
 import com.music.bitchord.data.NerdStats
 import com.music.bitchord.data.RatingTarget
+import com.music.bitchord.playback.PARTY_UPCOMING_LIMIT
 import com.music.bitchord.playback.PlaybackPosition
+import com.music.bitchord.playback.QueueEditGate
+import com.music.bitchord.playback.QueueEdits
 import com.music.bitchord.playback.QueueSource
 import com.music.bitchord.playback.QueueTimeline
 import com.music.bitchord.playback.QueueTimeline.asQueueEntry
@@ -858,19 +861,40 @@ fun BitChordDesktopApp(onRequestExit: () -> Unit = {}) {
         )
     }
 
+    // The queue's edits go through the gate. The desktop has neither the
+    // extended editing nor Undo; the queue is local, so a row is where the
+    // screen drew it.
+    fun queueGate(): QueueEditGate.Ctx {
+        val party = DesktopListenTogether.state.value
+        val queue = liveQueue
+        return QueueEditGate.Ctx(
+            locked = party.controlsLocked,
+            extendedEditing = false,
+            undoSupported = false,
+            inParty = party.inParty,
+            upcoming = queue.upcoming.size,
+            playerEmpty = queue.songs.isEmpty(),
+            resolve = { t -> t.index.takeIf { it in queue.songs.indices && queue.songs[it] == t.song } },
+            eligible = { it > queue.index },
+        )
+    }
+
     /**
      * Queues a track by hand, into the listener's own section — "Play next" at its head, "Add to
      * queue" at its end, above the album and AutoPlay either way. In a party, held to the same
      * twenty-five upcoming songs the phone and the server allow.
      */
     fun enqueue(song: Song, next: Boolean) {
-        val party = DesktopListenTogether.state.value
-        if (party.controlsLocked) return
-        if (party.inParty && liveQueue.upcoming.size >= DesktopPartySync.MAX_PARTY_UPCOMING_QUEUE) {
-            DesktopPlayerHost.showMessage(
-                "Queue is full (maximum ${DesktopPartySync.MAX_PARTY_UPCOMING_QUEUE} songs in party)",
-            )
-            return
+        val at = if (next) QueueEditGate.At.HEAD else QueueEditGate.At.END
+        when (QueueEditGate.verdict(QueueEditGate.Add(1, at), queueGate())) {
+            is QueueEditGate.Apply -> Unit
+            QueueEditGate.RefuseFull -> {
+                DesktopPlayerHost.showMessage(
+                    "Queue is full (maximum ${PARTY_UPCOMING_LIMIT} songs in party)",
+                )
+                return
+            }
+            else -> return
         }
         val queued = canonicalSong(song).copy(radioName = liveQueue.current?.radioName)
             .withSource(currentQueueSource())
@@ -2833,9 +2857,13 @@ fun BitChordDesktopApp(onRequestExit: () -> Unit = {}) {
             }
     }
 
-    // The queue's edits, for the player's queue and the queue column alike.
+    // The queue's edits, for the player's queue and the queue column alike,
+    // each through the gate ([queueGate]).
     fun removeFromQueue(at: Int) {
-        if (DesktopListenTogether.state.value.controlsLocked) return
+        val target = liveQueue.songs.getOrNull(at)?.let { QueueEdits.Target(at, it) } ?: return
+        // A locked party stays silent here, as it always has (no host-only notice on the desktop);
+        // the playing row's ✕ is not upcoming and is refused (row 8).
+        if (QueueEditGate.verdict(QueueEditGate.RowRemove(target), queueGate()) !is QueueEditGate.Apply) return
         val edited = liveQueue.removeAt(at)
         if (edited !== liveQueue) {
             liveQueue = edited
@@ -2857,7 +2885,7 @@ fun BitChordDesktopApp(onRequestExit: () -> Unit = {}) {
     // Clears what the listener queued by hand, as the phone's Clear does; the album and AutoPlay
     // stay where they are.
     fun clearQueue() {
-        if (DesktopListenTogether.state.value.controlsLocked) return
+        if (QueueEditGate.verdict(QueueEditGate.Clear, queueGate()) !is QueueEditGate.Apply) return
         val edited = liveQueue.withoutUserQueue()
         if (edited === liveQueue) return
         liveQueue = edited

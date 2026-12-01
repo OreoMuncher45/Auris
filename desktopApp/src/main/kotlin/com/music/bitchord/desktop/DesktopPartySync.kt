@@ -1,5 +1,6 @@
 package com.music.bitchord.desktop
 
+import com.music.bitchord.playback.PARTY_UPCOMING_LIMIT
 import com.music.bitchord.data.listentogether.PartyTrack
 import com.music.bitchord.data.listentogether.partyQueueIndexOf
 import com.music.bitchord.data.listentogether.partyUpcomingAfter
@@ -305,7 +306,7 @@ internal class DesktopPartySync(
         val currentId = songs.getOrNull(index)?.videoId ?: return
         if (partyQueueIndexOf(party.queue, party.playback, currentId) < 0) return
         applyPartyUpcoming(
-            partyUpcomingAfter(party.queue, party.playback, currentId).take(MAX_PARTY_UPCOMING_QUEUE),
+            partyUpcomingAfter(party.queue, party.playback, currentId).take(PARTY_UPCOMING_LIMIT),
         )
     }
 
@@ -446,7 +447,6 @@ internal class DesktopPartySync(
         const val PUBLISH_WAIT_STEP_MS = 100L
         const val PUBLISH_WAIT_ATTEMPTS = 100
         const val RECONCILE_INTERVAL_MS = 700L
-        const val MAX_PARTY_UPCOMING_QUEUE = 25
 
         /** The same queue projection Android publishes to a party. */
         internal fun queueForPartyPublish(
@@ -472,10 +472,10 @@ internal class DesktopPartySync(
             }.takeIf { it >= 0 }
                 ?: withoutContextTail.indexOfFirst { it.value.videoId == currentVideoId }
             val endExclusive = if (projectedCurrent >= 0) {
-                (projectedCurrent + 1 + MAX_PARTY_UPCOMING_QUEUE)
+                (projectedCurrent + 1 + PARTY_UPCOMING_LIMIT)
                     .coerceAtMost(withoutContextTail.size)
             } else {
-                (1 + MAX_PARTY_UPCOMING_QUEUE).coerceAtMost(withoutContextTail.size)
+                (1 + PARTY_UPCOMING_LIMIT).coerceAtMost(withoutContextTail.size)
             }
             val tracks = withoutContextTail.take(endExclusive).map { (_, queued) ->
                 queued.toPartyTrack(

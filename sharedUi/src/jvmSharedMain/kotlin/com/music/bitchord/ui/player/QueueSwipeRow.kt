@@ -89,9 +89,19 @@ internal class SwipeMotion(val track: QueueTrack) {
     var dispatched = false
     /** Which opening of the queue the swipe was released in; see [QueueSwipeRow]'s `opening`. */
     var releasedIn = 0
+    /** The host's lock epoch when the swipe started; see [QueueEditing.lockEpoch]. */
+    var lockEpochAtStart = 0
     var dragging = false
     var armed = false
 }
+
+/**
+ * How a swipe's edit reaches the queue: [releasedIn] is the opening it was
+ * released in (null for an accessibility action, which is never released),
+ * [lockEpochAtStart] the lock epoch when it started, and [pendingOnRow]
+ * whether an earlier swipe of the row was still being handed over.
+ */
+internal class SwipeRelease(val releasedIn: Int?, val lockEpochAtStart: Int, val pendingOnRow: Boolean = false)
 
 /**
  * A new gesture's motion: always for the row as it is now ([current]), since
@@ -112,8 +122,10 @@ private class SwipeHolder {
     var enabled = false
     var env: QueueSwipeEnv? = null
     var canCommit: (QueueTrack, QueueSwipeAction) -> Boolean = { _, _ -> false }
-    var onCommit: (QueueTrack, QueueSwipeAction, Int) -> Boolean = { _, _, _ -> false }
+    var onCommit: (QueueTrack, QueueSwipeAction, SwipeRelease) -> Boolean = { _, _, _ -> false }
     var opening: () -> Int = { 0 }
+    var lockEpoch: () -> Int = { 0 }
+    var startRefused: (pendingOnRow: Boolean) -> Boolean = { it }
     var job: Job? = null
     var generation = 0
 }
@@ -133,15 +145,27 @@ internal fun QueueSwipeRow(
     track: QueueTrack,
     enabled: Boolean,
     env: QueueSwipeEnv,
+    /**
+     * Whether letting go here would do anything: read as the row crosses the
+     * line and on release, never per frame. The edit itself is decided by
+     * the gate, in [onCommit].
+     */
     canCommit: (QueueTrack, QueueSwipeAction) -> Boolean,
-    /** The edit, with the [opening] its swipe was released in. */
-    onCommit: (QueueTrack, QueueSwipeAction, Int) -> Boolean,
+    /** The edit, with how its swipe was released; see [SwipeRelease]. */
+    onCommit: (QueueTrack, QueueSwipeAction, SwipeRelease) -> Boolean,
     /**
      * Which opening of the queue this is, read live: a released swipe hands
      * the one it was released in to [onCommit], so an edit landing after the
      * queue closed (and perhaps opened again) can tell.
      */
     opening: () -> Int = { 0 },
+    /** The host's lock epoch, read when a swipe starts; see [QueueEditing.lockEpoch]. */
+    lockEpoch: () -> Int = { 0 },
+    /**
+     * [QueueEditGate.swipeStartRefused] for this row now, given whether its
+     * last swipe is still being handed over: asked once per gesture start.
+     */
+    startRefused: (pendingOnRow: Boolean) -> Boolean = { it },
     modifier: Modifier = Modifier,
     content: @Composable (interactive: Boolean) -> Unit,
 ) {
@@ -155,6 +179,8 @@ internal fun QueueSwipeRow(
     holder.canCommit = canCommit
     holder.onCommit = onCommit
     holder.opening = opening
+    holder.lockEpoch = lockEpoch
+    holder.startRefused = startRefused
     val ltr = LocalLayoutDirection.current == LayoutDirection.Ltr
 
     fun actionAt(offset: Float): QueueSwipeAction =
@@ -169,15 +195,16 @@ internal fun QueueSwipeRow(
         if (motion.dispatched) return false
         motion.dispatched = true
         // Not gated on [SwipeHolder.enabled], which is the start gate: a released
-        // swipe's edit stands when the queue closes (canCommit checks the live row and host lock).
-        return holder.canCommit(motion.track, action) &&
-            try {
-                holder.onCommit(motion.track, action, motion.releasedIn)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                false
-            }
+        // swipe's edit stands when the queue closes. The gate decides it as a
+        // SwipeCommit — the host lock (row 1), a lock cycled since the start
+        // (row 2), the live row (rows 7, 8) and its Undo (rows 11, 12).
+        return try {
+            holder.onCommit(motion.track, action, SwipeRelease(motion.releasedIn, motion.lockEpochAtStart))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            false
+        }
     }
 
     fun settle(motion: SwipeMotion, cancelled: Boolean) {
@@ -246,6 +273,12 @@ internal fun QueueSwipeRow(
         }
     }
 
+    fun accessibilityRelease() = SwipeRelease(
+        releasedIn = null,
+        lockEpochAtStart = holder.lockEpoch(),
+        pendingOnRow = holder.motion?.let { it.committing && !it.dispatched } == true,
+    )
+
     val motion = holder.motion
     Box(
         modifier = modifier
@@ -268,13 +301,13 @@ internal fun QueueSwipeRow(
             .semantics {
                 if (enabled) {
                     customActions = listOf(
+                        // Never released, so no opening of their own: the gate
+                        // holds them to a swipe start's rules (row 3) instead.
                         CustomAccessibilityAction(env.removeLabel) {
-                            holder.canCommit(track, QueueSwipeAction.REMOVE) &&
-                                holder.onCommit(track, QueueSwipeAction.REMOVE, holder.opening())
+                            holder.onCommit(track, QueueSwipeAction.REMOVE, accessibilityRelease())
                         },
                         CustomAccessibilityAction(env.queueLabel) {
-                            holder.canCommit(track, QueueSwipeAction.QUEUE) &&
-                                holder.onCommit(track, QueueSwipeAction.QUEUE, holder.opening())
+                            holder.onCommit(track, QueueSwipeAction.QUEUE, accessibilityRelease())
                         },
                     )
                 }
@@ -289,13 +322,13 @@ internal fun QueueSwipeRow(
                         onDragStart = {
                             val current = holder.track ?: return@detectHorizontalDragGestures
                             // A released swipe still on its way to the queue
-                            // keeps the row until its edit is handed over.
-                            if (holder.motion?.let { it.committing && !it.dispatched } == true) {
-                                return@detectHorizontalDragGestures
-                            }
+                            // keeps the row until its edit is handed over (row 3).
+                            val pending = holder.motion?.let { it.committing && !it.dispatched } == true
+                            if (holder.startRefused(pending)) return@detectHorizontalDragGestures
                             holder.generation++
                             holder.job?.cancel()
                             val started = startSwipe(holder.motion, current)
+                            started.lockEpochAtStart = holder.lockEpoch()
                             started.dragging = true
                             started.armed = false
                             holder.motion = started

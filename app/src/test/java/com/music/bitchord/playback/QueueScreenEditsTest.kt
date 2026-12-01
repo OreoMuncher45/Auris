@@ -28,6 +28,9 @@ class QueueScreenEditsTest {
     private fun song(id: String, entry: String = "q-$id", tier: QueueTier = QueueTier.CONTEXT) =
         Song(videoId = id, title = id, artist = "", thumbnailUrl = null, queueTier = tier, queueEntryId = entry)
 
+    /** A restored row as the session takes it, without asking the download store. */
+    private val toItem: (Song) -> androidx.media3.common.MediaItem = { handedBackQueueItem(it.toMediaItem(), isMissingFile = { false }) }
+
     private fun liveIds() = (0 until player.mediaItemCount).map { player.getMediaItemAt(it).mediaId }
 
     @Before
@@ -46,10 +49,10 @@ class QueueScreenEditsTest {
         player.addMediaItem(1, song("x").toMediaItem())
         player.addMediaItem(song("auto").toMediaItem())
 
-        val removal = player.removeQueueRows(QueueEdits.targetsAt(snapshot, listOf(2)), snapshot)!!
+        val removal = (player.removeQueueRows(QueueEdits.targetsAt(snapshot, listOf(2)), snapshot) as QueueEditGate.Applied).removal!!
         assertEquals(listOf("now", "x", "a", "c", "auto"), liveIds())
 
-        assertTrue(player.restoreQueueRows(removal))
+        assertEquals(QueueEditGate.Restore(setOf(0), 1), player.restoreQueueRows(removal, toItem))
         assertEquals(listOf("now", "x", "a", "b", "c", "auto"), liveIds())
     }
 
@@ -57,10 +60,10 @@ class QueueScreenEditsTest {
     fun undoAfterTheQueueWasReplacedRestoresNothingAndSaysSo() {
         val snapshot = listOf("now", "a", "b").map { song(it) }
         player.setMediaItems(snapshot.map { it.toMediaItem() })
-        val removal = player.removeQueueRows(QueueEdits.targetsAt(snapshot, listOf(1)), snapshot)!!
+        val removal = (player.removeQueueRows(QueueEdits.targetsAt(snapshot, listOf(1)), snapshot) as QueueEditGate.Applied).removal!!
         // A new queue in its place: fresh entries throughout.
         player.setMediaItems(listOf("x", "y").map { song(it, entry = "new-$it").toMediaItem() })
-        assertFalse(player.restoreQueueRows(removal))
+        assertEquals(QueueEditGate.Failed, player.restoreQueueRows(removal, toItem))
         assertEquals(listOf("x", "y"), liveIds())
     }
 
@@ -69,10 +72,10 @@ class QueueScreenEditsTest {
         val snapshot = listOf("now", "a", "b").map { song(it) }
         // Same length, different rows.
         player.setMediaItems(listOf("now", "p", "q").map { song(it).toMediaItem() })
-        val removal = player.removeQueueRows(QueueEdits.targetsAt(snapshot, listOf(1, 2)), snapshot)
-        assertEquals(null, removal)
+        // Keyed rows that left are dropped, not replaced: nothing upcoming remains to remove.
+        assertEquals(QueueEditGate.NoOp, player.removeQueueRows(QueueEdits.targetsAt(snapshot, listOf(1, 2)), snapshot))
         assertEquals(listOf("now", "p", "q"), liveIds())
-        assertFalse(player.moveQueueRowsToUser(QueueEdits.targetsAt(snapshot, listOf(2)), true, snapshot))
+        assertEquals(QueueEditGate.NoOp, player.moveQueueRowsToUser(QueueEdits.targetsAt(snapshot, listOf(2)), true, snapshot))
     }
 
     @Test
@@ -83,21 +86,13 @@ class QueueScreenEditsTest {
         val audio = song("aud", entry = "e1")
         player.setMediaItems(listOf(song("now"), song("c1"), audio).map { it.toMediaItem() })
 
-        assertTrue(player.moveQueueRowsToUser(QueueEdits.targetsAt(snapshot, listOf(2)), true, snapshot))
+        assertTrue(player.moveQueueRowsToUser(QueueEdits.targetsAt(snapshot, listOf(2)), true, snapshot) is QueueEditGate.Move)
         assertEquals(listOf("now", "aud", "c1"), liveIds())
 
-        val removal = player.removeQueueRows(QueueEdits.targetsAt(snapshot, listOf(2)), snapshot)!!
+        val removal = (player.removeQueueRows(QueueEdits.targetsAt(snapshot, listOf(2)), snapshot) as QueueEditGate.Applied).removal!!
         assertEquals("aud", removal.rows.single().song.videoId)
-        assertTrue(player.restoreQueueRows(removal))
+        assertTrue(player.restoreQueueRows(removal, toItem) is QueueEditGate.Restore)
         assertEquals(listOf("now", "aud", "c1"), liveIds())
-    }
-
-    @Test
-    fun partyUndoIsRefusedWhenItWouldPassTheUpcomingLimit() {
-        assertTrue(partyRestoreFits(upcoming = 24, restoring = 1))
-        assertTrue(partyRestoreFits(upcoming = 20, restoring = 5))
-        assertFalse(partyRestoreFits(upcoming = 25, restoring = 1))
-        assertFalse(partyRestoreFits(upcoming = 24, restoring = 2))
     }
 
     @Test
