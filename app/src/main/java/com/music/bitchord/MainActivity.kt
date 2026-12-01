@@ -2695,8 +2695,8 @@ internal fun BitChordApp(
      * endless mix is read only to its head, as a tap on its card does, since
      * a whole read of it fails at the page cap.
      */
-    val withPlayableSongs: (BrowseTarget, (List<Song>) -> Unit) -> Unit = { target, action ->
-        browseSongs(target, { true }, playableReadHead(target.browseId), action)
+    val withPlayableSongs: (BrowseTarget, () -> Boolean, (List<Song>) -> Unit) -> Unit = { target, stillWanted, action ->
+        browseSongs(target, stillWanted, playableReadHead(target.browseId), action)
     }
 
     /**
@@ -5377,6 +5377,7 @@ internal fun BitChordApp(
                 downloadFromCache = downloadFromCache,
                 withBrowseSongs = withBrowseSongs,
                 withPlayableSongs = withPlayableSongs,
+                playWhile = playWhile,
                 beginPlayRequest = { ++playRequestGeneration },
                 currentPlayRequest = { playRequestGeneration },
             ),
@@ -6890,7 +6891,9 @@ private data class TrackListActions(
     val downloadFromCache: (List<Song>) -> Unit,
     val withBrowseSongs: (BrowseTarget, (List<Song>) -> Unit) -> Unit,
     /** [withBrowseSongs], bounded for an endless mix; for Play and Shuffle only. */
-    val withPlayableSongs: (BrowseTarget, (List<Song>) -> Unit) -> Unit,
+    val withPlayableSongs: (BrowseTarget, () -> Boolean, (List<Song>) -> Unit) -> Unit,
+    /** [play], installed only while the predicate holds when the queue is set. */
+    val playWhile: (List<Song>, Int, () -> Boolean) -> Unit,
     /** Claims a new play request, invalidating earlier ones; see [latestPlayRequestOnly]. */
     val beginPlayRequest: () -> Int,
     /** The newest play request's token. */
@@ -7276,13 +7279,21 @@ private fun RootOverlays(
         // Play and Shuffle claim the play request at the tap: a fetch that
         // lands after something else started playing is dropped, rather than
         // flipping shuffle and replacing the newer queue.
-        val actPlay: ((List<Song>) -> Unit) -> () -> Unit = { action ->
+        // The songs are the listener's own: ones fetched, or about to be
+        // queued, after another listener took over are not theirs to play.
+        val actPlay: (((List<Song>, () -> Boolean) -> Unit)) -> () -> Unit = { action ->
             {
                 sheets.browseMenu.target = null
-                tracks.withPlayableSongs(
-                    target,
-                    latestPlayRequestOnly(tracks.beginPlayRequest, tracks.currentPlayRequest, action),
-                )
+                val listener = com.music.bitchord.data.innertube.Innertube.listenerStamp().listener
+                val stillWanted = {
+                    mixInstallStillWanted(listener, com.music.bitchord.data.innertube.Innertube.listenerStamp().listener)
+                }
+                val latest = latestPlayRequestOnly<List<Song>>(tracks.beginPlayRequest, tracks.currentPlayRequest) { songs ->
+                    action(songs, stillWanted)
+                }
+                tracks.withPlayableSongs(target, stillWanted) { songs ->
+                    if (stillWanted()) latest(songs)
+                }
             }
         }
         // Whose playlist this is, asked here rather than carried in by
@@ -7344,16 +7355,16 @@ private fun RootOverlays(
             },
             onPlayNext = act(tracks.playNext),
             onAddToQueue = act(tracks.addToQueue),
-            onPlay = actPlay { songs ->
+            onPlay = actPlay { songs, wanted ->
                 setShuffleForNextQueue(false)
-                tracks.play(songs, 0)
+                tracks.playWhile(songs, 0, wanted)
             }.takeIf { target.fromCard },
-            onShuffle = actPlay { songs ->
+            onShuffle = actPlay { songs, wanted ->
                 // As on a release page: shuffle goes on before the queue
                 // is built, so it is built shuffled rather than played
                 // out of order.
                 setShuffleForNextQueue(true)
-                tracks.play(songs, songs.indices.random())
+                tracks.playWhile(songs, songs.indices.random(), wanted)
             }.takeIf { target.fromCard },
             // The whole release into one of the account's playlists — an
             // album filed, a playlist copied into another one. Offered on
