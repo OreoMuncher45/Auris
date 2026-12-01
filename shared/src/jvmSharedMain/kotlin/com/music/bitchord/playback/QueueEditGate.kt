@@ -148,7 +148,11 @@ object QueueEditGate {
         val indices: List<Int> = emptyList(),
     ) : Verdict
 
-    /** An [Add] that fits only partly in a party queue: add the first [count] rows, in list order. */
+    /**
+     * An [Add] that fits only partly in a party queue: add the first [count] rows, in list order.
+     * For an [Undo]: restore the first [count] rows of the plan (the service
+     * caps it against the live queue); the notice then offers the rest again.
+     */
     data class ApplyPartial(val count: Int) : Verdict
 
     private val STALE = RefuseStale(false)
@@ -228,7 +232,12 @@ object QueueEditGate {
                 if (!ctx.noticeBelongs()) return RefuseStale(withdrawNotice = true)
                 val inserts = ctx.restoreInserts()
                 if (inserts == 0) return Apply(UndoEffect.SATISFIED) // 15c
-                if (ctx.inParty && ctx.upcoming + inserts > PARTY_UPCOMING_LIMIT) return RefuseFull // 16
+                if (ctx.inParty) {
+                    val free = PARTY_UPCOMING_LIMIT - ctx.upcoming
+                    if (free <= 0) return RefuseFull // 16
+                    // 16b: the rows that fit go back; the service caps again against the live queue.
+                    if (inserts > free) return ApplyPartial(free)
+                }
                 return APPLY_NONE // 17
             }
             is Add -> {
@@ -285,8 +294,11 @@ object QueueEditGate {
     /** A move: every row is present either way; [moved] went and were retagged, [notMoved] stayed. */
     data class Move(val moved: List<QueueEdits.Target>, val notMoved: List<QueueEdits.Target>) : Result
 
-    /** An Undo: [inserted] are indices into the notice's [QueueEdits.Removal.rows]. */
-    data class Restore(val inserted: Set<Int>, val total: Int) : Result
+    /**
+     * An Undo: [inserted] are indices into the notice's [QueueEdits.Removal.rows].
+     * [capped]: the party's upcoming limit left rows out (not a failed insert).
+     */
+    data class Restore(val inserted: Set<Int>, val total: Int, val capped: Boolean = false) : Result
 
     /** Nothing to do at execution: an empty Clear, a move already in place, every row gone. */
     data object NoOp : Result

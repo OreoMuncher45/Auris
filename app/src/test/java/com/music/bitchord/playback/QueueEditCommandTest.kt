@@ -251,6 +251,61 @@ class QueueEditCommandTest {
     }
 
     @Test
+    fun aCapacityRaceRestoresOnlyThePrefixThatFitsAndSaysItWasCapped() {
+        // The host saw room for both rows; a party add used it before the service ran.
+        val rows = (1..24).map { song("s$it") }
+        val q = load(song("now"), *rows.toTypedArray())
+        val removal = (exo.removeQueueRows(listOf(target(q, 1), target(q, 2))) as QueueEditGate.Applied).removal!!
+        assertEquals(22, exo.mediaItemCount - 1)
+        assertEquals(
+            QueueEditGate.ApplyPartial(1),
+            QueueEditGate.verdict(
+                QueueEditGate.Undo(1L),
+                QueueEditGate.Ctx(inParty = true, upcoming = 24, currentNoticeId = 1L, restoreInserts = { exo.restoreInserts(removal) }),
+            ),
+        )
+        // Room shrank to one before the command ran.
+        exo.addMediaItems(exo.mediaItemCount, listOf(song("late1").toMediaItem(), song("late2").toMediaItem()))
+        val result = exo.restoreQueueRows(removal, toItem, upcomingLimit = PARTY_UPCOMING_LIMIT) as QueueEditGate.Restore
+        assertEquals(setOf(0), result.inserted)
+        assertTrue(result.capped)
+        assertEquals(PARTY_UPCOMING_LIMIT, exo.mediaItemCount - 1)
+        // No room at all: nothing goes in, still capped, still no overflow.
+        val none = exo.restoreQueueRows(removal, toItem, upcomingLimit = PARTY_UPCOMING_LIMIT) as QueueEditGate.Restore
+        assertEquals(setOf(0), none.inserted)
+        assertTrue(none.capped)
+        assertEquals(PARTY_UPCOMING_LIMIT, exo.mediaItemCount - 1)
+        // The answer survives the wire.
+        assertEquals(result, QueueEditWire.resultFrom(QueueEditWire.result(result)))
+    }
+
+    @Test
+    fun aRetryAfterAPartialRestoreReplansTheRemainderAgainstTheChangedQueue() {
+        val a = song("a", entry = null)
+        val q = load(song("now"), a, song("x"), a, song("y"))
+        val removal = (exo.removeQueueRows(listOf(target(q, 1), target(q, 3))) as QueueEditGate.Applied).removal!!
+        // Room for one row: the first goes back, the notice keeps the second.
+        exo.addMediaItems(exo.mediaItemCount, (1..22).map { song("p$it").toMediaItem() })
+        val first = exo.restoreQueueRows(removal, toItem, upcomingLimit = PARTY_UPCOMING_LIMIT) as QueueEditGate.Restore
+        assertEquals(setOf(0), first.inserted)
+        assertTrue(first.capped)
+        val op = QueueEditGate.Operation(QueueEditGate.Undo(7L), QueueEditGate.Apply(QueueEditGate.UndoEffect.NONE), QueueEditGate.Gen(0, 0, 7L, 0), removal)
+        val rest = (QueueEditGate.outcome(op, first).notice as QueueEditGate.NoticeEffect.Reoffer).removal
+        assertEquals(listOf(removal.rows[1]), rest.rows)
+        // The anchors move: the party removes the row after which the first went, and room opens.
+        val before = ids()
+        exo.removeMediaItems(exo.mediaItemCount - 10, exo.mediaItemCount)
+        assertEquals(before.size - 10, ids().size)
+        // The entry-less twin that is back does not satisfy the remainder.
+        assertEquals(1, exo.restoreInserts(rest))
+        val retry = exo.restoreQueueRows(rest, toItem, upcomingLimit = PARTY_UPCOMING_LIMIT) as QueueEditGate.Restore
+        assertEquals(setOf(0), retry.inserted)
+        assertEquals(1, retry.total)
+        assertTrue(!retry.capped)
+        assertEquals(2, ids().count { it == "a" })
+    }
+
+    @Test
     fun aOneRowUndoGoesThroughTheSessionsListAddSoThePartyHearsOfIt() {
         val q = load(song("now"), song("a"), song("b"))
         val removal = (exo.removeQueueRows(listOf(target(q, 1))) as QueueEditGate.Applied).removal!!
@@ -319,11 +374,11 @@ class QueueEditCommandTest {
         exo.addMediaItem(song("late").toMediaItem())
         val answer = handleQueueEdit(exo, QueueEditWire.restore(removal), { false }, toItem, inParty = { true })
         // One row fits: the first in plan order goes back, and only it is named.
-        assertEquals(QueueEditGate.Restore(setOf(0), 2), QueueEditWire.resultFrom(answer))
+        assertEquals(QueueEditGate.Restore(setOf(0), 2, capped = true), QueueEditWire.resultFrom(answer))
         assertEquals(PARTY_UPCOMING_LIMIT, exo.mediaItemCount - 1)
         // Full: nothing more goes in.
         val full = handleQueueEdit(exo, QueueEditWire.restore(removal), { false }, toItem, inParty = { true })
-        assertEquals(QueueEditGate.Restore(setOf(0), 2), QueueEditWire.resultFrom(full))
+        assertEquals(QueueEditGate.Restore(setOf(0), 2, capped = true), QueueEditWire.resultFrom(full))
         assertEquals(PARTY_UPCOMING_LIMIT, exo.mediaItemCount - 1)
         // Outside a party the limit does not apply.
         handleQueueEdit(exo, QueueEditWire.restore(removal), { false }, toItem)
