@@ -95,7 +95,7 @@ import com.music.bitchord.playback.audio.bitperfect.MixerSession
 import com.music.bitchord.playback.audio.bitperfect.AAudioExclusiveSession
 import com.music.bitchord.data.settings.BitPerfectPath
 import com.music.bitchord.playback.audio.DspChain
-import com.music.bitchord.playback.audio.JamesDspConfig
+import com.music.bitchord.dsp.JamesDspPrefs
 import com.music.bitchord.playback.audio.JamesDspNative
 import com.music.bitchord.playback.audio.JamesDspProcessor
 import com.music.bitchord.playback.audio.SimulatedAtmosProcessor
@@ -2693,6 +2693,7 @@ class PlaybackService : MediaLibraryService() {
         applySettings(exoPlayer)
         applySettings(sparePlayer)
         observeSettings()
+        startJamesDspProfiles()
         observeScrobbling()
         observeDiscord()
         watchSleepTimer()
@@ -9922,30 +9923,15 @@ class PlaybackService : MediaLibraryService() {
         scope.launch {
             // One snapshot per change, then both players get the same one.
             // JamesDspProcessor publishes it to the audio thread as an
-            // immutable value; no lock is taken in the process path.
+            // immutable value; no lock is taken in the process path. The
+            // revision lets a payload reload (convolver/DDC/Liveprog) reach
+            // the engine even when the scalar settings are unchanged.
             combine(
-                AppSettings.jamesDspEnabled,
-                AppSettings.jamesDspBassGainDb,
-                AppSettings.jamesDspStereoLevel,
-                AppSettings.jamesDspTubeLevel,
-                AppSettings.jamesDspReverbPreset,
-            ) { enabled, bass, stereo, tube, reverb ->
-                JamesDspConfig(
-                    enabled = enabled,
-                    bassGainDb = bass,
-                    stereoLevel = stereo,
-                    tubeLevel = tube,
-                    reverbPreset = reverb,
-                )
-            }
-                .combine(AppSettings.jamesDspPreGainDb) { config, gain ->
-                    config.copy(preGainDb = gain)
-                }
-                .combine(AppSettings.jamesDspLimiter) { config, limiter ->
-                    config.copy(limiterEnabled = limiter)
-                }
+                JamesDspPrefs.settings,
+                JamesDspPrefs.revision,
+            ) { settings, revision -> settings to revision }
                 .distinctUntilChanged()
-                .collect { config -> applyJamesDsp(config) }
+                .collect { (settings, revision) -> applyJamesDsp(settings, revision) }
         }
     }
 
@@ -9958,10 +9944,26 @@ class PlaybackService : MediaLibraryService() {
      * service thread) rather than on the audio thread, where dlopen could
      * underrun the first block.
      */
-    private fun applyJamesDsp(config: JamesDspConfig) {
-        if (config.enabled) JamesDspNative.warmUp()
-        jamesDspProcessorA.update(config)
-        jamesDspProcessorB.update(config)
+    private fun applyJamesDsp(settings: com.music.bitchord.dsp.JamesDspSettings, revision: Long) {
+        if (settings.enabled) JamesDspNative.warmUp()
+        jamesDspProcessorA.update(settings, revision)
+        jamesDspProcessorB.update(settings, revision)
+    }
+
+    /**
+     * Applies a device profile when the active output changes.  The preset is
+     * read off disk on the IO dispatcher; the settings flow then reaches the
+     * engine at its next block, so playback is not restarted or re-created.
+     */
+    private fun startJamesDspProfiles() {
+        com.music.bitchord.dsp.JamesDspProfiles.start(scope) { name ->
+            scope.launch(Dispatchers.IO) {
+                val preset = com.music.bitchord.dsp.JamesDspPresets.file(this@PlaybackService, name)
+                if (preset.isFile) {
+                    com.music.bitchord.dsp.JamesDspPresets.load(this@PlaybackService, preset)
+                }
+            }
+        }
     }
 
     /**
@@ -10572,6 +10574,7 @@ class PlaybackService : MediaLibraryService() {
         aaudioSession.release()
         usbDacMonitor.release()
         bluetoothTracker.stop()
+        com.music.bitchord.dsp.JamesDspProfiles.stop()
         audioManager?.unregisterAudioDeviceCallback(outputDeviceCallback)
         partySync?.stop()
         partySync = null

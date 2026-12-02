@@ -55,6 +55,9 @@ class DspChain(
 
     override fun configure(sampleRate: Int, channelCount: Int) {
         this.currentSampleRate = sampleRate
+        // The convolver is resampled to the stream's rate, so the payload has
+        // to be reloaded when the sink starts a different format.
+        com.music.bitchord.dsp.JamesDspPrefs.setSampleRate(sampleRate)
         sing.configure(sampleRate, channelCount)
         spatial.configure(sampleRate, channelCount)
         simAtmos.configure(sampleRate, channelCount)
