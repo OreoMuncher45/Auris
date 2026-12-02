@@ -1313,6 +1313,7 @@
     <string name="custom_hires_badge_help">Prefiere Hi-Res en lugar de solo Lossless en flujos de alta resolución.</string>
     <string name="jamesdsp">DSP</string>
     <string name="jamesdsp_subtitle">Native DSP engine, running inside Auris</string>
+    <string name="jamesdsp_menu_label">Efectos de audio</string>
     <string name="jamesdsp_description">Runs on Auris\'s own playback stream. No root, no session capture, and no effect on other apps.</string>
     <string name="jamesdsp_unavailable">DSP is not available in this build.</string>
     <string name="jamesdsp_bass">Bass boost</string>
