@@ -381,7 +381,7 @@ internal fun AudioSettings(
             }
         }
         val jamesDspTitle = stringResource(R.string.jamesdsp)
-        row(jamesDspTitle, "jamesdsp", "dsp", "reverb", "bass", "tube") {
+        row(jamesDspTitle, "jamesdsp", "dsp", "effects", "reverb", "bass", "surround", "tube") {
             BypassedByBitPerfect(bitPerfectReady) {
                 SettingsRow(
                     icon = Icons.Rounded.GraphicEq,

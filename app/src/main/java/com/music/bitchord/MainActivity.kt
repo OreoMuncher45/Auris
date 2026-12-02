@@ -3829,6 +3829,10 @@ internal fun BitChordApp(
             // A held queue row is drawn in the player but is about its own
             // song: the rows about the track playing now don't apply to it.
             val playerOnly = fromPlayer && !sheets.songMenu.fromQueue
+            // The audio-effects row in the player's menu reports the engine's
+            // power state, and recomposes when the sheet toggles it.
+            val jamesDspSettings by
+                com.music.bitchord.dsp.JamesDspPrefs.settings.collectAsStateWithLifecycle()
             // Whether the record says this track's file is on the device: the
             // menu answers to its own track's save, not to every save.
             val onDisk by remember(song.videoId) {
@@ -4339,6 +4343,15 @@ internal fun BitChordApp(
                     {
                         sheets.songMenu.song = null
                         sheets.automixPanelOpen = true
+                    }
+                } else {
+                    null
+                },
+                jamesDspOn = if (playerOnly) jamesDspSettings.enabled else null,
+                onOpenJamesDsp = if (playerOnly) {
+                    {
+                        sheets.songMenu.song = null
+                        sheets.showJamesDsp = true
                     }
                 } else {
                     null
@@ -7018,6 +7031,11 @@ private fun RootOverlays(
     ) { song ->
         songMenuBody(song, SongActionsPresentation.Menu)
     }
+    if (sheets.showJamesDsp) {
+        com.music.bitchord.ui.screens.JamesDspSheet(
+            onDismiss = { sheets.showJamesDsp = false },
+        )
+    }
     if (showListenTogetherMembers) {
         ListenTogetherMembersSheet(
             hazeState = hazeState,
@@ -8579,6 +8597,8 @@ internal class RootSheets {
      */
     var automixPanelOpen by mutableStateOf(false)
     var showSing by mutableStateOf(false)
+    /** The JamesDSP effects sheet opened from the player's ⋯ menu. */
+    var showJamesDsp by mutableStateOf(false)
     /**
      * Where the player's three-dot button sits, in the sheet window's own
      * coordinates.

@@ -32,6 +32,7 @@ import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.Downloading
+import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
@@ -257,6 +258,13 @@ fun SongActionsSheet(
      * Player-only, and null everywhere else.
      */
     onOpenAutomix: (() -> Unit)? = null,
+    /**
+     * Opens the JamesDSP audio-effects sheet. Player-only: the effects act on
+     * the track coming out of the speakers right now.
+     */
+    onOpenJamesDsp: (() -> Unit)? = null,
+    /** Current JamesDSP power state, or null to hide the audio-effects row. */
+    jamesDspOn: Boolean? = null,
     /** Party size while listening together, or null when there is no party. */
     listenTogetherMembers: Int? = null,
     /**
@@ -512,6 +520,16 @@ fun SongActionsSheet(
                 value = stringResource(if (on) R.string.on else R.string.off),
                 accent = palette.accent,
                 onClick = onToggleSpatialAudio,
+            )
+        }
+        if (onOpenJamesDsp != null) {
+            val on = jamesDspOn
+            ActionRow(
+                icon = Icons.Rounded.Equalizer,
+                label = stringResource(R.string.jamesdsp_menu_label),
+                value = on?.let { stringResource(if (it) R.string.on else R.string.off) },
+                accent = palette.accent,
+                onClick = onOpenJamesDsp,
             )
         }
         onOpenListenTogether?.let {
