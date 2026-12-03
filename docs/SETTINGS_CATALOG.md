@@ -138,7 +138,6 @@ at once.
 
 ### Your data
 - [x] `data.replay` — Replay
-- [x] `data.work_out_genres` — Work out genres
 - [x] `data.export` — Export data
 - [x] `data.import` — Import data
 

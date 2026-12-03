@@ -64,10 +64,10 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Cached
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Folder
@@ -339,15 +339,6 @@ fun HomeScreen(
                         onOpenQuickPicks = onOpenQuickPicks,
                         firstIsHero = leadHero && !recentlyPlayedLoading,
                         recentsViewType = recentsViewType,
-                        onRecentsViewTypeToggle = {
-                            AppUi.host.setHomeRecentsViewType(
-                                if (recentsViewType == LibraryViewType.LIST) {
-                                    LibraryViewType.GRID
-                                } else {
-                                    LibraryViewType.LIST
-                                },
-                            )
-                        },
                     )
                     if (loadingMore) feedMoreSkeleton()
                 }
@@ -400,38 +391,56 @@ private fun androidx.compose.foundation.lazy.LazyListScope.itemsIndexedShelves(
     onOpenQuickPicks: (() -> Unit)? = null,
     firstIsHero: Boolean = true,
     recentsViewType: LibraryViewType,
-    onRecentsViewTypeToggle: () -> Unit,
 ) {
     // Built once rather than per row: Quick Picks is pinned to the top, so at
     // most one shelf ever asks for it.
-    val flowCard: (@Composable () -> Unit)? = if (flowItem != null) {
-        {
+    //
+    // The leading cards take their width as an argument so the same Flow or
+    // Replay card can sit small in an ordinary row and full-size beside a hero
+    // cover — a thumbnail lost next to a poster reads as a mistake, not a tile.
+    val flowCard: (@Composable (Dp) -> Unit)? = flowItem?.let { item ->
+        { width ->
             ShelfCard(
-                item = flowItem,
-                onClick = { onFlowClick?.invoke() ?: onItemClick(flowItem, FlowRules.FLOW_SHELF_TITLE) },
+                item = item,
+                onClick = { onFlowClick?.invoke() ?: onItemClick(item, FlowRules.FLOW_SHELF_TITLE) },
                 isCurrent = false,
                 isPlaying = false,
+                modifier = Modifier.width(width),
             )
         }
-    } else {
-        null
     }
     // Apple's Top Picks lead with Replay, so it shares the pinned row with
     // Flow and Quick Picks instead of sitting in a shelf of its own.
-    val replayCard: (@Composable () -> Unit)? = onOpenReplay?.let { open ->
-        { ReplayPickCard(onClick = open) }
+    val replayCard: (@Composable (Dp) -> Unit)? = onOpenReplay?.let { open ->
+        { width -> ReplayPickCard(onClick = open, cardWidth = width) }
     }
-    val topPickLeading: (@Composable () -> Unit)? =
+    val leadingCards: (@Composable (Dp) -> Unit)? =
         if (replayCard != null || flowCard != null) {
-            {
+            { width ->
                 Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    replayCard?.invoke()
-                    flowCard?.invoke()
+                    replayCard?.invoke(width)
+                    flowCard?.invoke(width)
                 }
             }
         } else {
             null
-        }
+    }
+    // The compact width the ordinary rows and the standalone leading row use.
+    val topPickLeading: (@Composable () -> Unit)? = leadingCards?.let { cards ->
+        { cards(SHELF_CARD_WIDTH) }
+    }
+
+    // The picks row leads the page above Recents, the way the reference home
+    // does. The feed's own order can leave it second (behind the history shelf
+    // the app prepends), and the row the listener wants as the hero is the one
+    // that says "picks", whatever its place — so it is lifted to the front here,
+    // where the hero is actually chosen, rather than trusted to an upstream sort.
+    val picksAt = shelves.indexOfFirst { isQuickPicksShelf(it.title) }
+    val feed = if (picksAt > 0) {
+        listOf(shelves[picksAt]) + shelves.take(picksAt) + shelves.drop(picksAt + 1)
+    } else {
+        shelves
+    }
 
     // The quick-picks row hosts the Flow and Replay cards when it is there.
     // When the feed has no such row — some accounts get a home without one,
@@ -441,7 +450,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.itemsIndexedShelves(
     // What they must never do is become a shelf of their own. A shelf at the
     // top of Home is a full-width hero, and that is the old huge Flow: the
     // card stopped being a card and became a poster.
-    val quickPicksFound = shelves.any { isQuickPicksShelf(it.title) }
+    val quickPicksFound = picksAt >= 0
     if (!quickPicksFound && topPickLeading != null) {
         item(key = "auris:leading-cards", contentType = LazyContent.SHELF) {
             Column(Modifier.padding(bottom = 26.dp)) {
@@ -455,14 +464,26 @@ private fun androidx.compose.foundation.lazy.LazyListScope.itemsIndexedShelves(
         }
     }
 
-    // The hero is the first ordinary shelf — not the quick-picks row, which
-    // carries the cards, and not Recents, which has a treatment of its own.
+    // The hero is Top Picks when the feed has it: the reference home leads with
+    // the big portrait picks, and every other row — Albums & singles included —
+    // stays a compact carousel of squares. A feed with no quick-picks row falls
+    // back to its first ordinary shelf, so the page still has a hero.
+    //
     // It used to be the first row whatever it was, which meant that a
     // quick-picks row at the top took the hero slot with it and the page
     // lost the one shelf it was built around.
-    val heroIndex = shelves.indexOfFirst { shelf ->
-        !isQuickPicksShelf(shelf.title) &&
-            !shelf.title.equals(RECENTS_TITLE, ignoreCase = true)
+    val heroIndex = if (quickPicksFound) {
+        0
+    } else {
+        // No recognised quick-picks row: the reference still leads with a big
+        // hero, so the first row that is not the history shelf takes it — and
+        // if every row is history, the very first one does. A page with no
+        // hero at all is the "nothing changed" the listener kept seeing.
+        val ordinary = feed.indexOfFirst { shelf ->
+            !isQuickPicksShelf(shelf.title) &&
+                !shelf.title.equals(RECENTS_TITLE, ignoreCase = true)
+        }
+        if (ordinary >= 0) ordinary else feed.indices.firstOrNull() ?: -1
     }
 
     // The keys are the shelves' own, not their places: a key carrying the
@@ -474,36 +495,26 @@ private fun androidx.compose.foundation.lazy.LazyListScope.itemsIndexedShelves(
     // known to send the same row twice — and a key given twice is a crash,
     // so the second one is counted off.
     val keyCounts = mutableMapOf<String, Int>()
-    shelves.forEachIndexed { index, shelf ->
+    feed.forEachIndexed { index, shelf ->
         val base = "shelf:" + shelf.title + ":" + (shelf.items.firstOrNull()?.videoId
             ?: shelf.items.firstOrNull()?.browseId ?: index)
         val seen = keyCounts.getOrDefault(base, 0)
         keyCounts[base] = seen + 1
+        val quickPicks = isQuickPicksShelf(shelf.title)
+        val recents = shelf.title.equals(RECENTS_TITLE, ignoreCase = true)
+        // The recognised Top Picks row is the hero whatever else is loading —
+        // the reference home leads with it. The `firstIsHero` gate only holds a
+        // non-Top-Picks fallback row compact while Recently Played settles, so
+        // the page does not jump between skeletons.
+        val hero = index == heroIndex && (firstIsHero || quickPicks)
         val kind = when {
-            isQuickPicksShelf(shelf.title) -> LazyContent.SHELF
-            shelf.title.equals(RECENTS_TITLE, ignoreCase = true) -> LazyContent.RECENT_SHELF
-            index == heroIndex && firstIsHero -> LazyContent.HERO_SHELF
+            recents -> LazyContent.RECENT_SHELF
+            hero -> LazyContent.HERO_SHELF
             else -> LazyContent.SHELF
         }
         item(key = if (seen == 0) base else "$base#$seen", contentType = kind) {
             val openItem: (ShelfItem) -> Unit = { item -> onItemClick(item, shelf.title) }
-            val quickPicks = isQuickPicksShelf(shelf.title)
-            if (quickPicks) {
-                // The Flow tile leads this row, so the two share one horizontal
-                // scroll instead of fighting for the top of the page.
-                Shelf(
-                    shelf = shelf,
-                    onItemClick = openItem,
-                    onItemLongPress = onItemLongPress,
-                    leadingCard = topPickLeading,
-                    currentSong = currentSong,
-                    isPlaying = isPlaying,
-                    // The section's own mark, and the arrow that opens the
-                    // whole set rather than one card of it.
-                    headerIcon = Icons.Rounded.AutoAwesome,
-                    onHeaderNavigate = onOpenQuickPicks,
-                )
-            } else if (shelf.title.equals(RECENTS_TITLE, ignoreCase = true)) {
+            if (recents) {
                 RecentShelf(
                     shelf = shelf,
                     onItemClick = openItem,
@@ -511,13 +522,27 @@ private fun androidx.compose.foundation.lazy.LazyListScope.itemsIndexedShelves(
                     currentSong = currentSong,
                     isPlaying = isPlaying,
                     viewType = recentsViewType,
-                    onViewTypeToggle = onRecentsViewTypeToggle,
                 )
-            } else if (index == heroIndex && firstIsHero) {
+            } else if (hero) {
+                // Top Picks as the big portrait hero row (or the fallback lead
+                // shelf when the feed sent no quick-picks). Its Flow / Replay
+                // cards scale up to the cover width so they read as tiles of
+                // the same row; the arrow leads into the full set.
                 HeroShelf(
                     shelf = shelf,
                     onItemClick = openItem,
                     onItemLongPress = onItemLongPress,
+                    currentSong = currentSong,
+                    isPlaying = isPlaying,
+                    leadingCard = if (quickPicks) leadingCards else null,
+                )
+            } else if (quickPicks) {
+                // Recents still loading, so no hero this pass: the compact row.
+                Shelf(
+                    shelf = shelf,
+                    onItemClick = openItem,
+                    onItemLongPress = onItemLongPress,
+                    leadingCard = topPickLeading,
                     currentSong = currentSong,
                     isPlaying = isPlaying,
                 )
@@ -543,14 +568,11 @@ private fun RecentShelf(
     currentSong: Song?,
     isPlaying: Boolean,
     viewType: LibraryViewType,
-    onViewTypeToggle: () -> Unit,
 ) {
     Column(Modifier.padding(bottom = 26.dp)) {
         RecentSectionHeader(
             title = shelf.title,
             subtitle = shelf.subtitle,
-            viewType = viewType,
-            onViewTypeToggle = onViewTypeToggle,
         )
         if (viewType == LibraryViewType.LIST) {
             // Paged once per list rather than on every recomposition of the shelf.
@@ -616,8 +638,6 @@ private fun RecentShelf(
 private fun RecentSectionHeader(
     title: String,
     subtitle: String,
-    viewType: LibraryViewType,
-    onViewTypeToggle: () -> Unit,
 ) {
     Row(
         modifier = Modifier
@@ -642,31 +662,6 @@ private fun RecentSectionHeader(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-        }
-        Spacer(Modifier.width(8.dp))
-        Box(
-            modifier = Modifier
-                .size(32.dp)
-                .clip(CircleShape)
-                .clickable(onClick = onViewTypeToggle),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = if (viewType == LibraryViewType.LIST) {
-                    BitChordIcons.GridView
-                } else {
-                    BitChordIcons.ListView
-                },
-                contentDescription = stringResource(
-                    if (viewType == LibraryViewType.LIST) {
-                        Res.string.switch_to_grid_view
-                    } else {
-                        Res.string.switch_to_list_view
-                    },
-                ),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(19.dp),
-            )
         }
     }
 }
@@ -750,20 +745,31 @@ fun CompactTrackRow(
 }
 
 /**
- * Listen now's large heading.
+ * The home heading: the app's own mark rather than a word.
  *
- * The app's mark used to sit above it. It does not any more: the heading is
- * the first thing on the page, and the mark was a picture of the app rather
- * than anything the listener came for.
+ * The reference home opens on its logo, not on a "Listen now" heading — the
+ * page is the app's front door, and the mark says whose it is better than a
+ * label does. The heading text is kept as the logo's accessibility name.
  */
 @Composable
 private fun HomeTitle(title: String, modifier: Modifier = Modifier) {
-    val style = MaterialTheme.typography.displayLarge
-    Column(modifier = modifier.padding(horizontal = PAGE_GUTTER, vertical = 8.dp)) {
-        Text(
-            text = title,
-            style = style,
-            color = MaterialTheme.colorScheme.onBackground,
+    Column(
+        modifier = modifier.padding(
+            start = PAGE_GUTTER,
+            end = PAGE_GUTTER,
+            top = 0.dp,
+            bottom = 8.dp,
+        ),
+    ) {
+        // The note mark on its own, tinted to the ink rather than the full
+        // glossy disc icon: the heading wants the glyph, not the app tile.
+        Icon(
+            painter = painterResource(Res.drawable.ic_note),
+            contentDescription = title,
+            tint = MaterialTheme.colorScheme.onBackground,
+            modifier = Modifier
+                .height(30.dp)
+                .aspectRatio(374f / 521f),
         )
     }
 }
@@ -1225,6 +1231,9 @@ internal fun localizeShelfTitle(title: String): String {
             trimmed.equals("おすすめの再生リスト", ignoreCase = true) ->
             stringResource(Res.string.shelf_featured_playlists_for_you)
         trimmed.equals("Quick picks", ignoreCase = true) ||
+            trimmed.equals("Top picks", ignoreCase = true) ||
+            trimmed.equals("Top picks for you", ignoreCase = true) ||
+            trimmed.equals("Song mixes", ignoreCase = true) ||
             trimmed.equals("Lựa chọn nhanh", ignoreCase = true) ||
             trimmed.equals("Chọn nhanh đài phát", ignoreCase = true) ||
             trimmed.equals("クイック ミックス", ignoreCase = true) ->
@@ -1366,9 +1375,13 @@ private fun HeroShelf(
     onItemLongPress: ((ShelfItem) -> Unit)? = null,
     currentSong: Song? = null,
     isPlaying: Boolean = false,
+    /** Flow / Replay, scaled to the cover width so they match the hero cards. */
+    leadingCard: (@Composable (Dp) -> Unit)? = null,
+    headerIcon: ImageVector? = null,
+    onHeaderNavigate: (() -> Unit)? = null,
 ) {
     Column(Modifier.padding(bottom = 26.dp)) {
-        SectionHeader(shelf.title, shelf.subtitle)
+        SectionHeader(shelf.title, shelf.subtitle, icon = headerIcon, onNavigate = onHeaderNavigate)
         // Measured rather than taken as a share of the parent, because the card
         // has a ceiling as well as a fraction — see [heroCardWidth]. A fixed
         // width is also the only one of the two the aspect ratio below can turn
@@ -1381,6 +1394,9 @@ private fun HeroShelf(
                 contentPadding = PaddingValues(horizontal = PAGE_GUTTER),
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
             ) {
+                leadingCard?.let { card ->
+                    item(key = "leading", contentType = LazyContent.LEADING_CARD) { card(cardWidth) }
+                }
                 itemsIndexed(
                     shelf.items,
                     key = { index, _ -> keys[index] },
@@ -1619,8 +1635,8 @@ private fun ServiceCard(colors: List<Color>, trackKey: String, icon: ImageVector
  * that is deliberately not a cover.
  */
 @Composable
-private fun ReplayPickCard(onClick: () -> Unit) {
-    Column(modifier = Modifier.width(SHELF_CARD_WIDTH).clickable(onClick = onClick)) {
+private fun ReplayPickCard(onClick: () -> Unit, cardWidth: Dp = SHELF_CARD_WIDTH) {
+    Column(modifier = Modifier.width(cardWidth).clickable(onClick = onClick)) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()

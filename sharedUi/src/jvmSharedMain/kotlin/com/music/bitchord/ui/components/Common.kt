@@ -156,24 +156,24 @@ val FLOATING_BAR_MAX_WIDTH = 440.dp
 val SHELF_CARD_WIDTH = 150.dp
 
 /** Share of the row a lead-shelf card takes, so the next one peeks in past it. */
-private const val HERO_CARD_FRACTION = 0.70f
+private const val HERO_CARD_FRACTION = 0.60f
 
 /**
  * How wide a lead-shelf card is ever allowed to get.
  *
- * The fraction alone is a phone measurement wearing a percent sign: 70% of a
+ * The fraction alone is a phone measurement wearing a percent sign: 60% of a
  * tablet is a card the better part of a foot across, and a hero card is a
  * caption over some artwork rather than a canvas — blown up that far it stops
  * being the top of a feed and becomes a poster with a shelf hiding under it.
  *
- * Set just clear of what the widest phone asks for (0.70 of 448dp is 314dp), so
+ * Set just clear of what the widest phone asks for (0.60 of 448dp is 269dp), so
  * every phone keeps the width the fraction gives it and only a screen wider than
  * any phone is held back to it.
  */
-private val HERO_CARD_MAX_WIDTH = 320.dp
+private val HERO_CARD_MAX_WIDTH = 280.dp
 
-/** A lead-shelf card's proportions: a touch taller than it is wide. */
-const val HERO_CARD_RATIO = 0.92f
+/** A lead-shelf card's proportions: Apple's 3:4 portrait rectangle. */
+const val HERO_CARD_RATIO = 0.75f
 
 /**
  * How wide a lead-shelf card should be in a row [available] wide — the shared
@@ -669,8 +669,14 @@ fun Modifier.hangIntoGutter(outset: Dp): Modifier = layout { measurable, constra
     layout(width, placeable.height) { placeable.place(0, 0) }
 }
 
-/** The accent a current song's title takes in lists that mark it with [SearchPlayingBars]. */
-val PlayingAccent = Color(0xFFFB4A62)
+/**
+ * The accent a current song's title takes in lists that mark it with
+ * [SearchPlayingBars] — the same orange the selected bottom-nav glyph wears, so
+ * the row that is playing is coloured like the tab it was reached from. Kept as
+ * a literal because this module cannot see `GlassTintTokens`; change it there
+ * too, or the tab and the title drift apart.
+ */
+val PlayingAccent = Color(0xFFFF453A)
 
 @Composable
 fun SearchPlayingBars(modifier: Modifier = Modifier) {

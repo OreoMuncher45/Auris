@@ -150,7 +150,6 @@
     <string name="animated_cover_cellular">Putar sampul animasi lewat data seluler</string>
     <string name="replay">Replay</string>
     <string name="replay_subtitle">Lagu, artis, album, dan genre teratas Anda</string>
-    <string name="work_out_genres">Hitung genre</string>
     <string name="export_data">Ekspor data</string>
     <string name="export_data_subtitle">Pengaturan dan riwayat mendengarkan, sebagai satu file JSON</string>
     <string name="import_data">Impor data</string>
@@ -376,9 +375,6 @@
         <item quantity="other">Log disalin · %1$d baris</item>
     </plurals>
     <string name="integrate_spotify_canvas">Siapkan Spotify Canvas</string>
-    <string name="lastfm_login">Login Last.fm</string>
-    <string name="lastfm_login_description">Masuk dengan akun Last.fm Anda untuk mengaktifkan scrobbling.</string>
-    <string name="lastfm_now_playing_subtitle">Perbarui Last.fm dengan apa yang sedang Anda dengarkan</string>
     <string name="lead_with_song">Utamakan lagu</string>
     <string name="lead_with_song_subtitle">Menempatkan judul pada baris tebal, bukan artis</string>
     <string name="like">Suka</string>
@@ -386,10 +382,6 @@
     <string name="listenbrainz_token_description">Tempel token pengguna ListenBrainz Anda untuk mengaktifkan scrobbling.</string>
     <string name="listening_history">Riwayat mendengarkan</string>
     <string name="lyrics_sources_order">Sumber dicoba dalam urutan ini. Seret untuk mengatur ulang urutannya. Sumber pertama yang memiliki lirik akan digunakan, kecuali lirik per suku kata diprioritaskan.</string>
-    <string name="max_delay">Penundaan maksimum</string>
-    <string name="max_delay_subtitle">Penundaan scrobble maksimum dalam detik</string>
-    <string name="min_song_duration">Durasi lagu minimum</string>
-    <string name="min_song_duration_subtitle">Lagu yang lebih pendek tidak akan di-scrobble</string>
     <string name="monthly_listeners">%1$s pendengar bulanan</string>
     <string name="name">Nama</string>
     <string name="no_playlists_yet">Belum ada playlist. Gunakan baris di atas untuk membuat satu.</string>
@@ -423,13 +415,6 @@
     <string name="save_name">Simpan nama</string>
     <string name="saved_to_downloads">Disimpan ke Unduhan</string>
     <string name="saved_to_youtube_music_account">Disimpan ke akun YouTube Music Anda</string>
-    <string name="scrobble_delay">Penundaan scrobble</string>
-    <string name="scrobble_delay_subtitle">Seberapa jauh ke dalam lagu untuk melakukan scrobble</string>
-    <string name="scrobble_timing">Waktu scrobble</string>
-    <string name="scrobble_tracks">Scrobble trek</string>
-    <string name="scrobble_tracks_subtitle">Catat putaran ke linimasa Last.fm Anda</string>
-    <string name="scrobbling_footer">Scrobble apa yang Anda dengarkan ke Last.fm dan ListenBrainz.</string>
-    <string name="scrobbling_paused_footer">Last.fm dan ListenBrainz dijeda untuk rilisan ini dan akan kembali nanti. Koneksi yang ada tetap tersimpan.</string>
     <string name="search_this_folder">Cari di folder ini</string>
     <string name="search_this_list">Cari di daftar ini</string>
     <string name="second_button">Tombol kedua</string>
@@ -491,12 +476,18 @@
     <string name="couldnt_draw_picture">Tidak dapat membuat gambar</string>
     <string name="default_replay_holder">Pendengar Auris</string>
     <string name="different_albums">Album yang berbeda</string>
-    <string name="genres_pending">Genre akan muncul seiring bertambahnya riwayat mendengarkan Anda</string>
     <string name="hour_am">%1$d AM</string>
     <string name="hour_pm">%1$d PM</string>
     <string name="hours_minutes_short">%1$dj %2$dm</string>
     <string name="listen_most_around">Anda paling banyak mendengarkan sekitar %1$s.</string>
     <string name="lyrics_share_title">Bagikan lirik</string>
+    <string name="lyrics_share_canvas">Kanvas</string>
+    <string name="lyrics_share_static">Statis</string>
+    <string name="lyrics_share_image">Gambar</string>
+    <string name="lyrics_share_instrumentals">Putar jeda instrumental</string>
+    <string name="lyrics_share_saving">Menyimpan…</string>
+    <string name="lyrics_share_show_logo">Tampilkan logo Auris</string>
+    <string name="lyrics_share_video">Video</string>
     <string name="lyrics_share_description">Baris yang kamu pilih, ditata pada kartu bersama sampul.</string>
     <string name="lyrics_share_story">Jadikan story</string>
     <string name="lyrics_share_story_revert">Kembali ke kartu</string>
@@ -627,8 +618,6 @@
     <string name="no_lyrics_sources_enabled">Tidak ada. Lirik tidak akan diambil.</string>
     <string name="song_cache_large_subtitle">Menyimpan hingga %1$s audio yang diunduh di disk. Ini dapat memakan porsi ruang kosong yang cukup besar.</string>
     <string name="song_cache_limit_subtitle">Menyimpan audio yang diunduh di disk untuk pencarian posisi dan pemutaran ulang instan</string>
-    <string name="replay_genres_enabled_subtitle">Meminta genre artis dari Last.fm. Hanya nama artis yang dikirim.</string>
-    <string name="replay_genres_disabled_subtitle">Grafik genre Replay tetap tersembunyi selama ini nonaktif</string>
     <string name="swipe_plays_next">Menggeser lagu memutarnya berikutnya</string>
     <string name="swipe_adds_to_queue">Saat dinonaktifkan, menggeser menambahkan lagu ke akhir antrean</string>
     <string name="import_backup_warning">Ini akan mengganti pengaturan dan riwayat mendengarkan perangkat ini dengan isi file tersebut. Ekspor data saat ini terlebih dahulu jika ingin menyimpannya.</string>
@@ -883,6 +872,8 @@
     <string name="profiles">Profil</string>
 
     <string name="radio_started">Radio %1$s dimulai</string>
+    <string name="radio_waves_icon">Ikon gelombang radio</string>
+    <string name="radio_waves_icon_subtitle">Tandai tab Radio dan menu lagu dengan gelombang radio, bukan tombol putar.</string>
 
     <string name="revert_to_original">Kembalikan ke asli</string>
 
@@ -1675,4 +1666,6 @@
     <string name="addon_backup_read_failed_message">Check the file is still there and try again.</string>
     <string name="addon_backup_restore_signins">Restore sign-ins</string>
     <string name="addon_backup_export_too_large">These add-ons are too large for one backup file.</string>
+    <string name="scrobbling_footer">Scrobble apa yang Anda dengarkan ke ListenBrainz.</string>
+    <string name="scrobbling_paused_footer">ListenBrainz dijeda untuk rilisan ini dan akan kembali nanti. Koneksi yang ada tetap tersimpan.</string>
 </resources>

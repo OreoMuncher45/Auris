@@ -193,7 +193,6 @@ import com.music.bitchord.ui.onboarding.SetupWizard
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import com.music.bitchord.data.model.durationMillis
-import com.music.bitchord.data.scrobbling.LastFM
 import com.music.bitchord.data.settings.AppSettings
 import com.music.bitchord.data.settings.HomeProvider
 import com.music.bitchord.ui.components.ArtworkFlightLayer
@@ -319,7 +318,6 @@ import com.music.bitchord.ui.components.NavSearchState
 import com.music.bitchord.ui.components.floatingtabbar.FloatingTabBarScrollConnection
 import com.music.bitchord.ui.components.floatingtabbar.rememberFloatingTabBarScrollConnection
 import com.music.bitchord.ui.components.FrostedTopBar
-import com.music.bitchord.ui.components.LastfmLoginAlert
 import com.music.bitchord.ui.components.GlassMotion
 import com.music.bitchord.ui.components.LocalAppBackdrop
 import com.music.bitchord.ui.components.LocalAppBackdropFrozen
@@ -1500,14 +1498,21 @@ internal fun BitChordApp(
     // tab is the second tab — so what the bar is given is the visible list,
     // and what comes back from a tap is an index into that list, which is
     // turned back into the tab it stands for here.
-    val tabDefs = remember(homeLabel, podcastsLabel, radioLabel, libraryLabel, searchLabel) {
+    // The tab icons, and the choice behind the radio one: this app's own waves
+    // or the stock Material dial. Read here rather than at the tab so the whole
+    // set is remembered against one value, and a switch redraws the bar once.
+    val modernRadioIcon by AppSettings.modernRadioIcon.collectAsStateWithLifecycle()
+    val tabDefs = remember(homeLabel, podcastsLabel, radioLabel, libraryLabel, searchLabel, modernRadioIcon) {
         listOf(
             TAB_HOME to BottomTab(homeLabel, BitChordIcons.Home),
             // Quick Picks is not a tab: it is a section of Home, with the
             // arrow at the end of its heading opening the whole set. The
             // navbar was crowded enough already.
             TAB_PODCASTS to BottomTab(podcastsLabel, Icons.Rounded.GraphicEq),
-            TAB_RADIO to BottomTab(radioLabel, Icons.Rounded.Radio),
+            TAB_RADIO to BottomTab(
+                radioLabel,
+                if (modernRadioIcon) BitChordIcons.TabRadio else Icons.Rounded.Radio,
+            ),
             TAB_LIBRARY to BottomTab(libraryLabel, BitChordIcons.TabLibrary),
             TAB_SEARCH to BottomTab(searchLabel, BitChordIcons.TabSearch),
         )
@@ -3599,7 +3604,6 @@ internal fun BitChordApp(
         }
         BackHandler(enabled = sheets.showUpdateDialog) { sheets.showUpdateDialog = false }
         BackHandler(enabled = sheets.showListenBrainzLogin) { sheets.showListenBrainzLogin = false }
-        BackHandler(enabled = sheets.showLastfmLogin) { sheets.showLastfmLogin = false }
         BackHandler(enabled = sheets.discordDialog != null) { sheets.discordDialog = null }
         BackHandler(enabled = sheets.editingSource != null) { sheets.editingSource = null }
         BackHandler(enabled = sheets.editingPartyServer) { sheets.editingPartyServer = false }
@@ -5471,7 +5475,6 @@ private fun RootPage(
             },
             onSignOut = { viewModel.signOut() },
             onOpenListenBrainzLogin = { sheets.showListenBrainzLogin = true },
-            onOpenLastfmLogin = { sheets.showLastfmLogin = true },
             onOpenDiscord = { sheets.showDiscord = true },
             onOpenSpotify = {
                 sheets.spotifyFromSettings = true
@@ -7406,49 +7409,6 @@ private fun RootOverlays(
         )
     }
 
-    if (sheets.showLastfmLogin) {
-        var usernameInput by remember { mutableStateOf("") }
-        var passwordInput by remember { mutableStateOf("") }
-        var lastfmError by remember { mutableStateOf<String?>(null) }
-        var lastfmLoading by remember { mutableStateOf(false) }
-        LastfmLoginAlert(
-            hazeState = hazeState,
-            usernameInput = usernameInput,
-            onUsernameInputChange = { usernameInput = it },
-            passwordInput = passwordInput,
-            onPasswordInputChange = { passwordInput = it },
-            error = lastfmError,
-            loading = lastfmLoading,
-            onSignIn = {
-                lastfmLoading = true
-                lastfmError = null
-                scope.launch {
-                    try {
-                        LastFM.initialize(
-                            apiKey = AppSettings.lastfmApiKey.value,
-                            secret = AppSettings.lastfmSecret.value,
-                        )
-                        LastFM.getMobileSession(usernameInput.trim(), passwordInput)
-                            .onSuccess { auth ->
-                                AppSettings.setLastfmSessionKey(auth.session.key)
-                                AppSettings.setLastfmUsername(auth.session.name)
-                                AppSettings.setLastfmEnabled(true)
-                                sheets.showLastfmLogin = false
-                            }
-                            .onFailure { e ->
-                                lastfmError = e.message ?: context.getString(R.string.login_failed)
-                            }
-                    } catch (e: Exception) {
-                        lastfmError = e.message ?: context.getString(R.string.login_failed)
-                    } finally {
-                        lastfmLoading = false
-                    }
-                }
-            },
-            onDismiss = { if (!lastfmLoading) sheets.showLastfmLogin = false },
-        )
-    }
-
     if (sheets.showWebDavEditor) {
         BackHandler { sheets.showWebDavEditor = false }
         ServerEditorHost(
@@ -8191,7 +8151,6 @@ internal class RootSheets {
     var accountMenuAnchor: Rect? = null
     var pickingMusicCatalogue by mutableStateOf(false)
     var showListenBrainzLogin by mutableStateOf(false)
-    var showLastfmLogin by mutableStateOf(false)
     var showWebDavEditor by mutableStateOf(false)
     var showSmbEditor by mutableStateOf(false)
     /**

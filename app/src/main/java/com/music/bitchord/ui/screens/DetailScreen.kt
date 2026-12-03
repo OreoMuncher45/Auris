@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -61,6 +62,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.ui.graphics.luminance
 import com.music.bitchord.data.model.LibraryState
 import com.music.bitchord.data.spotify.SpotifyArtistStats
@@ -219,6 +221,16 @@ private val ABOUT_GUTTER = PAGE_GUTTER + 6.dp
 
 /** The artist bio and everything below it: the page edge every page shares. */
 private val ARTIST_CONTENT_GUTTER = PAGE_GUTTER
+
+/**
+ * How far the stat pills start below the top of their row.
+ *
+ * The ⋮ beside them is a forty-eight-point tap target with the dots centred in
+ * it, while a pill is under thirty points tall. Level with the top of the row,
+ * the dots sit below the line they belong to; this drops the pills so the first
+ * line and the dots share a middle.
+ */
+private val ARTIST_STATS_MENU_LIFT = 10.dp
 
 /**
  * How far past the foot of the artwork the title block is allowed to hang.
@@ -1723,30 +1735,31 @@ private fun CircleIconButton(
 }
 
 /** "1.2M subscribers" and "3.4M monthly listeners", off the artist header. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ArtistStatsRow(
     subscriberCountText: String?,
     monthlyListenerCount: String?,
     palette: ArtworkPalette,
+    modifier: Modifier = Modifier,
 ) {
-    // Stacked and left-aligned with the text under it, since this now sits in
-    // the About section rather than across the header.
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(bottom = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-        horizontalAlignment = Alignment.Start,
+    // Both counts on one line beside the ⋮, neither run off the edge. They used
+    // to scroll along the line (the second pill left of screen until tapped), so
+    // they were given a wrapping row — but a wrapped stack is not "a row". Now
+    // each pill shares the width: weight makes them split the line, fill=false
+    // lets a short label keep its natural size, and the text inside ellipsizes at
+    // the edge instead of clipping. YouTube's own count text already reads
+    // "2.79M subscribers", so only the number is kept and the label re-said here.
+    Row(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        // YouTube's own count text already reads "1.2M subscribers" in full,
-        // so only the number is kept and the label re-said in the app's own
-        // words — the one way to fit both stats on one line on a narrow
-        // screen without either wrapping into two.
         subscriberCountText?.let {
             StatChip(
                 icon = Icons.Rounded.Person,
                 text = stringResource(R.string.subscribers, it.substringBefore(' ')),
                 palette = palette,
+                modifier = Modifier.weight(1f, fill = false),
             )
         }
         monthlyListenerCount?.let {
@@ -1754,6 +1767,7 @@ private fun ArtistStatsRow(
                 icon = Icons.Rounded.GraphicEq,
                 text = stringResource(R.string.monthly_listeners, it.substringBefore(' ')),
                 palette = palette,
+                modifier = Modifier.weight(1f, fill = false),
             )
         }
     }
@@ -1774,59 +1788,70 @@ internal fun ArtistMetaRow(
     /** Opens the artist's menu ([ArtistOverflowRows]) hung off the ⋮ at this anchor. */
     onOpenMenu: (anchorInWindow: Rect?) -> Unit,
 ) {
-    Box(Modifier.fillMaxWidth()) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = ARTIST_CONTENT_GUTTER, end = 56.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            if (isAiArtist) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(
+                start = ARTIST_CONTENT_GUTTER,
+                top = ARTIST_STATS_MENU_LIFT,
+                end = ARTIST_CONTENT_GUTTER,
+            ),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        if (isAiArtist) {
+            StatChip(
+                icon = Icons.Rounded.AutoAwesome,
+                text = stringResource(R.string.ai_generated),
+                palette = palette,
+            )
+        }
+        spotifyStats?.let { stats ->
+            StatChip(
+                icon = Icons.Rounded.GraphicEq,
+                text = stringResource(
+                    R.string.spotify_monthly_listeners,
+                    compactCount(stats.monthlyListeners),
+                ),
+                palette = palette,
+            )
+            stats.followers?.let { followers ->
                 StatChip(
-                    icon = Icons.Rounded.AutoAwesome,
-                    text = stringResource(R.string.ai_generated),
-                    palette = palette,
-                )
-            }
-            spotifyStats?.let { stats ->
-                StatChip(
-                    icon = Icons.Rounded.GraphicEq,
+                    icon = Icons.Rounded.Person,
                     text = stringResource(
-                        R.string.spotify_monthly_listeners,
-                        compactCount(stats.monthlyListeners),
+                        R.string.spotify_followers,
+                        compactCount(followers),
                     ),
                     palette = palette,
                 )
-                stats.followers?.let { followers ->
-                    StatChip(
-                        icon = Icons.Rounded.Person,
-                        text = stringResource(
-                            R.string.spotify_followers,
-                            compactCount(followers),
-                        ),
-                        palette = palette,
-                    )
-                }
             }
+        }
+        // The YouTube counts and the overflow share one line, centred on it, so
+        // the pills read as the row the ⋮ belongs to rather than a block stacked
+        // under it. The pills scroll along the line instead of wrapping, so a
+        // narrow phone keeps them beside the menu rather than dropping one below.
+        val origin = rememberMenuButtonOrigin()
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             ArtistStatsRow(
                 subscriberCountText = page.subscriberCountText,
                 monthlyListenerCount = page.monthlyListenerCount,
                 palette = palette,
+                modifier = Modifier.weight(1f),
             )
-        }
-        val origin = rememberMenuButtonOrigin()
-        IconButton(
-            onClick = { onOpenMenu(origin.boundsInWindow()) },
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(end = ARTIST_CONTENT_GUTTER)
-                .menuOriginOf(origin),
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.MoreVert,
-                contentDescription = stringResource(R.string.more),
-                tint = palette.onBackgroundVariant,
-            )
+            Spacer(Modifier.width(8.dp))
+            Box(modifier = Modifier.menuOriginOf(origin)) {
+                IconButton(
+                    onClick = { onOpenMenu(origin.boundsInWindow()) },
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.MoreVert,
+                        contentDescription = stringResource(R.string.more),
+                        tint = palette.onBackgroundVariant,
+                    )
+                }
+            }
         }
     }
 }
@@ -1896,9 +1921,15 @@ private fun compactCount(value: Long): String {
 }
 
 @Composable
-private fun StatChip(icon: ImageVector, text: String, palette: ArtworkPalette) {    Row(
+private fun StatChip(
+    icon: ImageVector,
+    text: String,
+    palette: ArtworkPalette,
+    modifier: Modifier = Modifier,
+) {
+    Row(
         verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier
+        modifier = modifier
             .lightweightLiquidGlass(
                 shape = CircleShape,
                 fallbackColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.6f),
@@ -1916,6 +1947,8 @@ private fun StatChip(icon: ImageVector, text: String, palette: ArtworkPalette) {
             text = text,
             style = MaterialTheme.typography.labelMedium,
             color = palette.onBackgroundVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -2001,24 +2034,32 @@ private fun SectionHeading(
                 top = 10.dp,
                 bottom = 8.dp,
             ),
-        horizontalArrangement = Arrangement.SpaceBetween,
+        horizontalArrangement = Arrangement.Start,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.headlineMedium,
-            color = palette.onBackground,
-            modifier = Modifier.weight(1f, fill = false),
-        )
-        if (onShowAll != null) {
+        // Apple Music style: the title carries a small chevron right beside it
+        // and the pair is the tap target that opens the whole section, so there
+        // is no separate "Show all" label eating the line's width.
+        Row(
+            modifier = Modifier
+                .clickable(enabled = onShowAll != null) { onShowAll?.invoke() }
+                .padding(vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Text(
-                text = stringResource(R.string.show_all),
-                style = MaterialTheme.typography.titleSmall,
-                color = palette.accent,
-                modifier = Modifier
-                    .clickable(onClick = onShowAll)
-                    .padding(start = 12.dp, top = 4.dp, bottom = 4.dp),
+                text = title,
+                style = MaterialTheme.typography.headlineMedium,
+                color = palette.onBackground,
             )
+            if (onShowAll != null) {
+                Icon(
+                    imageVector = Icons.Rounded.ChevronRight,
+                    contentDescription = stringResource(R.string.show_all),
+                    tint = palette.accent,
+                    modifier = Modifier.size(22.dp),
+                )
+            }
         }
     }
 }

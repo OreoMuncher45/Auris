@@ -1,5 +1,10 @@
 package com.music.bitchord.data.lyrics
 
+import kotlin.math.PI
+import kotlin.math.exp
+import kotlin.math.max
+import kotlin.math.min
+
 /**
  * One word of a line, with the stretch of the song it is sung over.
  *
@@ -232,22 +237,20 @@ data class LyricLine(
     /**
      * How far the word covering [positionMs] has lifted, 0..1.
      *
-     * Apple Music's words don't only light up, they rise as they land and
-     * settle back once they are past — the lift travelling along the line is
-     * most of what separates singing from a bar sliding across the text.
+     * A word rises as it is sung and then *stays* lifted for the rest of the
+     * line — am-lyrics holds a sung word's `translateY(--char-rise-y)` and only
+     * releases it once the line stops being the active one. So the descent is
+     * not per-word: [lineSettle] brings the whole line down together, handover
+     * to the next.
      *
      * How high a word goes is set by how long it is held — see [liftHeight]:
-     * patter barely leaves the line and a carried note goes all the way up,
-     * the same "a note carried is worth more than a note rattled off" that
-     * shapes the glow. It rises over its own length, so a quick word's small
-     * lift is also a quick one, and settles back over [RISE_MS] from its end.
+     * patter barely leaves the line and a carried note goes all the way up.
      */
     fun wordLift(index: Int, positionMs: Long): Float {
         val word = words.getOrNull(index) ?: return 0f
         val riseMs = (word.endMs - word.startMs).toFloat().coerceIn(RISE_MIN_MS, RISE_MS)
         val rising = ((positionMs - word.startMs) / riseMs).coerceIn(0f, 1f)
-        val falling = (1f - (positionMs - word.endMs) / RISE_MS).coerceIn(0f, 1f)
-        return liftHeight(word) * smooth(minOf(rising, falling))
+        return liftHeight(word) * min(smooth(rising), lineSettle(positionMs))
     }
 
     /**
@@ -316,19 +319,29 @@ data class LyricLine(
     }
 
     /**
-     * How much of a word's lift is left at [positionMs] — its full
-     * [liftHeight] while it is being sung, easing to 0 over [RISE_MS] once it
-     * is past. Carries the height so a letter-by-letter word comes to rest at
-     * exactly the lift [wordLift] hands it over to.
+     * How much of a word's lift is left at [positionMs] — its full [liftHeight]
+     * while the line is being sung, easing to 0 with the whole line once its
+     * last word has passed. Carries the height so a letter-by-letter word comes
+     * to rest at exactly the lift [wordLift] hands it over to.
      *
      * Split out of [wordLift] because a word animated letter by letter has its
-     * own way up but settles back down the same way every other word does; the
-     * fall is the half of the movement the two share.
+     * own way up but settles back down the same way every other word does —
+     * together, at the line boundary.
      */
     fun wordFall(index: Int, positionMs: Long): Float {
         val word = words.getOrNull(index) ?: return 0f
-        val falling = (1f - (positionMs - word.endMs) / RISE_MS).coerceIn(0f, 1f)
-        return liftHeight(word) * smooth(falling)
+        return liftHeight(word) * lineSettle(positionMs)
+    }
+
+    /**
+     * How far the whole line has come back down, 1 while it is being sung to 0 a
+     * [RISE_MS] after its last word. Words rise one by one and hold; they fall
+     * together, which is the handover to the next line.
+     */
+    private fun lineSettle(positionMs: Long): Float {
+        val last = words.lastOrNull()?.endMs ?: endMs
+        val falling = (1f - (positionMs - last) / RISE_MS).coerceIn(0f, 1f)
+        return smooth(falling)
     }
 
     /**
@@ -367,19 +380,18 @@ data class LyricLine(
 /**
  * One word held long enough to be animated a letter at a time.
  *
- * Every letter runs the same three-beat move — swell up and forward, hold, then
- * settle back to the small lift every sung word carries — but each one starts
- * [GROW_STAGGER] of the word's own length after the one before it, so the
- * movement travels along the word instead of the whole thing pulsing at once.
+ * This is am-lyrics' character-emphasis motion ([LyricMotion.ts]'s
+ * `getCharacterFrames`), transcribed into plain arithmetic. Each letter is a
+ * critically-damped spring driven by an *envelope* — `springProgress(t) ·
+ * (1 − springProgress(t − hold))` — that rises and falls around the moment the
+ * letter is sung, so a glyph briefly fans away from the middle of the word,
+ * lifts, and scales, then settles. There is no plateau: the movement is a
+ * transient as each syllable lands, not a swell held open.
  *
- * The peaks differ letter by letter as well. Later letters of a long word, and
- * every letter of a word that is only just held long enough to qualify, move
- * and light less: without that a seven-letter word read as a wave with a tail
- * that kept going after the singer had stopped.
- *
- * Peaks are precomputed here because they depend only on the word — its length
- * and how long it is held — while the frame only ever asks where in the move a
- * given letter has got to.
+ * Letters are staggered by [delayMs] each, and the whole treatment is gated on
+ * how long the word is held ([emphasis] grows over the second after a full
+ * second, and the glow over the half-second after that), so a quick word barely
+ * moves and a carried note opens right out.
  */
 class GrowingWord internal constructor(
     /** Which of the line's words this is. */
@@ -390,100 +402,63 @@ class GrowingWord internal constructor(
     val endMs: Long = word.endMs
 
     private val chars: Int = word.text.length
-    private val scalePeak = FloatArray(chars)
-    private val shiftPeak = FloatArray(chars)
-    private val risePeak = FloatArray(chars)
-    private val bloomPeak = FloatArray(chars)
+    private val durationS: Double = ((endMs - startMs).coerceAtLeast(1L)) / 1000.0
+    private val holdS: Double = 2.0 * durationS / chars
+    private val responseS: Double = min(3.0, durationS)
+    /** How much of the emphasis this hold has earned: nothing under a second, all of it by two. */
+    private val emphasis: Float = (durationS - 1.0).coerceIn(0.0, 1.0).toFloat()
+    /** How far a letter's own glow is carried: 0 under a second and a half, up to 0.45 by two. */
+    private val glowMax: Float = (0.45 * ((durationS - 1.0) / 0.5).coerceIn(0.0, 1.0)).toFloat()
+    private val spanDurationMs: Long = max(holdS + responseS * 2.0, 0.0)
+        .let { (it * 1000.0).toLong().coerceAtLeast(1L) }
 
-    /** When the last letter has finished moving and is just sitting lifted. */
+    /** Each letter starts this far after the one before it. */
+    private val delayMs: Long = ((durationS * 1000.0 / chars) * 0.35).coerceAtMost(350.0).toLong()
+
+    /** When the last letter's move is done, so the row can stop listening to the clock. */
     val restsAtMs: Long
 
     init {
-        val held = (endMs - startMs).coerceAtLeast(1L).toFloat()
-        // How much of the full treatment this word has earned. Cubed, so the
-        // difference between a word held for a second and one held for three is
-        // most of the range and everything under a second is barely anything —
-        // the alternative reads as every word twitching.
-        val earned = ((held - GROW_RAMP_MIN_MS) / (GROW_RAMP_MAX_MS - GROW_RAMP_MIN_MS))
-            .coerceIn(0f, 1f)
-            .let { it * it * it }
-        val decay = decayRate(chars, held)
-        // A word barely over the line glows less than one held twice as long,
-        // and a long word spreads what it has over more letters.
-        val bloomPace = minOf(GROW_BLOOM_PACE_MAX, held / GROW_BLOOM_PACE_MS)
-        val bloomSpread = when {
-            chars <= 3 -> GROW_BLOOM_SHORT
-            chars >= 6 -> GROW_BLOOM_LONG
-            else -> 1f
-        }
-        // Short words swell a little more, having fewer letters to do it with.
-        val base = if (chars <= 3) GROW_BASE_SHORT else GROW_BASE_LONG
-        val liftPace = (held / GROW_LIFT_PACE_MS).coerceIn(GROW_LIFT_FLOOR, 1f)
-
-        for (i in 0 until chars) {
-            val place = if (chars > 1) i.toFloat() / (chars - 1) else 0f
-            val reach = earned * (1f - place * decay)
-            val scale = 1f + base + reach * GROW_SCALE_RANGE
-            scalePeak[i] = scale * GROW_SCALE_TRIM
-            bloomPeak[i] = (GROW_BLOOM_FLOOR + reach * GROW_BLOOM_RANGE) * bloomPace * bloomSpread
-            // The lift is read off the swell rather than set on its own: a
-            // letter that grows more rises further, which is what keeps the two
-            // reading as one movement instead of two.
-            risePeak[i] = ((scale - 1f) / GROW_SCALE_CEILING) * liftPace
-            // Letters lean away from the middle of the word as it swells, so it
-            // opens outwards rather than every letter sliding the same way.
-            val centre = (i + 0.5f) / chars
-            shiftPeak[i] = (centre - 0.5f) * 2f * (scale - 1f) * GROW_SHIFT_EM * GROW_SCALE_TRIM
-        }
-
-        val last = (chars - 1).coerceAtLeast(0) * GROW_STAGGER + GROW_SPAN
-        restsAtMs = startMs + (held * last).toLong()
+        val last = (chars - 1).coerceAtLeast(0).toLong() * delayMs + spanDurationMs
+        restsAtMs = startMs + last
     }
 
     /**
-     * Where letter [charIndex] has got to at [positionMs], written into [into]
-     * rather than returned: this runs for every letter of the word on every
-     * frame, three times over — dim copy, lit copy and bloom — and a line's
-     * worth of short-lived objects per frame is a cost with nothing to show
-     * for it.
+     * Where letter [charIndex] is at [positionMs], written into [into].
      *
-     * [CharGrowth.rise] comes back in multiples of the ordinary sung-word lift,
-     * and [CharGrowth.shift] in ems, so the caller converts once with the font
-     * size it is actually drawing at.
+     * [CharGrowth.shift] comes back in ems (a share of the font size, applied by
+     * the caller), [CharGrowth.rise] as a multiple of the ordinary sung-word
+     * lift, and [CharGrowth.bloom] 0..1 for the letter's own glow.
      */
     fun sampleInto(charIndex: Int, positionMs: Long, into: CharGrowth) {
-        val span = (endMs - startMs).coerceAtLeast(1L).toFloat()
-        val elapsed = positionMs - startMs - charIndex * span * GROW_STAGGER
-        val phase = (elapsed / (span * GROW_SPAN)).coerceIn(0f, 1f)
-        val peakScale = scalePeak[charIndex]
-        when {
-            phase < GROW_IN -> {
-                val t = smooth(phase / GROW_IN)
-                into.scale = 1f + (peakScale - 1f) * t
-                into.shift = shiftPeak[charIndex] * t
-                into.rise = risePeak[charIndex] * t
-                into.bloom = bloomPeak[charIndex] * t
-            }
-            phase < GROW_HOLD -> {
-                into.scale = peakScale
-                into.shift = shiftPeak[charIndex]
-                into.rise = risePeak[charIndex]
-                into.bloom = bloomPeak[charIndex]
-            }
-            phase < GROW_OUT -> {
-                val t = smooth((phase - GROW_HOLD) / (GROW_OUT - GROW_HOLD))
-                into.scale = peakScale + (1f - peakScale) * t
-                into.shift = shiftPeak[charIndex] * (1f - t)
-                into.rise = risePeak[charIndex] + (GROW_REST - risePeak[charIndex]) * t
-                into.bloom = bloomPeak[charIndex] * (1f - t)
-            }
-            else -> {
-                into.scale = 1f
-                into.shift = 0f
-                into.rise = GROW_REST
-                into.bloom = 0f
-            }
+        // Letters ahead of the wave sit at the line floor; a finished letter
+        // comes to rest at the same lift every sung word carries, so it blends
+        // with its neighbours once the transient has passed.
+        val elapsedMs = (positionMs - startMs) - (charIndex + 1L) * delayMs
+        if (elapsedMs <= 0L) {
+            into.scale = 1f
+            into.shift = 0f
+            into.rise = 0f
+            into.bloom = 0f
+            return
         }
+        if (elapsedMs >= spanDurationMs) {
+            into.scale = 1f
+            into.shift = 0f
+            into.rise = 1f
+            into.bloom = 0f
+            return
+        }
+        val t = elapsedMs / 1000.0
+        val up = springProgress(t, responseS).toFloat()
+        val down = springProgress(t - holdS, responseS).toFloat()
+        val env = up * (1f - down)
+        into.scale = 1f + CHAR_EMPHASIS_SCALE * emphasis * env
+        into.shift = (charIndex - (chars - 1) / 2f) * CHAR_EMPHASIS_FAN * emphasis * env
+        // The rise is the resting sung-word lift ([up] easing to 1) plus the
+        // transient emphasis bump on top of it.
+        into.rise = (up + CHAR_EMPHASIS_LIFT * emphasis * env).coerceIn(0f, CHAR_RISE_CEILING)
+        into.bloom = glowMax * env
     }
 }
 
@@ -533,10 +508,10 @@ private fun smooth(fraction: Float) = fraction * fraction * (3f - 2f * fraction)
  * Whether this word is held long enough, and is short enough, to be animated a
  * letter at a time.
  *
- * The thresholds are steeper for short words than the length alone suggests: a
- * two-letter word held for a second is a held note, whereas a seven-letter one
- * held for the same second is just being sung at an ordinary pace, and only the
- * first of those has anything to show.
+ * This is am-lyrics' `characterMotionMode` for a Latin word: emphasis is earned
+ * by a hold of at least a second over a word of seven characters or fewer, and
+ * the treatment scales with the hold inside [GrowingWord] rather than a set of
+ * per-length gates.
  *
  * Scripts whose letters are not laid out side by side independently are left
  * alone — Han, kana and Hangul draw as blocks, and right-to-left scripts join
@@ -547,36 +522,19 @@ private fun LyricWord.canGrow(): Boolean {
     val length = text.length
     if (length == 0 || length > GROW_MAX_CHARS) return false
     if ('-' in text || text.any { it.isBlockScript() || it.isJoinedScript() }) return false
-    val held = endMs - startMs
-    return when {
-        length == 1 -> held >= GROW_MIN_SOLO_MS
-        length <= 3 -> held >= GROW_MIN_SHORT_MS + (length - 2) * GROW_SHORT_STEP_MS
-        length == 4 -> held >= GROW_MIN_FOUR_MS
-        else -> held >= GROW_MIN_LONG_MS && held >= length * GROW_MS_PER_CHAR
-    }
+    return endMs - startMs >= GROW_MIN_HELD_MS
 }
 
 /**
- * How much of the movement is taken back off the later letters of a word.
- *
- * Two reasons to hold back. A long word is a lot of letters to run a wave
- * through, and left flat the tail of it is still swelling well after the singer
- * has moved on. A word held only just long enough to qualify has no room for a
- * wave at all, so the whole thing is damped towards a single swell.
+ * am-lyrics' critically-damped unit step response ([LyricMotion.ts]'s
+ * `springProgress`): the exact closed form of a mass-one spring, omega = 2 pi /
+ * [response], so no frame integration is needed. Rises towards 1 and flattens
+ * there without overshooting — a word that settles rather than bounces.
  */
-private fun decayRate(length: Int, heldMs: Float): Float {
-    val long = length > GROW_DECAY_LONG_CHARS
-    val quick = heldMs < GROW_DECAY_QUICK_MS
-    if (!long && !quick) return 0f
-    var strength = 0f
-    if (long) {
-        strength += minOf((length - GROW_DECAY_LONG_CHARS) / 5f, 1f) * GROW_DECAY_LONG
-    }
-    if (quick) {
-        val short = maxOf(0f, 1f - (heldMs - GROW_DECAY_QUICK_FLOOR_MS) / 400f)
-        strength += short * if (length > 3) GROW_DECAY_QUICK else GROW_DECAY_QUICK_TINY
-    }
-    return minOf(strength, GROW_DECAY_MAX)
+private fun springProgress(timeS: Double, responseS: Double): Double {
+    if (timeS <= 0.0) return 0.0
+    val phase = (2.0 * PI * timeS) / max(0.001, responseS)
+    return 1.0 - (1.0 + phase) * exp(-phase)
 }
 
 private fun Char.isBlockScript(): Boolean =
@@ -586,68 +544,16 @@ private fun Char.isBlockScript(): Boolean =
 private fun Char.isJoinedScript(): Boolean =
     this in '֐'..'ࣿ'
 
-/** Longest word worth running a wave through; past this it reads as a ripple. */
+/** Longest word worth animating a letter at a time; past this it reads as a ripple. */
 private const val GROW_MAX_CHARS = 7
 
-/** How long a word of each length has to be held before it qualifies. */
-private const val GROW_MIN_SOLO_MS = 1_100L
-private const val GROW_MIN_SHORT_MS = 1_360L
-private const val GROW_SHORT_STEP_MS = 140L
-private const val GROW_MIN_FOUR_MS = 1_050L
-private const val GROW_MIN_LONG_MS = 900L
-private const val GROW_MS_PER_CHAR = 200L
+/** How long a word has to be held before its letters earn the treatment (am-lyrics' floor). */
+private const val GROW_MIN_HELD_MS = 1_000L
 
-private const val GROW_DECAY_LONG_CHARS = 5
-private const val GROW_DECAY_QUICK_MS = 1_200f
-private const val GROW_DECAY_QUICK_FLOOR_MS = 800f
-private const val GROW_DECAY_LONG = 0.4f
-private const val GROW_DECAY_QUICK = 0.3f
-private const val GROW_DECAY_QUICK_TINY = 0.1f
-private const val GROW_DECAY_MAX = 0.7f
+/** The most a letter scales at full emphasis, and the fan and lift it reaches at the same peak. */
+private const val CHAR_EMPHASIS_SCALE = 0.1f
+private const val CHAR_EMPHASIS_FAN = 0.05f
+private const val CHAR_EMPHASIS_LIFT = 0.75f
 
-/**
- * Each letter starts this far — as a share of the word's own length — after the
- * one before it, so the swell travels rather than pulsing.
- */
-private const val GROW_STAGGER = 0.09f
-
-/** The whole move runs half again as long as the word is held. */
-private const val GROW_SPAN = 1.5f
-
-/** Up by [GROW_IN], held to [GROW_HOLD], settled by [GROW_OUT]. */
-private const val GROW_IN = 0.25f
-private const val GROW_HOLD = 0.30f
-private const val GROW_OUT = 0.75f
-
-/** Where a letter comes to rest: the same small lift every sung word carries. */
-private const val GROW_REST = 1f
-
-/** The window over which a longer hold earns more of the treatment. */
-private const val GROW_RAMP_MIN_MS = 400f
-private const val GROW_RAMP_MAX_MS = 3_000f
-
-/** Swell every qualifying letter gets, and the range the hold adds on top. */
-private const val GROW_BASE_SHORT = 0.05f
-private const val GROW_BASE_LONG = 0.04f
-private const val GROW_SCALE_RANGE = 0.08f
-
-/** The most any letter swells, which is what [GrowingWord] reads the lift off. */
-private const val GROW_SCALE_CEILING = 0.1f
-
-/** Taken back off the swell so it stops a hair short of the ceiling. */
-private const val GROW_SCALE_TRIM = 0.98f
-
-/** Lean, as a share of the font size at full swell. */
-private const val GROW_SHIFT_EM = 25f / 34f
-
-/** The bloom's floor, and what the hold adds to it. */
-private const val GROW_BLOOM_FLOOR = 0.35f
-private const val GROW_BLOOM_RANGE = 0.45f
-private const val GROW_BLOOM_PACE_MS = 1_500f
-private const val GROW_BLOOM_PACE_MAX = 1.1f
-private const val GROW_BLOOM_SHORT = 0.85f
-private const val GROW_BLOOM_LONG = 1.1f
-
-/** A word held this long lifts as far as it is going to. */
-private const val GROW_LIFT_PACE_MS = 2_000f
-private const val GROW_LIFT_FLOOR = 0.3f
+/** The resting sung-word lift is 1; the transient bump on top is held under this ceiling. */
+private const val CHAR_RISE_CEILING = 1.6f

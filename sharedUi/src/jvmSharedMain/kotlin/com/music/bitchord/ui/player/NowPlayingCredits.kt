@@ -145,11 +145,8 @@ internal fun PortraitCredits(
                         // lead anywhere; the rest stay plain text.
                         modifier = Modifier.opensPage(shown.albumId, onOpenAlbum),
                     )
-                    ArtistCreditsMarquee(
-                        text = shown.artist,
-                        credits = remember(shown.artist, shown.artists, shown.artistId) {
-                            artistCredits(shown.artist, shown.artists, shown.artistId)
-                        },
+                    PlayerArtistLine(
+                        song = shown,
                         style = MaterialTheme.typography.bodyLarge.copy(
                             fontSize = CREDITS_ARTIST_SIZE,
                             lineHeight = 24.sp,
@@ -166,6 +163,7 @@ internal fun PortraitCredits(
                         // starting together reads as clutter, so the artist
                         // waits a beat before it joins in.
                         startDelayMillis = if (titleOverflowing) MARQUEE_ARTIST_STAGGER_MS else 0L,
+                        onOpenAlbum = onOpenAlbum,
                         onOpenArtist = onOpenArtist,
                         rtl = isRtlText(shown.artist),
                     )

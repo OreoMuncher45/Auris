@@ -225,14 +225,6 @@ fun ReplayScreen(
                             dark = dark,
                             onClick = {},
                         )
-                    } else if (ArtistFacts.genresAvailable) {
-                        item("genres-pending") {
-                            Note(
-                                text = stringResource(R.string.genres_pending),
-                                dark = dark,
-                                modifier = Modifier.padding(horizontal = PAGE_GUTTER + 4.dp),
-                            )
-                        }
                     }
 
                     item("habits") { Habits(summary, dark) }

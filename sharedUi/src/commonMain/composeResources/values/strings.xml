@@ -193,6 +193,8 @@
     <string name="this_phone">This phone</string>
     <string name="albums">Albums</string>
     <string name="artists">Artists</string>
+    <string name="go_to_artist">Go to artist</string>
+    <string name="go_to_album">Go to album</string>
     <string name="card_plays_format">%1$s plays</string>
     <string name="card_songs_format">%1$s songs</string>
     <string name="card_views_format">%1$s views</string>

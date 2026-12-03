@@ -51,9 +51,14 @@ private fun List<HomeShelf>.quickPicksFallback(): HomeShelf? {
         val title = shelf.title.lowercase()
         title.contains("recent") || title.contains("history") || title.contains("listen again")
     }
+    // A picks card is either a song (a videoId) or a mix / playlist (a
+    // browseId). The stand-in used to keep only songs, so an account whose
+    // home is built from Super Mixes — cards with a browseId and no videoId —
+    // yielded nothing, the fallback was dropped, and Home opened with no Top
+    // Picks row at all. Both kinds seed it now.
     val items = rows.flatMap { shelf -> shelf.items }
-        .filter { !it.videoId.isNullOrBlank() }
-        .distinctBy { it.videoId }
+        .filter { !it.videoId.isNullOrBlank() || !it.browseId.isNullOrBlank() }
+        .distinctBy { it.videoId ?: it.browseId }
         .take(MAX_QUICK_PICKS_FALLBACK)
     if (items.isEmpty()) return null
     return HomeShelf(

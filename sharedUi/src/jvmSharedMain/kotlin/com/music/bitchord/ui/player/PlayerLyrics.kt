@@ -153,7 +153,7 @@ import kotlinx.coroutines.launch
  * it as far down as the panel does left the words ahead of the highlight hard
  * to read at a glance.
  */
-private const val UNSUNG_ALPHA = 0.45f
+private const val UNSUNG_ALPHA = 0.55f
 private const val UNSUNG_ALPHA_STRIP = 0.55f
 
 /**
@@ -214,9 +214,6 @@ private const val BACKING_OPEN_MS = 400
 private const val PHASE_BEFORE = 0
 private const val PHASE_MOVING = 1
 private const val PHASE_AFTER = 2
-
-/** An instrumental break that is playing, so its fill is read off the clock. */
-private const val GAP_RUNNING = -1f
 
 /**
  * How far ahead of its first word the answering voice starts to open: far
@@ -344,18 +341,15 @@ private const val INACTIVE_SCALE = 0.98f
 private const val PRESSED_SCALE = 0.96f
 
 /**
- * The break between verses, counted out rather than marked.
+ * The break between verses, breathed rather than marked — see
+ * [LyricGapMotion] for what the cluster does and where those numbers come from.
  *
  * Sized off the same 34sp the lines are set in, so a break sits in the list at
- * the weight of the words either side of it. [GAP_DOT_REST] is what an unlit
- * dot still shows: enough to say how many are coming, not enough to be read as
- * already counted.
+ * the weight of the words either side of it: a dot is 0.4em across and the
+ * space between two is twice 0.08em.
  */
-private const val GAP_DOTS = 3
-private val GAP_DOT_SIZE = 13.dp
-private val GAP_DOT_GAP = 5.dp
-private const val GAP_DOT_REST = 0.25f
-private const val GAP_REST_SCALE = 0.76f
+private val GAP_DOT_SIZE = 13.6.dp
+private val GAP_DOT_GAP = 5.44.dp
 
 /** How long the panel takes to settle on a new line, and how far ahead it starts. */
 private const val SCROLL_LEAD_MIN_MS = 350L
@@ -1978,32 +1972,30 @@ internal fun LyricsPanel(
                 label = "lyricAlpha",
             )
             if (line.isGap) {
-                // A break counts itself out rather than being marked: three
-                // dots lighting in turn across the interlude, so a long one
-                // reads as time running down instead of a symbol parked on
-                // screen waiting for the singing to come back.
+                // A break breathes rather than being marked: the three dots
+                // swell and settle on an eight second cycle, light in turn
+                // across the silence, and pop out of the way as the singing
+                // comes back — see [LyricGapMotion].
                 val until = lines.getOrNull(index + 1)?.timeMs ?: line.endMs
-                // How far through the break the song is, held at 0 before it and
-                // 1 after: the dots read the clock only while it is running, so
-                // a break that is not playing never redraws — see SweptLyricLine.
-                val gapFill = remember(line, until, clock) {
+                val span = (until - line.timeMs).coerceAtLeast(1L)
+                // The row opens as the singing stops and reclaims its space
+                // from the moment the dots have gone, so the list carries no
+                // dead air through the verses either side of it — which is also
+                // what stops the panel scrolling past a hole to reach the next
+                // line that is actually sung.
+                val open = remember(line, until, clock, isActive) {
                     derivedStateOf(structuralEqualityPolicy()) {
-                        val now = clock.longValue
-                        when {
-                            now <= line.timeMs -> 0f
-                            now >= until -> 1f
-                            else -> GAP_RUNNING
-                        }
+                        isActive && clock.longValue < until - LyricGapMotion.COLLAPSE_LEAD_MS
                     }
                 }
-                // The row itself opens and closes with the break, so the list
-                // carries no dead space through the verses either side of it —
-                // which is also what stops the panel scrolling past a hole to
-                // reach the next line that is actually sung.
                 val swell by animateFloatAsState(
-                    targetValue = if (isActive) 1f else 0f,
+                    targetValue = if (open.value) 1f else 0f,
                     animationSpec = tween(
-                        durationMillis = if (isActive) 400 else 350,
+                        durationMillis = if (open.value) {
+                            LyricGapMotion.ENTRY_SCALE_MS.toInt()
+                        } else {
+                            LyricGapMotion.COLLAPSE_LEAD_MS.toInt()
+                        },
                         easing = LYRIC_EASING,
                     ),
                     label = "gapSwell",
@@ -2032,32 +2024,36 @@ internal fun LyricsPanel(
                         // rhythm of the list doesn't break at a break.
                         .padding(GLOW_ROOM)
                         .size(
-                            width = GAP_DOT_SIZE * 3 + GAP_DOT_GAP * 2,
+                            width = GAP_DOT_SIZE * LyricGapMotion.DOTS +
+                                GAP_DOT_GAP * (LyricGapMotion.DOTS - 1),
                             height = GAP_DOT_SIZE,
                         )
                         .graphicsLayer {
-                            val grow = GAP_REST_SCALE + (1f - GAP_REST_SCALE) * swell
+                            // Read the playhead here rather than in composition:
+                            // the breath moves every frame, and this way a break
+                            // costs a redraw of three circles, not a
+                            // recomposition. A seek lands mid-break with it.
+                            val through = (clock.longValue - line.timeMs).coerceAtLeast(0L)
+                            val grow = LyricGapMotion.scale(through, span, reduceAnimation)
                             scaleX = grow
                             scaleY = grow
-                            transformOrigin = TransformOrigin(0f, 0.5f)
-                            alpha = lineAlpha * swell
+                            // About its own middle, which is where the cluster
+                            // sits between the lines either side of it.
+                            transformOrigin = TransformOrigin(0.5f, 0.5f)
+                            alpha = lineAlpha * swell *
+                                LyricGapMotion.opacity(through, span, reduceAnimation)
                         }
                         .drawBehind {
-                            // Read here rather than in composition: the fill
-                            // moves every frame, and this way a break costs a
-                            // redraw of three circles, not a recomposition.
-                            val span = (until - line.timeMs).coerceAtLeast(1L)
-                            val through = gapFill.value.takeUnless { it == GAP_RUNNING }
-                                ?: ((clock.longValue - line.timeMs).toFloat() / span).coerceIn(0f, 1f)
+                            val through = (clock.longValue - line.timeMs).coerceAtLeast(0L)
                             val radius = GAP_DOT_SIZE.toPx() / 2f
                             val stride = (GAP_DOT_SIZE + GAP_DOT_GAP).toPx()
-                            repeat(GAP_DOTS) { dot ->
-                                // Each dot owns its share of the break and
-                                // fills across it, so they light left to right.
-                                val lit = (through * GAP_DOTS - dot).coerceIn(0f, 1f)
+                            repeat(LyricGapMotion.DOTS) { dot ->
+                                // Each dot takes a third of the break before the
+                                // handover and starts that much later than the
+                                // one before it, so they light left to right.
                                 drawCircle(
                                     color = gapInk.copy(
-                                        alpha = GAP_DOT_REST + (1f - GAP_DOT_REST) * lit,
+                                        alpha = LyricGapMotion.dotOpacity(dot, through, span),
                                     ),
                                     radius = radius,
                                     center = Offset(radius + dot * stride, size.height / 2f),

@@ -156,7 +156,6 @@
     <string name="animated_cover_cellular">Reproducir portada animada con datos móviles</string>
     <string name="replay">Resumen anual</string>
     <string name="replay_subtitle">Tus canciones, artistas, álbumes y géneros principales</string>
-    <string name="work_out_genres">Calcular géneros</string>
     <string name="export_data">Exportar datos</string>
     <string name="export_data_subtitle">Ajustes e historial de escucha en un archivo JSON</string>
     <string name="import_data">Importar datos</string>
@@ -405,9 +404,6 @@
         <item quantity="other">Registro copiado · %1$d líneas</item>
     </plurals>
     <string name="integrate_spotify_canvas">Configurar Spotify Canvas</string>
-    <string name="lastfm_login">Inicio de sesión en Last.fm</string>
-    <string name="lastfm_login_description">Inicia sesión con tu cuenta de Last.fm para activar el scrobbling.</string>
-    <string name="lastfm_now_playing_subtitle">Actualiza Last.fm con lo que estás escuchando</string>
     <string name="lead_with_song">Mostrar primero la canción</string>
     <string name="lead_with_song_subtitle">Coloca el título en la línea destacada en vez del artista</string>
     <string name="like">Me gusta</string>
@@ -415,10 +411,6 @@
     <string name="listenbrainz_token_description">Pega tu token de usuario de ListenBrainz para activar el scrobbling.</string>
     <string name="listening_history">Historial de reproducción</string>
     <string name="lyrics_sources_order">Las fuentes se prueban en este orden. Arrástralas para reordenarlas. Se usa la primera que encuentre una letra, salvo que priorices letras por sílabas.</string>
-    <string name="max_delay">Retraso máximo</string>
-    <string name="max_delay_subtitle">Retraso máximo del scrobbling en segundos</string>
-    <string name="min_song_duration">Duración mínima de canción</string>
-    <string name="min_song_duration_subtitle">Las canciones más cortas no se registrarán</string>
     <string name="monthly_listeners">%1$s oyentes mensuales</string>
     <string name="name">Nombre</string>
     <string name="no_playlists_yet">Todavía no hay playlists. Usa la fila superior para crear una.</string>
@@ -452,13 +444,6 @@
     <string name="save_name">Guardar nombre</string>
     <string name="saved_to_downloads">Guardada en Descargas</string>
     <string name="saved_to_youtube_music_account">Guardada en tu cuenta de YouTube Music</string>
-    <string name="scrobble_delay">Retraso del scrobbling</string>
-    <string name="scrobble_delay_subtitle">Momento de la canción en el que se registra</string>
-    <string name="scrobble_timing">Tiempos del scrobbling</string>
-    <string name="scrobble_tracks">Registrar canciones</string>
-    <string name="scrobble_tracks_subtitle">Registra las reproducciones en tu historial de Last.fm</string>
-    <string name="scrobbling_footer">Registra tus reproducciones en Last.fm y ListenBrainz.</string>
-    <string name="scrobbling_paused_footer">Last.fm y ListenBrainz están pausados en esta versión y volverán más adelante. Las conexiones existentes seguirán guardadas.</string>
     <string name="search_this_folder">Buscar en esta carpeta</string>
     <string name="search_this_list">Buscar en esta lista</string>
     <string name="second_button">Segundo botón</string>
@@ -521,12 +506,18 @@
     <string name="couldnt_draw_picture">No se pudo crear la imagen</string>
     <string name="default_replay_holder">Oyente de Auris</string>
     <string name="different_albums">Álbumes diferentes</string>
-    <string name="genres_pending">Los géneros aparecerán cuando aumente tu historial de reproducción</string>
     <string name="hour_am">%1$d a. m.</string>
     <string name="hour_pm">%1$d p. m.</string>
     <string name="hours_minutes_short">%1$dh %2$dmin</string>
     <string name="listen_most_around">Sueles escuchar más cerca de las %1$s.</string>
     <string name="lyrics_share_title">Compartir la letra</string>
+    <string name="lyrics_share_canvas">Lienzo</string>
+    <string name="lyrics_share_static">Estática</string>
+    <string name="lyrics_share_image">Imagen</string>
+    <string name="lyrics_share_instrumentals">Reproducir los interludios instrumentales</string>
+    <string name="lyrics_share_saving">Guardando…</string>
+    <string name="lyrics_share_show_logo">Mostrar el logotipo de Auris</string>
+    <string name="lyrics_share_video">Vídeo</string>
     <string name="lyrics_share_description">Las líneas que elegiste, maquetadas en una tarjeta con la portada.</string>
     <string name="lyrics_share_story">Convertir en historia</string>
     <string name="lyrics_share_story_revert">Volver a la tarjeta</string>
@@ -661,8 +652,6 @@
     <string name="no_lyrics_sources_enabled">Ninguna. No se buscarán letras.</string>
     <string name="song_cache_large_subtitle">Conserva hasta %1$s de audio descargado en el dispositivo. Puede ocupar una parte importante del espacio libre.</string>
     <string name="song_cache_limit_subtitle">Conserva el audio descargado para búsquedas instantáneas y nuevas reproducciones</string>
-    <string name="replay_genres_enabled_subtitle">Consulta en Last.fm los géneros de un artista. Solo se envía el nombre del artista.</string>
-    <string name="replay_genres_disabled_subtitle">El gráfico de géneros de Replay permanece oculto mientras esta opción está desactivada</string>
     <string name="swipe_plays_next">Al deslizar una canción, se reproduce a continuación</string>
     <string name="swipe_adds_to_queue">Cuando está desactivado, deslizar añade la canción al final de la cola</string>
     <string name="import_backup_warning">Esto reemplaza los ajustes y el historial de reproducción de este dispositivo con el contenido del archivo. Exporta primero los datos actuales si quieres conservarlos.</string>
@@ -974,6 +963,8 @@
     <string name="sort_library">Ordenar</string>
 
     <string name="radio_started">Radio %1$s iniciada</string>
+    <string name="radio_waves_icon">Icono de ondas de radio</string>
+    <string name="radio_waves_icon_subtitle">Marca la pestaña Radio y el menú de la canción con ondas de radio en lugar de una esfera.</string>
 
     <string name="convert_to_audio">Convertir a audio</string>
     <string name="convert_to_video">Convertir a video</string>
@@ -1670,4 +1661,6 @@
     <string name="addon_backup_read_failed_message">Check the file is still there and try again.</string>
     <string name="addon_backup_restore_signins">Restore sign-ins</string>
     <string name="addon_backup_export_too_large">These add-ons are too large for one backup file.</string>
+    <string name="scrobbling_footer">Registra tus reproducciones en ListenBrainz.</string>
+    <string name="scrobbling_paused_footer">ListenBrainz está pausado en esta versión y volverá más adelante. Las conexiones existentes seguirán guardadas.</string>
 </resources>

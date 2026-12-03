@@ -1219,6 +1219,8 @@ internal fun SegmentedControl(
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    /** Segments shown but not offered: their labels dimmed, taps ignored. */
+    disabled: Set<Int> = emptySet(),
 ) {
     val haptics = LocalHapticFeedback.current
     Row(
@@ -1247,6 +1249,8 @@ internal fun SegmentedControl(
             val labelColor by animateColorAsState(
                 targetValue = if (chosen) {
                     MaterialTheme.colorScheme.onPrimary
+                } else if (index in disabled) {
+                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.3f)
                 } else {
                     MaterialTheme.colorScheme.onSurfaceVariant
                 },
@@ -1258,7 +1262,7 @@ internal fun SegmentedControl(
                     .weight(1f)
                     .clip(RoundedCornerShape(8.dp))
                     .background(pill)
-                    .clickable(enabled = enabled) {
+                    .clickable(enabled = enabled && index !in disabled) {
                         if (!chosen) {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onSelect(index)

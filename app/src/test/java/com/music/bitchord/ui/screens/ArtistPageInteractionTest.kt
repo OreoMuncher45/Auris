@@ -92,7 +92,7 @@ class ArtistPageInteractionTest {
     )
 
     @Test
-    fun `beta stats stay stacked under the header and the overflow button opens`() {
+    fun `beta stats stay under the header and the overflow button opens`() {
         var opened = 0
         compose.setContent {
             MaterialTheme {
@@ -121,7 +121,9 @@ class ArtistPageInteractionTest {
             compose.onNodeWithText(label).assertIsDisplayed().getUnclippedBoundsInRoot().top
         }
         assertEquals("all five beta chips remain, in their beta order", labels.size, tops.size)
-        assertTrue("chips remain stacked, not replaced by one summary", tops.zipWithNext().all { (a, b) -> a < b })
+        // The pills now share lines when they fit, so a later chip sits at the
+        // same height as its neighbour or below it, never above.
+        assertTrue("chips keep their order, not replaced by one summary", tops.zipWithNext().all { (a, b) -> a <= b })
 
         compose.onNodeWithContentDescription(context.getString(R.string.more)).performClick()
         assertEquals(1, opened)

@@ -3,6 +3,7 @@ package com.music.bitchord
 import android.app.Application
 import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
+import androidx.work.Configuration
 import coil3.ImageLoader
 import coil3.PlatformContext
 import coil3.SingletonImageLoader
@@ -35,7 +36,7 @@ import com.music.bitchord.playback.OriginalVersion
 import com.music.bitchord.data.innertube.Innertube
 import com.music.bitchord.data.innertube.AndroidStreamHooks
 import com.music.bitchord.data.listentogether.ListenTogether
-import com.music.bitchord.data.scrobbling.LastFM
+import com.music.bitchord.data.scrobbling.ScrobbleRetry
 import com.music.bitchord.data.settings.AppSettings
 import com.music.bitchord.data.settings.SearchHistory
 import com.music.bitchord.data.sources.SourceRegistry
@@ -52,7 +53,7 @@ import java.util.concurrent.ExecutionException
 import java.util.concurrent.FutureTask
 import kotlin.concurrent.thread
 
-class BitChordApplication : Application(), SingletonImageLoader.Factory {
+class BitChordApplication : Application(), SingletonImageLoader.Factory, Configuration.Provider {
 
     @OptIn(UnstableApi::class)
     @kotlin.OptIn(ExperimentalComposeUiApi::class)
@@ -252,6 +253,9 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory {
             backgroundScope().launch { Innertube.ensureSessionScope() }
         }
         AppSettings.init(this, authStore)
+        // The durable scrobble queue: it has to be open before the first listen
+        // can be accepted, and delivery starts from the flush below.
+        ScrobbleRetry.install(this)
         com.music.bitchord.data.settings.MediaProgress.init(this)
         com.music.bitchord.data.settings.PodcastLibrary.init(this)
         // Before anything resolves a track: an addon with `checkValidLossless`
@@ -319,8 +323,10 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory {
                 }
             }
         }
-        // Initialize LastFM with saved settings if available
-        initLastfm()
+        // Listens queued before the app was killed go out now rather than
+        // waiting for the next play to trigger a flush, off the way to a first
+        // frame: a service that is slow to answer must not delay it.
+        ScrobbleRetry.flushAsync()
         // The public "apps open right now" count; see Presence.
         com.music.bitchord.data.presence.AndroidPresence.install(this)
         // The app's own caches let go when the system asks; see MemoryPressure.
@@ -407,20 +413,14 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory {
             .crossfade(200)
             .build()
 
-    private fun initLastfm() {
-        val sessionKey = AppSettings.lastfmSessionKey.value
-        if (sessionKey.isBlank()) return
-        val endpoint = AppSettings.lastfmEndpoint.value.ifBlank { LastFM.DEFAULT_API_ENDPOINT }
-        val apiKey = AppSettings.lastfmApiKey.value.trim()
-        val secret = AppSettings.lastfmSecret.value.trim()
-        if (apiKey.isBlank() || secret.isBlank()) return
-        LastFM.configure(
-            endpoint = endpoint,
-            apiKey = apiKey,
-            secret = secret,
-            sessionKey = sessionKey,
-        )
-    }
+    /**
+     * WorkManager comes up on first use instead of at every launch; see the
+     * removal of its androidx.startup initializer in the manifest. The only
+     * thing using it is the scrobble outbox, behind a setting that is off by
+     * default.
+     */
+    override val workManagerConfiguration: Configuration
+        get() = Configuration.Builder().build()
 
     companion object {
         lateinit var authStore: AuthStore
@@ -429,6 +429,7 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory {
         /** The preference files read on the way to the first frame; see [prefetchPreferences]. */
         private val STARTUP_PREFERENCE_FILES = listOf(
             "bitchord_settings", // AppSettings, SearchHistory, Downloads' legacy blobs
+            "bitchord_scrobble_outbox", // ScrobbleRetry, opened next to AppSettings
             "bitchord_media_progress", // MediaProgress
             "bitchord_podcast_library", // PodcastLibrary
             "bitchord_local_playlists", // LocalPlaylistStore, from AppSettings.init

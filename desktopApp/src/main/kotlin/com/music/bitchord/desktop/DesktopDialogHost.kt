@@ -173,9 +173,6 @@ internal fun DesktopDialogHost(
     if (overlays.downloadManager) {
         DesktopDownloadManagerDialog(onDismiss = { overlays.downloadManager = false })
     }
-    if (overlays.lastfmLogin) {
-        DesktopLastfmLoginDialog(onDismiss = { overlays.lastfmLogin = false })
-    }
     if (overlays.listenBrainzToken) {
         DesktopListenBrainzTokenDialog(onDismiss = { overlays.listenBrainzToken = false })
     }
