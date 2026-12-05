@@ -387,18 +387,6 @@ class CrossfadeController(
     private var incomingCueTimeMs: Long = 0L
 
     /**
-     * How much of [fadeMs], at its start, plays over the incoming track's
-     * lead-in silence ([TransitionPlan.coveredLeadInSeconds]). The incoming
-     * player starts at the cue so it is sounding by then, but nothing fades
-     * yet: the outgoing track stays at full level, and the fade itself, its
-     * faders, handoff and drawn overlap, runs over [audibleFadeMs] from
-     * [audibleCueMs]. Zero for every other plan.
-     */
-    private var coveredLeadInMs: Long = 0L
-    private val audibleFadeMs: Long get() = FadeSpan.audible(fadeMs, incomingCueTimeMs, coveredLeadInMs).first
-    private val audibleCueMs: Long get() = FadeSpan.audible(fadeMs, incomingCueTimeMs, coveredLeadInMs).second
-
-    /**
      * The tempo-stretch ratio applied to the incoming track for the
      * transition, stacked on top of whatever [AppSettings.playbackSpeed] the
      * listener already has set — 1.0 is a no-op. This is what actually
@@ -832,29 +820,6 @@ class CrossfadeController(
         }
     }
 
-    /**
-     * The session's queue was edited. Paused, the ticker that plans the seek
-     * bar's Automix marker stops after [PAUSED_MARKER_TICKS], so an edit that
-     * removed the next track would leave the marker describing a transition
-     * into it until play: the marker is re-planned now instead.
-     */
-    fun onQueueChanged(player: ExoPlayer) {
-        checkAutoMixVisualTimeline(player)
-        replanPausedMarker(player)
-    }
-
-    /**
-     * Plans the seek bar's Automix marker again on the next tick, for a paused,
-     * idle [player] whose pair just changed — a queue edit, or a skip to
-     * another track. The paused ticker may have stopped, and even running it
-     * waits out [PAUSED_MARKER_STEP_MS] since its last plan.
-     */
-    private fun replanPausedMarker(player: ExoPlayer) {
-        if (phase != Phase.IDLE || player.isPlaying || !AppSettings.smartFadeEnabled.value) return
-        pausedMarkerAt = 0L
-        ensureTicker()
-    }
-
     private val listener = object : Player.Listener {
         override fun onPositionDiscontinuity(
             oldPosition: Player.PositionInfo,
@@ -883,9 +848,6 @@ class CrossfadeController(
                 }
                 Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT -> cancelAutoMixVisual()
             }
-            // Paused, a skip to another track leaves the marker planned for the
-            // old pair until play: no isPlaying change restarts the ticker.
-            listeningTo?.let { replanPausedMarker(it) }
         }
 
         override fun onPlayerError(error: PlaybackException) = bail()
@@ -1200,25 +1162,11 @@ class CrossfadeController(
         // A queue restored paused is not prepared yet, so the player has no
         // duration until play: the runtime the item was queued with stands in,
         // then the analysed one.
-        //
-        // With none of them there is nothing to place a marker on, and the one
-        // showing is the previous pair's — a paused skip onto a track with no
-        // known length — so it goes. Cleared here, in the tick that would have
-        // replanned it, rather than when the replan is asked for: a pair whose
-        // length is known has its marker overwritten in this same tick (equal
-        // windows are not even re-emitted), so a queue edit that leaves the
-        // pair alone never blinks it. And the same pair never loses a length
-        // it had: this chain is the playing path's, plus the analysis.
-        val item = player.currentMediaItem
-        val duration = item?.let { current ->
-            player.duration.takeIf { it != C.TIME_UNSET && it > 0L }
-                ?: queuedDurationMs(current).takeIf { it > 0L }
-                ?: (analysisFor(current).duration * 1000).roundToLong().takeIf { it > 0L }
-        }
-        if (duration == null) {
-            AppSettings.smartTransitionWindow.value = null
-            return
-        }
+        val item = player.currentMediaItem ?: return
+        val duration = player.duration.takeIf { it != C.TIME_UNSET && it > 0L }
+            ?: queuedDurationMs(item).takeIf { it > 0L }
+            ?: (analysisFor(item).duration * 1000).roundToLong().takeIf { it > 0L }
+            ?: return
         considerSmartTransition(duration, markerOnly = true)
     }
 
@@ -1809,7 +1757,6 @@ class CrossfadeController(
         fadeEndMs = endMs
         smartFadeActive = smart
         incomingCueTimeMs = cueTimeMs.coerceAtLeast(0L)
-        coveredLeadInMs = ((plan?.coveredLeadInSeconds ?: 0.0) * 1000).roundToLong()
         incomingPlaybackRate = playbackRate
         outgoingPlaybackRate = outgoingRate
         rampSteps = if (beatMs > 0L) rampStepsFor(outgoingRate) else 0
@@ -1882,9 +1829,7 @@ class CrossfadeController(
             val inItem = items.getOrNull(nextIndex)
             if (outItem != null && inItem != null) {
                 val outDuration = out.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
-                // The planned span: the incoming duration is not known yet, and a
-                // fade it later tightens draws a window inside this one.
-                val geometry = mixGeometry(audibleFadeMs)
+                val geometry = mixGeometry()
                 prefetchMixWaves(
                     outItem, inItem, outDuration, queuedDurationMs(inItem),
                     geometry.outStart, geometry.outEnd, geometry.inStart, geometry.ratio,
@@ -2033,9 +1978,11 @@ class CrossfadeController(
         // fade starts — otherwise the incoming track's first seconds are heard
         // unfiltered. The outgoing sink crosses into the blend its lead before
         // the listener does, and its filter has to start moving then.
-        // From the audible start: a covered lead-in is not part of the fade,
-        // so the outgoing filter waits for the audible part, as in [driveFade].
-        val outgoingAt = FadeSpan.armedOutgoingAt(out.currentPosition, tracks.outgoingLeadMs(), fadeEndMs, audibleFadeMs)
+        val outgoingAt = if (fadeMs > 0L && fadeEndMs > 0L) {
+            (out.currentPosition + tracks.outgoingLeadMs() - (fadeEndMs - fadeMs)).toFloat() / fadeMs
+        } else {
+            0f
+        }
         rideFilters(0f, outgoingAt.takeIf { it > 0f }?.coerceAtMost(1f))
         if (rampSteps > 0) rampOutgoing(out)
 
@@ -2150,7 +2097,7 @@ class CrossfadeController(
             // the interpolated clock used by the faders, before changing session roles.
             val span = effectiveFadeSpan(into)
             val axisMs = if (render.advanced) span * mediaRatio.toFloat() else span.toFloat()
-            val elapsed = (into.currentPosition - audibleCueMs).coerceAtLeast(0L).toFloat()
+            val elapsed = (into.currentPosition - incomingCueTimeMs).coerceAtLeast(0L).toFloat()
             val remaining = out.duration.takeIf { it != C.TIME_UNSET && it > 0L }?.minus(out.currentPosition)
             val endProgress = remaining?.let { (span - it).toFloat() / span } ?: 0f
             val progress = maxOf(elapsed / axisMs, endProgress).coerceIn(0f, 1f)
@@ -2245,8 +2192,14 @@ class CrossfadeController(
         return true
     }
 
-    private fun effectiveFadeSpan(player: ExoPlayer): Long =
-        FadeSpan.effective(audibleFadeMs, player.duration, audibleCueMs)
+    private fun effectiveFadeSpan(player: ExoPlayer): Long {
+        val remainingIncoming = player.duration
+            .takeIf { it != C.TIME_UNSET && it > 0L }
+            ?.minus(incomingCueTimeMs)
+            ?.coerceAtLeast(0L)
+        val incomingCap = remainingIncoming?.div(3) ?: Long.MAX_VALUE
+        return minOf(fadeMs, incomingCap).coerceAtLeast(1L)
+    }
 
     /**
      * The crossfade proper.
@@ -2282,11 +2235,7 @@ class CrossfadeController(
         // landing as an abrupt cut, which is precisely the failure a cued
         // transition is supposed to avoid.
         val span = effectiveFadeSpan(player)
-        // From the audible start: through a covered lead-in the elapsed time
-        // stays at zero, so the outgoing track holds full level over the
-        // incoming silence and the handoff comes over incoming audio.
-        val sinceAudible = (inClock.read(player) - audibleCueMs).toFloat()
-        val elapsed = sinceAudible.coerceAtLeast(0f)
+        val elapsed = (inClock.read(player) - incomingCueTimeMs).coerceAtLeast(0.0).toFloat()
         // Advanced: [fadeMs] is outgoing time, and a stretched incoming track
         // covers `rate` times as much of its own timeline in it — unscaled, a
         // 4% stretch finished the blend 4% early and left the incoming drop
@@ -2318,20 +2267,15 @@ class CrossfadeController(
         // and the headroom trim — acts where each sink is writing, its lead
         // ahead of that. So those are aimed at the blend as it will be when the
         // audio they touch is played, each side by its own lead.
-        // Through a covered lead-in a sink's lead reaches into the fade only
-        // by what it runs past the audible start: audio still written over
-        // the incoming silence gets no filter and no headroom trim.
-        val incomingAhead = FadeSpan.leadPastStart(tracks.incomingLeadMs().toFloat(), sinceAudible)
-        val outgoingAhead = FadeSpan.leadPastStart(tracks.outgoingLeadMs().toFloat(), sinceAudible)
-        val incomingAt = ((elapsed + incomingAhead) / wallSpan).coerceIn(0f, 1f)
-        val outgoingAt = (progress + outgoingAhead / span.toFloat()).coerceIn(0f, 1f)
+        val incomingAt = ((elapsed + tracks.incomingLeadMs()) / wallSpan).coerceIn(0f, 1f)
+        val outgoingAt = (progress + tracks.outgoingLeadMs() / span.toFloat()).coerceIn(0f, 1f)
 
         val rise = mixRise(progress)
         val fall = mixFall(progress)
         player.volume = rise
         out.volume = if (ranOn(out)) 0f else fall
         onBlendHeadroom(
-            headroomFor(mixRise(outgoingAt), outgoingLevel(elapsed / wallSpan + outgoingAhead / span.toFloat(), wallSpan)),
+            headroomFor(mixRise(outgoingAt), outgoingLevel(elapsed / wallSpan + tracks.outgoingLeadMs() / span.toFloat(), wallSpan)),
         )
         if (render.phaseLock) holdPhase(out, player, progress)
 
@@ -2347,10 +2291,6 @@ class CrossfadeController(
         AutoMixVisualFeed.advance(visualGeneration, visualTime, visualEnd)
         if (progress >= 1f) AutoMixVisualFeed.complete(visualGeneration)
         publishBlend(out, player)
-        // The incoming duration often arrives after the view went up, tightening
-        // the span: redrawn when it moves, or the overlap stays planned-length and
-        // the progress, measured against the real span, runs ahead of it.
-        if (span != mixViewSpanMs && mixViewIds != null) publishMixView(out, player)
         if (AppSettings.smartMixView.value != null) AppSettings.smartMixProgress.value = progress
         rideFilters(incomingAt, outgoingAt)
 
@@ -2436,9 +2376,8 @@ class CrossfadeController(
 
     /**
      * The overlap on each track's own timeline, as the mix popup draws it,
-     * and the context shown either side of it. Sized from the span the fade
-     * really runs on (see [FadeSpan]), so the popup's progress fills it in step
-     * with the blend.
+     * and the context shown either side of it. Fixed by the plan, so arming
+     * and the blend agree on it.
      */
     private class MixGeometry(val outStart: Double, val outEnd: Double, val inStart: Double, val inEnd: Double, val ratio: Double) {
         val outSpan get() = outEnd - outStart
@@ -2449,10 +2388,11 @@ class CrossfadeController(
         val inTo get() = inEnd + context * ratio
     }
 
-    private fun mixGeometry(spanMs: Long): MixGeometry {
-        val (outStart, outEnd) = FadeSpan.outgoingOverlap(fadeEndMs, audibleFadeMs, spanMs)
+    private fun mixGeometry(): MixGeometry {
+        val outEnd = fadeEndMs / 1000.0
+        val outStart = outEnd - (fadeMs / 1000.0).coerceAtLeast(0.5)
         val ratio = if (render.advanced) mediaRatio else 1.0
-        val inStart = audibleCueMs / 1000.0
+        val inStart = incomingCueTimeMs / 1000.0
         return MixGeometry(outStart, outEnd, inStart, inStart + (outEnd - outStart) * ratio, ratio)
     }
 
@@ -2467,16 +2407,6 @@ class CrossfadeController(
 
     /** Which pair [mixViewJob] is decoding, so a tick does not start it twice. */
     private var mixWavePair: String? = null
-
-    /**
-     * The windows [mixViewJob] is decoding. A replan of the same pair can move
-     * them past what that decode covers; it is then restarted, not left to
-     * publish the old window.
-     */
-    private var mixWaveRequest: MixWaveRequest? = null
-
-    /** Bumped for each [mixViewJob], so one that was replaced publishes nothing. */
-    private var mixWaveGeneration = 0
 
     /** The media ids [mixViewJob] has still to decode, which the popup shows as skeletons. */
     /** Each deck's waveform still decoding: per deck, since one song can be on both. */
@@ -2529,12 +2459,9 @@ class CrossfadeController(
         val inReady = !wantIn || waveFailedRecently(inItem.mediaId) ||
             incomingWave?.covers(inItem.mediaId, analysisFor(inItem).measuredOn, inFrom + MIX_PREFETCH_PAD_SECONDS, inTo - MIX_PREFETCH_PAD_SECONDS) == true
         if (outReady && inReady) return
-        val request = MixWaveRequest(pair, outFrom, outTo, inFrom, inTo, decodeOut = !outReady, decodeIn = !inReady)
-        if (mixViewJob?.isActive == true && mixWaveRequest?.serves(request, MIX_PREFETCH_PAD_SECONDS) == true) return
+        if (mixViewJob?.isActive == true && mixWavePair == pair) return
         mixViewJob?.cancel()
         mixWavePair = pair
-        mixWaveRequest = request
-        val generation = ++mixWaveGeneration
         pendingOutWave = !outReady
         pendingInWave = !inReady
         republishWaves()
@@ -2560,21 +2487,15 @@ class CrossfadeController(
                     )
                     bands?.let { MixDeckWave(item.mediaId, rendition, from, to, it) }
                 }
-            // A decode can outlive the cancel that replaced it: what it brings
-            // back is then for a window no longer planned, and is dropped.
             if (!outReady) {
-                val decoded = wave(outItem, outDurationMs, outFrom, outTo)
-                if (generation != mixWaveGeneration) return@launch
-                outgoingWave = decoded
-                if (decoded == null) failedWaveAt[outItem.mediaId] = SystemClock.elapsedRealtime()
+                outgoingWave = wave(outItem, outDurationMs, outFrom, outTo)
+                if (outgoingWave == null) failedWaveAt[outItem.mediaId] = SystemClock.elapsedRealtime()
                 pendingOutWave = false
                 republishWaves()
             }
             if (!inReady) {
-                val decoded = wave(inItem, inDurationMs, inFrom, inTo)
-                if (generation != mixWaveGeneration) return@launch
-                incomingWave = decoded
-                if (decoded == null) failedWaveAt[inItem.mediaId] = SystemClock.elapsedRealtime()
+                incomingWave = wave(inItem, inDurationMs, inFrom, inTo)
+                if (incomingWave == null) failedWaveAt[inItem.mediaId] = SystemClock.elapsedRealtime()
                 pendingInWave = false
                 republishWaves()
             }
@@ -2605,9 +2526,6 @@ class CrossfadeController(
 
     /** The media ids of the blend [AppSettings.smartMixView] is showing. */
     private var mixViewIds: Pair<String, String>? = null
-
-    /** The fade span the published mix view was drawn on, so [driveFade] redraws it if that span moves. */
-    private var mixViewSpanMs = 0L
 
     /** The media ids of the pair [AppSettings.smartMixPreview] lays out. */
     private var mixPreviewIds: Pair<String, String>? = null
@@ -2642,12 +2560,9 @@ class CrossfadeController(
     ) {
         if (!AppSettings.mixViewOpen.value || AppSettings.smartMixView.value != null) return
         mixPreviewAt = SystemClock.elapsedRealtime()
-        // The audible overlap, as the blend will draw it: a covered lead-in
-        // is silence on the incoming side, with nothing fading over it.
-        val leadIn = plan.coveredLeadInSeconds.coerceIn(0.0, plan.fadeSeconds)
-        val outStart = plan.transitionStart + leadIn
+        val outStart = plan.transitionStart
         val outEnd = maxOf(plan.transitionEnd, outStart + 0.5)
-        val inStart = plan.incomingCueTime + leadIn
+        val inStart = plan.incomingCueTime
         val ratio = plan.incomingPlaybackRate / plan.outgoingPlaybackRate.coerceAtLeast(0.01)
         val geometry = MixGeometry(outStart, outEnd, inStart, inStart + (outEnd - outStart) * ratio, ratio)
         val currentAnalysing = state.current == TrackAnalysisState.WAITING || state.current == TrackAnalysisState.ANALYSING
@@ -2677,8 +2592,7 @@ class CrossfadeController(
         val running = render
         render = planned
         val samples = MIX_VIEW_FADER_POINTS
-        val audibleMs = FadeSpan.audible(plan.fadeMs, 0L, (plan.coveredLeadInSeconds * 1000).roundToLong()).first
-        val wallSpan = (audibleMs * if (planned.advanced) ratio else 1.0).toFloat()
+        val wallSpan = (plan.fadeMs * if (planned.advanced) ratio else 1.0).toFloat()
         val fadeOut: FloatArray
         val fadeIn: FloatArray
         try {
@@ -2759,35 +2673,27 @@ class CrossfadeController(
      */
     private fun publishMixView(out: ExoPlayer, into: ExoPlayer) {
         val plan = planInFlight ?: return
-        // The item armed when the fade began, not the outgoing player's
-        // position now: after the handoff an unheld outgoing player can move
-        // on into the incoming track, and its deck must keep the outgoing
-        // track's card beside the outgoing analysis.
-        val armed = outgoingItemIndex.takeIf { it in 0 until out.mediaItemCount }
-        val outItem = armed?.let(out::getMediaItemAt) ?: out.currentMediaItem ?: return
-        val outMoved = armed != null && out.currentMediaItemIndex != armed
+        val outItem = out.currentMediaItem ?: return
         val inItem = into.currentMediaItem ?: return
-        val span = effectiveFadeSpan(into)
-        mixViewSpanMs = span
-        val geometry = mixGeometry(span)
+        val geometry = mixGeometry()
         val outStart = geometry.outStart
         val outEnd = geometry.outEnd
         val outSpan = geometry.outSpan
         val beatSeconds = plan.beatSeconds
         val beats = if (beatSeconds > 0) (outSpan / beatSeconds).roundToInt() else 0
         val marks = beatMarks(outgoingAnalysis, outStart, outEnd, beatSeconds)
-        val wallSpan = (span * if (render.advanced) mediaRatio else 1.0).toFloat()
+        val wallSpan = (fadeMs * if (render.advanced) mediaRatio else 1.0).toFloat()
         val samples = MIX_VIEW_FADER_POINTS
         val fadeOut = FloatArray(samples) { outgoingLevel(it / (samples - 1f), wallSpan).coerceIn(0f, 1f) }
         val fadeIn = FloatArray(samples) { mixRise(it / (samples - 1f)).coerceIn(0f, 1f) }
 
-        fun deck(item: MediaItem, player: ExoPlayer?, analysis: TrackAnalysis, from: Double, to: Double) = MixDeck(
+        fun deck(item: MediaItem, player: ExoPlayer, analysis: TrackAnalysis, from: Double, to: Double) = MixDeck(
             title = item.mediaMetadata.title?.toString().orEmpty(),
             artist = item.mediaMetadata.artist?.toString().orEmpty(),
             artworkUrl = item.mediaMetadata.artworkUri?.toString(),
             bpm = analysis.bpm,
             key = analysis.key,
-            durationMs = player?.duration?.takeIf { it != C.TIME_UNSET && it > 0L }
+            durationMs = player.duration.takeIf { it != C.TIME_UNSET && it > 0L }
                 ?: (analysis.duration * 1000).roundToLong(),
             waveStart = from,
             waveEnd = to,
@@ -2800,9 +2706,7 @@ class CrossfadeController(
         mixPreviewIds = null
         mixPreviewKey = ""
         AppSettings.smartMixView.value = MixTransitionView(
-            // A player that moved on reports the next item's length, so the
-            // outgoing deck then takes its length from its analysis.
-            outgoing = deck(outItem, out.takeUnless { outMoved }, outgoingAnalysis, geometry.outFrom, geometry.outTo),
+            outgoing = deck(outItem, out, outgoingAnalysis, geometry.outFrom, geometry.outTo),
             incoming = deck(inItem, into, incomingAnalysis, geometry.inFrom, geometry.inTo),
             outStart = outStart,
             outEnd = outEnd,
@@ -2826,8 +2730,6 @@ class CrossfadeController(
         mixViewJob?.cancel()
         mixViewJob = null
         mixWavePair = null
-        mixWaveRequest = null
-        mixWaveGeneration++
         mixViewIds = null
         outgoingWave = null
         incomingWave = null
@@ -3832,7 +3734,6 @@ class CrossfadeController(
         outgoingItemIndex = C.INDEX_UNSET
         queuedItemCount = 0
         incomingCueTimeMs = 0L
-        coveredLeadInMs = 0L
         incomingPlaybackRate = 1.0
         outgoingPlaybackRate = 1.0
         rampSteps = 0
@@ -5131,100 +5032,5 @@ class CrossfadeController(
 
         /** A retired sink has long stopped rendering by then. */
         const val LOOP_RENDERER_CLOSE_DELAY_MS = 1_500L
-    }
-}
-
-/**
- * How long a fade really runs, and where that puts it on the outgoing track.
- * [CrossfadeController]'s faders and its mix popup both read this, so the
- * overlap drawn is the one heard.
- */
-internal object FadeSpan {
-    /**
-     * The planned [fadeMs], tightened to a third of what the incoming track has
-     * left after its cue, so a long fade into a short track does not swallow it.
-     * An unknown duration (zero or [C.TIME_UNSET]) leaves the plan as it is.
-     */
-    fun effective(fadeMs: Long, incomingDurationMs: Long, cueMs: Long): Long {
-        val incomingCap = if (incomingDurationMs > 0L) (incomingDurationMs - cueMs).coerceAtLeast(0L) / 3 else Long.MAX_VALUE
-        return minOf(fadeMs, incomingCap).coerceAtLeast(1L)
-    }
-
-    /**
-     * The audible part of a [fadeMs] fade cued at [cueMs] that opens
-     * [coveredLeadInMs] early over the incoming track's lead-in silence: its
-     * length, and where on the incoming timeline it starts. The fade, its
-     * cap ([effective]) and its handoff run on this part alone, so it still
-     * ends on the mix anchor with the whole of it over incoming audio. At
-     * least a millisecond is left audible; no lead-in leaves both unchanged.
-     */
-    /**
-     * How far a sink's [leadMs] reaches into the fade, [sinceStartMs] after
-     * its audible start: all of it once the fade is under way, and before
-     * that only what it runs past the start, so audio still written over a
-     * covered lead-in isn't treated as fading. Never negative.
-     */
-    fun leadPastStart(leadMs: Float, sinceStartMs: Float): Float =
-        (leadMs + minOf(0f, sinceStartMs)).coerceAtLeast(0f)
-
-    /**
-     * Where the outgoing sink is in the fade while it is still armed: its
-     * [positionMs] plus its [leadMs] against a [fadeMs] fade (the audible one)
-     * ending at [fadeEndMs], as a fraction; at or below 0 before it starts, and
-     * 0 when either is unknown.
-     */
-    fun armedOutgoingAt(positionMs: Long, leadMs: Long, fadeEndMs: Long, fadeMs: Long): Float =
-        if (fadeMs > 0L && fadeEndMs > 0L) (positionMs + leadMs - (fadeEndMs - fadeMs)).toFloat() / fadeMs else 0f
-
-    fun audible(fadeMs: Long, cueMs: Long, coveredLeadInMs: Long): Pair<Long, Long> {
-        val leadIn = coveredLeadInMs.coerceIn(0L, (fadeMs - 1L).coerceAtLeast(0L))
-        return (fadeMs - leadIn) to (cueMs + leadIn)
-    }
-
-    /**
-     * The overlap on the outgoing timeline, in seconds, as start to end. It opens
-     * where the plan's fade does — [fadeEndMs] less [fadeMs] — and lasts [spanMs];
-     * at least [MIN_VIEW_SECONDS] wide, so a near-cut still has something to draw.
-     */
-    fun outgoingOverlap(fadeEndMs: Long, fadeMs: Long, spanMs: Long): Pair<Double, Double> {
-        val end = (fadeEndMs - fadeMs + spanMs) / 1000.0
-        return (end - (spanMs / 1000.0).coerceAtLeast(MIN_VIEW_SECONDS)) to end
-    }
-
-    private const val MIN_VIEW_SECONDS = 0.5
-}
-
-/**
- * One mix-popup waveform decode: the [pair] it is for and, per deck it decodes,
- * the stretch in seconds — [outFrom]..[outTo] and [inFrom]..[inTo], each padded
- * by the prefetch's slack either side.
- */
-internal class MixWaveRequest(
-    val pair: String,
-    val outFrom: Double,
-    val outTo: Double,
-    val inFrom: Double,
-    val inTo: Double,
-    val decodeOut: Boolean,
-    val decodeIn: Boolean,
-) {
-    /**
-     * Whether this decode, still running, already brings [next] what it needs:
-     * the same pair, and every deck [next] wants decoded is being decoded here
-     * over a window holding [next]'s, less its [pad] — the margin a decoded
-     * wave is reused within, so a plan nudging by less than that keeps the
-     * decode going rather than restarting it every tick.
-     */
-    fun serves(next: MixWaveRequest, pad: Double): Boolean {
-        fun holds(decoding: Boolean, from: Double, to: Double, nextFrom: Double, nextTo: Double) =
-            decoding && from <= nextFrom + pad + SLACK && to >= nextTo - pad - SLACK
-        return pair == next.pair &&
-            (!next.decodeOut || holds(decodeOut, outFrom, outTo, next.outFrom, next.outTo)) &&
-            (!next.decodeIn || holds(decodeIn, inFrom, inTo, next.inFrom, next.inTo))
-    }
-
-    private companion object {
-        /** As [MixDeckWave.covers] allows. */
-        const val SLACK = 0.05
     }
 }

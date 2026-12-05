@@ -570,7 +570,7 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
             emptyList()
         } else {
             cache.renditionsOf(analysisUri)
-                .filter { readable(analysisUri, it, durationSeconds) }
+                .filter { readable(analysisUri, it.key, durationSeconds) }
                 .filter { wholeEnough(it, durationSeconds) && !rejected(trackId, it.key) }
         }
         val usableComplete = local || complete.isNotEmpty()
@@ -846,7 +846,7 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
         // minutes earlier reported zero here, because the question was being
         // asked of the wrong copy of it.
         val candidate = cache.renditionsOf(uri)
-            .filter { readable(uri, it, durationSeconds) }
+            .filter { readable(uri, it.key, durationSeconds) }
             .filter { it.cachedPrefix > 0L && !rejected(trackId, it.key) }
             // The growth guard, applied as a filter rather than to the winner.
             // Applied afterwards it did not skip a copy, it ended the search: the
@@ -1083,17 +1083,14 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
      * costs a header parse per candidate.
      */
     /**
-     * Whether the analyser may read [rendition] for [uri]. A canonical YouTube
-     * copy always — judged by the entry's recorded origin as well as its key,
-     * since the player's plain entry can hold a pinned substitute's bytes; the
-     * analysis round's substitute fallback only when the track's length is
-     * known, so the duration check that catches a different cut of the song
-     * can run on it. See [AutomixAnalysisSource.isAnalysisRendition].
+     * Whether the analyser may read [key] for [uri]. A canonical YouTube copy
+     * always; the analysis round's substitute fallback only when the track's
+     * length is known, so the duration check that catches a different cut of
+     * the song can run on it. See [AutomixAnalysisSource.isAnalysisRendition].
      */
-    private fun readable(uri: Uri, rendition: AudioCache.Rendition, durationSeconds: Double): Boolean {
+    private fun readable(uri: Uri, key: String, durationSeconds: Double): Boolean {
         val videoId = uri.getQueryParameter("v")
-        val key = rendition.key
-        if (AutomixAnalysisSource.isCanonicalYouTubeRendition(videoId, key, rendition.servedByYouTube)) return true
+        if (AutomixAnalysisSource.isCanonicalYouTubeRendition(videoId, key)) return true
         return durationSeconds.isFinite() && durationSeconds > 0 &&
             AutomixAnalysisSource.isAnalysisSubstitute(videoId, key)
     }
@@ -1104,7 +1101,7 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
         durationSeconds: Double,
     ): AudioCache.Rendition? {
         val complete = cache.renditionsOf(uri)
-            .filter { readable(uri, it, durationSeconds) }
+            .filter { readable(uri, it.key, durationSeconds) }
             .filter { wholeEnough(it, durationSeconds) && !rejected(trackId, it.key) }
             // A canonical copy before the analysis round's substitute, however
             // light the substitute is; the sort is stable, so size order holds
@@ -1311,8 +1308,7 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
                 .getOrThrow()
                 .filterIsInstance<SearchResult.Track>()
                 .map { it.song }
-            // Another artist's same-title upload would be measured as this track.
-            TrackMatcher.bestSharingArtist(candidates, target)?.let { return it }
+            TrackMatcher.best(candidates, target)?.let { return it }
         }
         return null
     }
@@ -2133,7 +2129,6 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
             playing = cache.boundKeyOf(uri) ?: cache.cacheKeyOf(uri),
             plannedOn = plannedOn,
             videoId = uri.getQueryParameter("v"),
-            servedByYouTube = cache::servedByYouTube,
         )
         val measured = decision.key ?: run {
             Log.d(TAG, "No loop region for $trackId: ${decision.refusal}")
@@ -2437,25 +2432,18 @@ internal class LoopDeckCopy(val key: String?, val refusal: String?)
  *
  * - [measured], the copy the current result's grid came from, must be known.
  * - [playing], the copy the player reads now, must share its timeline: the
- *   same entry, or both YouTube's own recording by origin ([servedByYouTube])
- *   as well as by key. An upgrade or a substitute the player moved to after
- *   the measurement can sit elsewhere — a pinned substitute even under the
- *   plain key — and the loop would start off the beat and jump at takeover.
+ *   same entry, or both YouTube's own recording. An upgrade or a substitute
+ *   the player moved to after the measurement can sit elsewhere, and the loop
+ *   would start off the beat and jump at takeover.
  * - [plannedOn], the measured copy of the analysis the loop was planned from,
  *   must still be [measured]: a result published after the plan, measured on
  *   another copy, must not supply the plan's decks.
  */
-internal fun loopDeckCopy(
-    measured: String?,
-    playing: String,
-    plannedOn: String?,
-    videoId: String?,
-    servedByYouTube: (String) -> Boolean,
-): LoopDeckCopy {
+internal fun loopDeckCopy(measured: String?, playing: String, plannedOn: String?, videoId: String?): LoopDeckCopy {
     if (measured == null) return LoopDeckCopy(null, "its grid does not say which copy it was measured on")
     val sameTimeline = playing == measured ||
-        (AutomixAnalysisSource.isCanonicalYouTubeRendition(videoId, playing, servedByYouTube(playing)) &&
-            AutomixAnalysisSource.isCanonicalYouTubeRendition(videoId, measured, servedByYouTube(measured)))
+        (AutomixAnalysisSource.isCanonicalYouTubeRendition(videoId, playing) &&
+            AutomixAnalysisSource.isCanonicalYouTubeRendition(videoId, measured))
     if (!sameTimeline) return LoopDeckCopy(null, "measured on $measured, playing $playing")
     if (plannedOn != null && plannedOn != measured) {
         return LoopDeckCopy(null, "planned on $plannedOn, now measured on $measured")

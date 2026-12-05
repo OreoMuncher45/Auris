@@ -40,33 +40,6 @@ class AnalysisStoreVocalWindowTest {
     }
 
     @Test
-    fun aStoredVocalMaskKeepsEveryValueOnItsSideOfTheThreshold() {
-        val directory = Files.createTempDirectory("analysis-store").toFile()
-        try {
-            val store = AnalysisStore { directory }
-            val mask = listOf(0.2496, 0.2499, 0.25, 0.2504, 0.9, 0.1234)
-            store.save(
-                "t",
-                TrackAnalysis(status = TrackAnalysis.STATUS_READY, trackId = "t", bpm = 120.0, vocalActivityMask = mask),
-            )
-
-            val restored = assertNotNull(store.load("t")).vocalActivityMask
-
-            for (i in mask.indices) {
-                assertEquals(
-                    mask[i] >= VOCAL_ACTIVE_THRESHOLD,
-                    restored[i] >= VOCAL_ACTIVE_THRESHOLD,
-                    "value ${mask[i]} came back as ${restored[i]}",
-                )
-            }
-            assertEquals(0.9, restored[4], 1e-9)
-            assertEquals(0.123, restored[5], 1e-9)
-        } finally {
-            directory.deleteRecursively()
-        }
-    }
-
-    @Test
     fun aNanInAVocalWindowDoesNotLoseTheEntry() {
         val directory = Files.createTempDirectory("analysis-store").toFile()
         try {

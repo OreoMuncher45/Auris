@@ -92,15 +92,10 @@ data class AutoMixVisualState(
      * [artworkProgress] carried forward from its sample to a display frame at [frameNanos]
      * (same clock as [sampledAtNanos]), so the reveal moves every frame instead of in steps
      * at the controller's tick rate. Never behind the sample; capped ahead of it.
-     * Only once the feed has reported a start (progress > 0): before that the window can
-     * still be rescheduled or dropped, so extrapolating from 0 would start a reveal the
-     * feed then takes back.
      */
     fun artworkProgressAt(frameNanos: Long): Float {
         val window = artworkWindow ?: return artworkProgress
-        if (!mixActive || artworkProgress <= 0f || artworkProgress >= 1f || sampledAtNanos == 0L || frameNanos == 0L) {
-            return artworkProgress
-        }
+        if (!mixActive || artworkProgress >= 1f || sampledAtNanos == 0L || frameNanos == 0L) return artworkProgress
         val span = window.endSeconds - window.startSeconds
         if (span <= 0.0) return artworkProgress
         val ahead = ((frameNanos - sampledAtNanos) / 1e9)

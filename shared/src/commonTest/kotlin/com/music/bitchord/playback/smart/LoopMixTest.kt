@@ -337,8 +337,8 @@ class LoopMixTest {
         assertEquals(LoopMix.Check.LYRICS_AND_MASK, plan.out.checkedBy)
         // never over a line's first words
         for (span in spans) assertTrue(plan.out.loopStart - 0.3 >= span.certainUntil || plan.out.loopEnd <= span.start)
-        // and without the mask, and nothing else changed, the guessed tails still block it
-        assertNull(plan(out.copy(vocalWindows = emptyList()), analysis(120.0, 180.0), spans, clear))
+        // and without a mask, the guessed tails still block it
+        assertNull(plan(analysis(120.0, 200.0, quiet = listOf(176.0 to 200.0)), analysis(120.0, 180.0), spans, clear))
     }
 
     @Test

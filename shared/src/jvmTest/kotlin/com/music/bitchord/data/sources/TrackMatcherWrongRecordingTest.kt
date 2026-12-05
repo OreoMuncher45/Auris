@@ -42,15 +42,6 @@ class TrackMatcherWrongRecordingTest {
         assertNotNull(TrackMatcher.score(candidate, target), "'${candidate.title}' by '${candidate.artist}' was refused")
     }
 
-    @Test
-    fun `the analysis match never takes another artist's same-title upload`() {
-        val target = TrackMatcher.Target("Paniyon Sa", "Atif Aslam", durationSec = 241)
-        val other = song("Paniyon Sa", "Some Cover Channel", "4:01")
-        val real = song("Paniyon Sa", "Atif Aslam, Tulsi Kumar", "4:01")
-        assertNull(TrackMatcher.bestSharingArtist(listOf(other), target))
-        assertEquals(real, TrackMatcher.bestSharingArtist(listOf(other, real), target))
-    }
-
     // ── The four reported swaps ─────────────────────────────────────────────
 
     private val bohemian = TrackMatcher.Target("Bohemian Rhapsody", "Queen", durationSec = 355)

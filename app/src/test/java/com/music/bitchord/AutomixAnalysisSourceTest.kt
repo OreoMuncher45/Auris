@@ -21,40 +21,30 @@ class AutomixAnalysisSourceTest {
 
     @Test
     fun `YouTube analysis accepts only its canonical Opus cache key`() {
-        assertTrue(AutomixAnalysisSource.isCanonicalYouTubeRendition("video", "video", servedByYouTube = true))
-        assertFalse(AutomixAnalysisSource.isCanonicalYouTubeRendition("video", "video#alt", servedByYouTube = true))
-        assertFalse(AutomixAnalysisSource.isCanonicalYouTubeRendition("video", "video#hifi", servedByYouTube = true))
-    }
-
-    @Test
-    fun `a substitute filed under the plain key is not taken for YouTube's copy`() {
-        // Substitution off, a JioSaavn pin still served: its bytes land under
-        // the plain key, and only the entry's origin says so.
-        assertFalse(AutomixAnalysisSource.isCanonicalYouTubeRendition("video", "video", servedByYouTube = false))
-        assertFalse(AutomixAnalysisSource.isAnalysisRendition("video", "video", servedByYouTube = false))
-        assertTrue(AutomixAnalysisSource.isAnalysisRendition("video", "video", servedByYouTube = true))
+        assertTrue(AutomixAnalysisSource.isCanonicalYouTubeRendition("video", "video"))
+        assertFalse(AutomixAnalysisSource.isCanonicalYouTubeRendition("video", "video#alt"))
+        assertFalse(AutomixAnalysisSource.isCanonicalYouTubeRendition("video", "video#hifi"))
     }
 
     @Test
     fun `the analyser's own Opus copy counts as the canonical rendition`() {
         val key = AutomixAnalysisSource.analysisCacheKey("video")
         assertTrue(key == "video#analysis")
-        // Trusted by name: only YouTube's Opus read ever fills it.
-        assertTrue(AutomixAnalysisSource.isCanonicalYouTubeRendition("video", key, servedByYouTube = false))
-        assertFalse(AutomixAnalysisSource.isCanonicalYouTubeRendition("other", key, servedByYouTube = true))
+        assertTrue(AutomixAnalysisSource.isCanonicalYouTubeRendition("video", key))
+        assertFalse(AutomixAnalysisSource.isCanonicalYouTubeRendition("other", key))
     }
 
     @Test
     fun `the analysis round's substitute copy is never taken for the canonical one`() {
         val key = AutomixAnalysisSource.analysisSubstituteKey("video")
         assertFalse(key == AutomixAnalysisSource.analysisCacheKey("video"))
-        assertFalse(AutomixAnalysisSource.isCanonicalYouTubeRendition("video", key, servedByYouTube = true))
+        assertFalse(AutomixAnalysisSource.isCanonicalYouTubeRendition("video", key))
         // Still readable, as a substitute: that is what the fallback is for.
-        assertTrue(AutomixAnalysisSource.isAnalysisRendition("video", key, servedByYouTube = false))
+        assertTrue(AutomixAnalysisSource.isAnalysisRendition("video", key))
         assertTrue(AutomixAnalysisSource.isAnalysisSubstitute("video", key))
         assertFalse(AutomixAnalysisSource.isAnalysisSubstitute("video", "video#analysis"))
-        assertFalse(AutomixAnalysisSource.isAnalysisRendition("video", "video#hifi", servedByYouTube = true))
-        assertFalse(AutomixAnalysisSource.isAnalysisRendition("other", key, servedByYouTube = true))
+        assertFalse(AutomixAnalysisSource.isAnalysisRendition("video", "video#hifi"))
+        assertFalse(AutomixAnalysisSource.isAnalysisRendition("other", key))
         // And the cache reads it as a substitute too, so the aligner does.
         assertTrue(com.music.bitchord.playback.AudioCache.isAltKey(key))
     }

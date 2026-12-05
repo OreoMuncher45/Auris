@@ -49,13 +49,6 @@ class AutomixMigrationTest {
     private fun runWithoutRenames(): Boolean =
         AutomixMigration.run(prefs, filesDir, deleteLater = { deferred += it }, rename = { _, _ -> false })
 
-    /**
-     * The new engine's store as [AnalysisStore] lays it out: its own
-     * `smart_analysis` inside [AutomixMigration.analysisHome], never the
-     * retired top-level directory of that name.
-     */
-    private fun newStore(): File = File(AutomixMigration.analysisHome(filesDir), "smart_analysis")
-
     private fun oldInstall() {
         File(filesDir, AutomixMigration.RETIRED_ANALYSIS_DIRECTORY).apply { mkdirs() }.resolve("123_11.json").writeText("{\"version\":1}")
         File(filesDir, AutomixMigration.RETIRED_PROFILE_DIRECTORY).apply { mkdirs() }.resolve("p.json").writeText("{}")
@@ -100,8 +93,8 @@ class AutomixMigrationTest {
     fun itRunsOnceAndLeavesTheNewEnginesStoreAlone() {
         oldInstall()
         assertTrue(run())
-        // The new engine writes its own store, under analysisHome, afterwards.
-        val fresh = newStore().apply { mkdirs() }.resolve("456_11.json")
+        // The new engine writes its own store under the same name afterwards.
+        val fresh = File(filesDir, AutomixMigration.RETIRED_ANALYSIS_DIRECTORY).apply { mkdirs() }.resolve("456_11.json")
         fresh.writeText("{\"version\":3}")
         assertFalse(run())
         assertTrue(fresh.exists())
@@ -109,7 +102,8 @@ class AutomixMigrationTest {
 
     @Test
     fun aRetirementThatDoesNotFinishNeverReachesTheNewStore() {
-        val fresh = newStore().apply { mkdirs() }.resolve("456_11.json")
+        val fresh = File(AutomixMigration.analysisHome(filesDir), "smart_analysis")
+            .apply { mkdirs() }.resolve("456_11.json")
         fresh.writeText("{\"version\":3}")
         oldInstall()
         // The old directories cannot be renamed: they are emptied in place, later.
@@ -137,7 +131,7 @@ class AutomixMigrationTest {
         // The process died before the deleter got to them.
         val leftover = deferred.toList()
         deferred.clear()
-        val fresh = newStore().apply { mkdirs() }.resolve("456_11.json")
+        val fresh = File(filesDir, AutomixMigration.RETIRED_ANALYSIS_DIRECTORY).apply { mkdirs() }.resolve("456_11.json")
         fresh.writeText("{\"version\":3}")
 
         assertFalse(run())

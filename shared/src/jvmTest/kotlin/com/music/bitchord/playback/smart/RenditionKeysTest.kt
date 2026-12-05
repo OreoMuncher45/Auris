@@ -30,10 +30,10 @@ class RenditionKeysTest {
     @Test
     fun onlyTheCurrentRenditionsCopiesAreCanonical() {
         AutomixAnalysisSource.rendition = { "premium" }
-        assertTrue(AutomixAnalysisSource.isCanonicalYouTubeRendition("vid", "vid#premium", servedByYouTube = true))
-        assertTrue(AutomixAnalysisSource.isCanonicalYouTubeRendition("vid", "vid#analysis-premium", servedByYouTube = true))
-        assertFalse(AutomixAnalysisSource.isCanonicalYouTubeRendition("vid", "vid", servedByYouTube = true))
-        assertFalse(AutomixAnalysisSource.isCanonicalYouTubeRendition("vid", "vid#analysis", servedByYouTube = true))
+        assertTrue(AutomixAnalysisSource.isCanonicalYouTubeRendition("vid", "vid#premium"))
+        assertTrue(AutomixAnalysisSource.isCanonicalYouTubeRendition("vid", "vid#analysis-premium"))
+        assertFalse(AutomixAnalysisSource.isCanonicalYouTubeRendition("vid", "vid"))
+        assertFalse(AutomixAnalysisSource.isCanonicalYouTubeRendition("vid", "vid#analysis"))
         assertEquals("vid", AutomixAnalysisSource.videoIdOfAnalysisKey("vid#analysis-premium"))
         assertEquals("vid", AutomixAnalysisSource.videoIdOfAnalysisKey("vid#analysis-premium#alt2"))
     }

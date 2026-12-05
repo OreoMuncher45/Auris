@@ -51,24 +51,13 @@ object AudioDecoder {
     private const val TIMEOUT_US = 10_000L
 
     /** What [SampleBuffer] starts at when the region's length is not known. */
-    internal const val INITIAL_SAMPLES = 1 shl 16
+    private const val INITIAL_SAMPLES = 1 shl 16
 
     /** Head-room over a region's length for the sync-sample seek and the decoder's priming. */
     private const val PRE_ROLL_SECONDS = 2.0
 
-    /**
-     * The most [SampleBuffer] reserves before audio arrives; anything longer
-     * grows by half as it is decoded.
-     *
-     * The presize trusts only the caller's requested span, and nothing checks
-     * that span against the track: at 1 shl 25 a ~350 s loop region at 96 kHz
-     * reserved 128 MiB a channel before one sample was decoded. 1 shl 22
-     * (16 MiB a channel) still holds a whole model window plus pre-roll at
-     * 96 kHz, so the regions analysis actually reads never grow; only a long
-     * one pays the amortised growth, sized by what decodes rather than by
-     * what was asked.
-     */
-    internal const val MAX_PRESIZE_SAMPLES = 1 shl 22
+    /** The most [SampleBuffer] presizes to; anything longer grows by half. */
+    private const val MAX_PRESIZE_SAMPLES = 1 shl 25
 
     /** Decoded mono PCM at the container's own sample rate; the caller resamples. */
     data class Pcm(val samples: FloatArray, val sampleRate: Double)
@@ -285,18 +274,13 @@ object AudioDecoder {
      *
      * So the samples go into one buffer, sized for the region the moment the
      * first output buffer says what rate it is at: [seconds] of audio plus
-     * [PRE_ROLL_SECONDS] for the sync-sample seek and the decoder's priming,
-     * but never more than [MAX_PRESIZE_SAMPLES] — the span is only a request,
-     * and a long or bogus one must not reserve the heap up front. Past that it
-     * grows with the decoded data, by half rather than double: amortised O(1)
-     * per sample, with a bulk copy per growth and none per sample.
+     * [PRE_ROLL_SECONDS] for the sync-sample seek and the decoder's priming. A
+     * decoder that produces more than that still grows, by half rather than
+     * double.
      */
-    internal class SampleBuffer(private val seconds: Double) {
+    private class SampleBuffer(private val seconds: Double) {
         private var samples = FloatArray(0)
         private var size = 0
-
-        /** Samples reserved so far, for tests. */
-        internal val capacity: Int get() = samples.size
 
         fun add(chunk: FloatArray, count: Int, rate: Int) {
             if (samples.isEmpty()) {
@@ -335,11 +319,6 @@ object AudioDecoder {
         onBuffer: (ByteBuffer, MediaCodec.BufferInfo, Int, Int) -> Unit,
     ): Pair<Double, Double>? {
         if (endSeconds <= startSeconds) return null
-        // Polled before each of the two expensive opens as well as in the loop:
-        // an extractor's setDataSource reads the container header through
-        // [source] (a cache or network read), and a decoder is a scarce
-        // hardware slot, so a request already abandoned should pay for neither.
-        if (abort()) return null
         val extractor = MediaExtractor()
         var codec: MediaCodec? = null
         try {
@@ -357,8 +336,6 @@ object AudioDecoder {
             // the start, and the returned real start lets them drop the extra.
             extractor.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
 
-            // `finally` releases the extractor opened above.
-            if (abort()) return null
             codec = runCatching { MediaCodec.createDecoderByType(mime) }
                 .onFailure { Log.w(TAG, "No decoder for $mime", it) }
                 .getOrNull() ?: return null
