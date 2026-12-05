@@ -606,7 +606,7 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
      * is the difference between something being wrong and something simply
      * taking the several seconds it takes.
      */
-    fun isAnalysing(trackId: String): Boolean = trackId in running
+    fun isAnalysing(trackId: String): Boolean = trackId in running || trackId in tailsRunning
 
     /**
      * Queues [trackId] (playing at [uri]) for analysis if it is not already

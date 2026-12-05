@@ -259,6 +259,18 @@ object AudioCache {
     private const val RETRY_DELAY_MS = 5_000L
 
     /**
+     * How long a failed analysis-head fetch waits before it may be asked for
+     * again.
+     *
+     * A short round leaves the asked-for mark set, and that mark is what stops
+     * the analyser asking again — so a single failed fetch left a track waiting
+     * for the rest of the session. Long enough that a struggling network is not
+     * hammered, short enough that a transient failure heals while the listener
+     * is still looking at the track.
+     */
+    private const val ANALYSIS_HEAD_RETRY_MS = 20_000L
+
+    /**
      * How often the analysis progress line is refreshed while the bytes are
      * arriving.
      *
@@ -404,6 +416,7 @@ object AudioCache {
         analysisHeads.clear()
         analysisHeadRounds.clear()
         analysisHeadWant.clear()
+        analysisHeadRetryAt.clear()
         analysisInFlight.clear()
         analysisProgress.clear()
         renditionKeys.clear()
@@ -2396,6 +2409,18 @@ object AudioCache {
     private val analysisHeads = ConcurrentHashMap<String, Boolean>()
 
     /**
+     * When each video id's analysis head may be asked for again.
+     *
+     * A head round that came up short leaves [analysisHeads] set, and that set
+     * is what stops a second ask — so a fetch that failed once left the track
+     * with no answer and nothing that would ever ask again, which is what a
+     * track "stuck waiting for analysis" was. A short round arms this instead:
+     * past the backoff the set is cleared and a fresh round is allowed, so the
+     * wait heals itself rather than lasting for the session.
+     */
+    private val analysisHeadRetryAt = ConcurrentHashMap<String, Long>()
+
+    /**
      * How many head fetches are in the air for each video id.
      *
      * A count rather than a set, because a forced round — the one the
@@ -3110,7 +3135,19 @@ object AudioCache {
         // rather than grown into. See [analysisHeadSize] for why growing it was
         // the wrong shape. A forced round ignores the guard: the panel asked
         // for this, and the panel's own lane is worth a second fetch.
-        if (!force && analysisHeads.putIfAbsent(videoId, true) != null) return
+        //
+        // A round that came up short arms [analysisHeadRetryAt] rather than
+        // leaving the set to refuse every later ask for the session; once the
+        // backoff has passed the set is cleared and this call starts a fresh
+        // round. Without it a single failed fetch left the track waiting with
+        // nothing left to ask.
+        if (!force && analysisHeads.putIfAbsent(videoId, true) != null) {
+            val retryAt = analysisHeadRetryAt[videoId] ?: 0L
+            if (SystemClock.elapsedRealtime() < retryAt) return
+            analysisHeads.remove(videoId)
+            analysisHeadRetryAt.remove(videoId)
+            if (analysisHeads.putIfAbsent(videoId, true) != null) return
+        }
         if (force) analysisHeads[videoId] = true
         // Checked before the round is claimed, so the playback thread pays a set
         // lookup per tick rather than queueing coroutines four times a second on
@@ -3121,6 +3158,7 @@ object AudioCache {
         // [analysisKeyOfVideo] for the whole of it.
         val key = analysisKeyOfVideo(videoId)
         scope.launch {
+            var cameUpShort = false
             try {
                 // The copy's own length.
                 //
@@ -3230,6 +3268,11 @@ object AudioCache {
                 tagAnalysisCopy(key, videoId, uri)
                 val after = cachedBytesOf(key, want)
                 if (after < want) {
+                    // Armed here, past the fallback: the next ask waits out the
+                    // backoff and then starts a fresh round. A round that left
+                    // the copy short is not an answer, and nothing else in the
+                    // session would ever ask for it again.
+                    cameUpShort = true
                     // The one line that says *this* fetch failed, as opposed to
                     // the read-ahead chatter around it: every cause below
                     // already logs its own message at debug, but nothing said
@@ -3243,6 +3286,10 @@ object AudioCache {
                     )
                 }
             } finally {
+                if (cameUpShort) {
+                    analysisHeadRetryAt[videoId] =
+                        SystemClock.elapsedRealtime() + ANALYSIS_HEAD_RETRY_MS
+                }
                 endHeadRound(videoId)
                 endAnalysisFetch(key)
             }
