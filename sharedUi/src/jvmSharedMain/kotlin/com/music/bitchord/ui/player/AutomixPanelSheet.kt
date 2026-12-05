@@ -134,13 +134,26 @@ fun AutomixPanelSheet(
     // and the background schedule is not theirs: on a slow connection the
     // lanes stayed empty for long enough that the panel looked broken.
     //
-    // So the panel asks, once, when it opens. The engine fetches the bytes
-    // again if it has to — the lane the listener is looking at is worth a
-    // second fetch — and measures whatever has arrived. Asking again while
-    // the panel is open would only repeat that; the bytes are already on
-    // their way by then.
+    // So the panel asks, when it opens. It does not ask *once*: the first
+    // request is a fetch of bytes that may fail or be refused (a tail fetch
+    // needs the track's length, and a slow network drops one), and a lane that
+    // never got its curve stayed blank for the whole track while the numbers
+    // from the head pass were already on screen — "the key and BPM are there
+    // but the waveform is not". Asking again while the panel is open recovers
+    // the fetch: the engine answers the newest request, and repeats of a fetch
+    // already in flight cost nothing.
+    val latestPanel by rememberUpdatedState(panel)
     LaunchedEffect(panel.trackId) {
-        PlayerSettings.forceAutomixAnalysis()
+        var attempts = 0
+        while (attempts < DEMAND_MAX_ATTEMPTS) {
+            val state = latestPanel
+            val currentDrawn = state.current.waveform.isNotEmpty()
+            val nextDrawn = state.nextTitle.isBlank() || state.next.waveform.isNotEmpty()
+            if (currentDrawn && nextDrawn) break
+            PlayerSettings.forceAutomixAnalysis()
+            attempts++
+            if (attempts < DEMAND_MAX_ATTEMPTS) delay(DEMAND_INTERVAL_MS)
+        }
     }
 
     // The listener's working copy. Kept apart from the published profile so a
@@ -1296,3 +1309,16 @@ private val BAR_CHOICES = listOf(0, 4, 8, 12, 16, 20, 24, 28, 32)
 
 /** How long after the last change the choice is written through. */
 private const val WRITE_DEBOUNCE_MS = 250L
+
+/**
+ * How often an open panel asks again for the curve it is missing.
+ *
+ * A lane draws nothing until the analyser has measured the window that lane
+ * shows, and the first fetch of that window can fail. This is the retry
+ * cadence: slow enough that repeats are harmless, quick enough that a lane
+ * fills within a few seconds of a failed fetch.
+ */
+private const val DEMAND_INTERVAL_MS = 4_000L
+
+/** How many times an open panel asks before leaving the lanes to the engine. */
+private const val DEMAND_MAX_ATTEMPTS = 6
