@@ -1956,7 +1956,14 @@ class PlaybackService : MediaLibraryService() {
         if (activeFilter === transitionFilterA) loudnessB else loudnessA
 
     /** Automix's DSP analyzer — see [com.music.bitchord.playback.smart.TrackAnalyzer]. */
-    private val trackAnalyzer = com.music.bitchord.playback.smart.TrackAnalyzer(this, AudioCache)
+    private val trackAnalyzer = com.music.bitchord.playback.smart.TrackAnalyzer(
+        context = this,
+        cache = AudioCache,
+        // While something is audible the analyser measures windows only: the
+        // whole-track pass allocates tens of megabytes and runs both models,
+        // and the collection pause it causes is heard as a skip.
+        playbackActive = { player?.isPlaying == true },
+    )
 
     /** Shared with the crossfade's tail player, so both read the same disk cache. */
     private var mediaSourceFactory: DefaultMediaSourceFactory? = null

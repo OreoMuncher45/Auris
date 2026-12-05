@@ -34,7 +34,6 @@ import android.util.Log
 import androidx.media3.common.util.UnstableApi
 import com.music.bitchord.data.listentogether.ListenTogether
 import com.music.bitchord.data.settings.AppSettings
-import com.music.bitchord.data.settings.AutomixPerformanceMode
 import com.music.bitchord.playback.AudioCache
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -86,7 +85,24 @@ const val ANALYSIS_TAIL_SECONDS = 30.0
  * plain fade.
  */
 @UnstableApi
-class TrackAnalyzer(private val context: Context, private val cache: AudioCache) {
+class TrackAnalyzer(
+    private val context: Context,
+    private val cache: AudioCache,
+    /**
+     * Whether the player is audible right now.
+     *
+     * The whole-track pass decodes a whole recording into memory and runs two
+     * models over it; while the listener is hearing something, that burst is
+     * exactly the wrong neighbour for the audio thread — the allocation alone
+     * is tens of megabytes, and the garbage collection it causes is heard as
+     * a skip. So while playback is active the analyser measures the two
+     * windows the transition actually reads (the opening and the ending) and
+     * leaves the whole-track pass for when the player is paused. Those windows
+     * are also what the panel draws, so it fills in seconds rather than
+     * minutes.
+     */
+    private val playbackActive: () -> Boolean = { false },
+) {
 
     private val tracker = BeatTracker(
         modelPath = { unpackedAsset(BeatTracker.MODEL_ASSET) },
@@ -310,6 +326,17 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
 
     /** Tracks with a tail pass in flight; see [analyzeTail]. */
     private val tailsRunning = ConcurrentHashMap.newKeySet<String>()
+
+    /**
+     * Tracks whose tail window has already been asked for while the whole-track
+     * pass was deferred for playback.
+     *
+     * Without it a complete file would re-enter the tail lane on every tick: the
+     * lane would find nothing to do (`wholeResults` already covers it), return,
+     * and be asked again 250 ms later. One attempt is enough — a window that
+     * fails once is not improved by repeating it at that cadence.
+     */
+    private val tailsDeferred = ConcurrentHashMap.newKeySet<String>()
 
     /**
      * Tail bytes on disk at the last tail attempt, per *rendition*.
@@ -599,6 +626,24 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
     fun isProvisional(trackId: String): Boolean = trackId in provisional
 
     /**
+     * Whether the track's ending has been measured.
+     *
+     * The outgoing lane is drawn over the track's ending, and its curve comes
+     * from the tail window rather than from the whole-track pass. A complete
+     * file has no tail pass in the ordinary course — the whole pass covers it —
+     * but while the player is audible the whole pass is deferred, so the tail
+     * window is what keeps the lane drawable without the burst a whole decode
+     * costs.
+     */
+    private fun tailMeasured(trackId: String): Boolean {
+        val result = results[trackId]
+        if (result != null && (result.energyCurve.isNotEmpty() || result.tailEnergyCurve.isNotEmpty())) {
+            return true
+        }
+        return partials[trackId]?.tail != null
+    }
+
+    /**
      * True while a decode and inference for [trackId] is actually in flight.
      *
      * Distinct from "not analysed": a track waiting on bytes and a track being
@@ -697,7 +742,13 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
         // the moment there is time to fetch it: the track's own play time.
         // Skipped for a track on the device and for one already whole on disk,
         // where the whole-track pass either has everything or is about to.
-        if (outgoing && !local && !usableComplete) {
+        // A complete file has no tail pass in the ordinary course — the whole
+        // pass covers that ground — but while the player is audible the whole
+        // pass is deferred, so the ending is measured once by its own window to
+        // keep the outgoing lane drawable without a whole-track decode.
+        val wantTail = !usableComplete ||
+            (playbackActive() && !tailMeasured(trackId) && tailsDeferred.add(trackId))
+        if (outgoing && !local && wantTail) {
             val tailRendition = tailWorthTrying(analysisUri, durationSeconds)
             if (tailRendition == null) {
                 // Nothing to read yet, so ask for the bytes. The cache guards
@@ -711,13 +762,11 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
                         // A whole-track answer may have landed while this sat in
                         // the queue, and it covers the ending by definition.
                         if (trackId in wholeResults) return@execute
-                        Process.setThreadPriority(
-                            if (AppSettings.automixPerformanceMode.value == AutomixPerformanceMode.EFFICIENT) {
-                                Process.THREAD_PRIORITY_BACKGROUND
-                            } else {
-                                Process.THREAD_PRIORITY_DEFAULT
-                            },
-                        )
+                        // Always below the playback thread, never beside it:
+                        // the audio thread is a different concern from how
+                        // many threads a model gets, and a decode that runs at
+                        // the player's own priority can take the core it needs.
+                        Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
                         analyzeTail(trackId, analysisUri, durationSeconds, tailRendition)
                             ?.let { publishPartial(trackId, it, fromHead = false) }
                     } catch (error: Throwable) {
@@ -795,17 +844,11 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
         // from the first tick — the head pass exists to get ahead of a
         // download, and there is no download to get ahead of.
         val headRendition = headWorthTrying(trackId, analysisUri, durationSeconds)
-        if (!usableComplete && headRendition == null) {
-            // Nothing on disk worth decoding, so ask for something. Every other
-            // writer either fetches this track's opening too late to matter or
-            // never fetches it at all — see [AudioCache.requestAnalysisHead],
-            // which is a no-op after the first call and, until it learned how,
-            // for anything that isn't a YouTube-backed track.
-            //
-            // The duration travels with the ask because the length of the
-            // opening is a question about seconds: the cache cannot turn a
-            // byte count into a meaningful one without knowing how long the
-            // track is, and this is the only place in the app that knows.
+        // Nothing on disk worth decoding, so ask for something. This covers a
+        // copy that is incomplete and one whose only rendition has already been
+        // tried: either way a window cannot run, and the bytes are the next
+        // thing that would change that.
+        if (headRendition == null) {
             cache.requestAnalysisHead(analysisUri, durationSeconds)
             return
         }
@@ -821,20 +864,22 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
         // the escalation to the whole-track pass into a loop that never
         // reaches it. What a provisional result wants is bytes, and that is
         // asked for above.
-        val headOnly = headRendition != null && recorded?.isUsable != true
+        val audible = playbackActive()
+        // A provisional window result is the best that may be computed while
+        // the listener is hearing something; the whole-track pass that would
+        // supersede it is deferred until the player is paused, so its tens of
+        // megabytes and model burst cannot land in the middle of playback.
+        if (audible && recorded != null && recorded.isUsable) return
+        val headOnly = headRendition != null && (recorded?.isUsable != true || audible)
+        if (!headOnly && audible) return
         val lane = if (headOnly) fastExecutor else wholeExecutor
 
         lane.execute {
             try {
-                // Efficient mode yields to decoding and playback rather than
-                // competing for a core. Thread count remains the speed knob.
-                Process.setThreadPriority(
-                    if (AppSettings.automixPerformanceMode.value == AutomixPerformanceMode.EFFICIENT) {
-                        Process.THREAD_PRIORITY_BACKGROUND
-                    } else {
-                        Process.THREAD_PRIORITY_DEFAULT
-                    },
-                )
+                // Always below the playback thread, never beside it. The
+                // performance mode chooses how *many* threads the models get,
+                // not how close to the audio they may run.
+                Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
                 // A stored result for this track has landed by now if there was
                 // one and the restore ran ahead of this task — but the decision
                 // to get here was taken a tick earlier, when it had not.
@@ -2261,6 +2306,7 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
         partials.clear()
         wholeResults.clear()
         tailsRunning.clear()
+        tailsDeferred.clear()
         restoreAttempted.clear()
         shortDecodes.clear()
         badRenditions.clear()
