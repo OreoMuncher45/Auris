@@ -1,6 +1,7 @@
 package com.music.bitchord
 
 import com.music.bitchord.ui.player.LyricsShareLine
+import com.music.bitchord.ui.player.shareLinesWithInstrumentals
 import com.music.bitchord.ui.player.shareTimeline
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -8,8 +9,10 @@ import org.junit.Test
 
 /**
  * The lyrics share video's clock: which stretches of the track play, and where
- * an instrumental break sits in the result. "Includes instrumentals" is the
- * difference between cutting the break and playing it through.
+ * an instrumental break sits in the result. "Play instrumental breaks" is the
+ * difference between cutting the break and playing it through — the marker row
+ * is folded into the line before it by [shareLinesWithInstrumentals], and the
+ * timeline then lays the two down as one stretch.
  */
 class LyricsShareVideoTest {
 
@@ -22,19 +25,20 @@ class LyricsShareVideoTest {
     private val lines = listOf(line(1_000, 2_000), gap, line(5_000, 6_000))
 
     @Test fun withoutInstrumentalsTheBreakIsCut() {
-        val timeline = requireNotNull(shareTimeline(lines, includeInstrumentals = false))
+        val timeline = requireNotNull(shareTimeline(lines))
         assertEquals(listOf(1_000L to 2_000L, 5_000L to 6_000L), timeline.segments)
         assertEquals(2_000L, timeline.durationMs)
     }
 
     @Test fun withInstrumentalsTheBreakIsPlayedThrough() {
-        val timeline = requireNotNull(shareTimeline(lines, includeInstrumentals = true))
+        val played = shareLinesWithInstrumentals(lines, play = true)
+        val timeline = requireNotNull(shareTimeline(played))
         assertEquals(listOf(1_000L to 6_000L), timeline.segments)
         assertEquals(5_000L, timeline.durationMs)
     }
 
     @Test fun theOutputClockMapsBackOntoTheTrack() {
-        val timeline = requireNotNull(shareTimeline(lines, includeInstrumentals = false))
+        val timeline = requireNotNull(shareTimeline(lines))
         // The first second of the result is the first second of the first line.
         assertEquals(1_000L, timeline.trackMsAt(0))
         assertEquals(1_500L, timeline.trackMsAt(500_000))
@@ -44,7 +48,7 @@ class LyricsShareVideoTest {
 
     @Test fun unsyncedLinesHaveNoTimeline() {
         val plain = LyricsShareLine(text = "words", subText = null)
-        assertNull(shareTimeline(listOf(plain), includeInstrumentals = false))
-        assertNull(shareTimeline(listOf(plain), includeInstrumentals = true))
+        assertNull(shareTimeline(listOf(plain)))
+        assertNull(shareTimeline(shareLinesWithInstrumentals(listOf(plain), play = true)))
     }
 }

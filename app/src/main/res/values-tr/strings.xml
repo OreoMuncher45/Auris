@@ -168,7 +168,6 @@
     <string name="animated_cover_cellular">Mobil veri ile hareketli kapağı oynat</string>
     <string name="replay">Replay</string>
     <string name="replay_subtitle">En çok dinlediğin şarkılar, sanatçılar, albümler ve türler</string>
-    <string name="work_out_genres">Türleri belirle</string>
     <string name="export_data">Verileri dışa aktar</string>
     <string name="export_data_subtitle">Ayarlar ve dinleme geçmişi, tek bir JSON dosyası olarak</string>
     <string name="import_data">Verileri içe aktar</string>
@@ -358,6 +357,8 @@
     <string name="starting">Başlatılıyor</string>
     <string name="start_radio">Radyoyu başlat</string>
     <string name="radio_started">%1$s radyosu başlatıldı</string>
+    <string name="radio_waves_icon">Radyo dalgaları simgesi</string>
+    <string name="radio_waves_icon_subtitle">Radyo sekmesini ve şarkı menüsünü kadran yerine radyo dalgalarıyla işaretleyin.</string>
     <string name="saved_to_bitchord_folder">Müzik/Auris klasörüne kaydedildi</string>
     <string name="nothing_downloading">İndirilen bir şey yok</string>
     <string name="nothing_to_explore">Şu anda keşfedilecek bir şey yok</string>
@@ -419,9 +420,6 @@
         <item quantity="other">Günlük kopyalandı · %1$d satır</item>
     </plurals>
     <string name="integrate_spotify_canvas">Spotify Canvas\'ı kur</string>
-    <string name="lastfm_login">Last.fm girişi</string>
-    <string name="lastfm_login_description">Scrobbling\'i etkinleştirmek için Last.fm hesabınızla giriş yapın.</string>
-    <string name="lastfm_now_playing_subtitle">Last.fm\'i ne dinlediğinle güncelle</string>
     <string name="scrobble_primary_artist_only">Yalnızca birincil sanatçıyı scrobble et</string>
     <string name="scrobble_primary_artist_only_subtitle">Bir parçanın birden fazla sanatçısı olduğunda ilk sanatçıyı kullan</string>
     <string name="lead_with_song">Şarkıyla başla</string>
@@ -431,10 +429,6 @@
     <string name="listenbrainz_token_description">Scrobbling\'i etkinleştirmek için ListenBrainz kullanıcı belirtecinizi yapıştırın.</string>
     <string name="listening_history">Dinleme geçmişi</string>
     <string name="lyrics_sources_order">Kaynaklar bu sırayla denenir. Yeniden sıralamak için sürükleyin. Heceli sözler önceliklendirilmedikçe sözleri olan ilk kaynak kazanır.</string>
-    <string name="max_delay">Maksimum gecikme</string>
-    <string name="max_delay_subtitle">Saniye cinsinden maksimum scrobble gecikmesi</string>
-    <string name="min_song_duration">Minimum şarkı süresi</string>
-    <string name="min_song_duration_subtitle">Daha kısa şarkılar scrobble edilmez</string>
     <string name="monthly_listeners">%1$s aylık dinleyici</string>
     <string name="name">Ad</string>
     <string name="no_playlists_yet">Henüz çalma listesi yok. Bir tane oluşturmak için yukarıdaki satırı kullan.</string>
@@ -468,13 +462,6 @@
     <string name="save_name">Adı kaydet</string>
     <string name="saved_to_downloads">İndirilenlere kaydedildi</string>
     <string name="saved_to_youtube_music_account">YouTube Music hesabına kaydedildi</string>
-    <string name="scrobble_delay">Scrobble gecikmesi</string>
-    <string name="scrobble_delay_subtitle">Bir şarkının ne kadarı çalındığında scrobble edileceği</string>
-    <string name="scrobble_timing">Scrobble zamanlaması</string>
-    <string name="scrobble_tracks">Parçaları scrobble et</string>
-    <string name="scrobble_tracks_subtitle">Çalmaları Last.fm zaman çizelgenize kaydet</string>
-    <string name="scrobbling_footer">Dinlediklerini Last.fm ve ListenBrainz\'e scrobble et.</string>
-    <string name="scrobbling_paused_footer">Last.fm ve ListenBrainz bu sürüm için duraklatıldı ve daha sonra geri dönecek. Mevcut bağlantılar kayıtlı kalır.</string>
     <string name="search_this_folder">Bu klasörde ara</string>
     <string name="search_this_list">Bu listede ara</string>
     <string name="second_button">İkinci düğme</string>
@@ -537,17 +524,18 @@
     <string name="couldnt_draw_picture">Resim oluşturulamadı</string>
     <string name="default_replay_holder">Auris dinleyicisi</string>
     <string name="different_albums">Farklı albümler</string>
-    <string name="genres_pending">Dinleme geçmişin büyüdükçe türler görünecek</string>
     <string name="hour_am">%1$d, sabah</string>
     <string name="hour_pm">%1$d, akşam</string>
     <string name="hours_minutes_short">%1$dsa %2$ddk</string>
     <string name="listen_most_around">En çok %1$s civarında dinliyorsun.</string>
     <string name="lyrics_share_title">Şarkı sözlerini paylaş</string>
+    <string name="lyrics_share_canvas">Tuval</string>
+    <string name="lyrics_share_static">Sabit</string>
+    <string name="lyrics_share_image">Görsel</string>
+    <string name="lyrics_share_instrumentals">Enstrümantal bölümleri oynat</string>
+    <string name="lyrics_share_saving">Kaydediliyor…</string>
     <string name="lyrics_share_show_logo">Auris logosunu göster</string>
     <string name="lyrics_share_video">Video</string>
-    <string name="lyrics_share_image">Görsel</string>
-    <string name="lyrics_share_video_hint">Şarkıyla senkronize — 60 saniyeye kadar.</string>
-    <string name="lyrics_share_includes_instrumentals">Enstrümantalleri dahil et</string>
     <string name="lyrics_share_description">Seçtiğin satırlar, kapakla birlikte bir kart üzerine yerleştirildi.</string>
     <string name="lyrics_share_story">Hikâyeye çevir</string>
     <string name="lyrics_share_story_revert">Karta dön</string>
@@ -683,8 +671,6 @@
     <string name="no_lyrics_sources_enabled">Yok. Sözler alınmayacak.</string>
     <string name="song_cache_large_subtitle">Diskte %1$s\'a kadar indirilen sesi tutar. Bu, boş alanının önemli bir kısmını kaplayabilir.</string>
     <string name="song_cache_limit_subtitle">Anında atlama ve tekrar dinleme için indirilen sesi diskte tutar</string>
-    <string name="replay_genres_enabled_subtitle">Last.fm\'den bir sanatçının türlerini ister. Yalnızca sanatçı adı gönderilir.</string>
-    <string name="replay_genres_disabled_subtitle">Bu kapalıyken Replay tür grafiği gizli kalır</string>
     <string name="swipe_plays_next">Bir şarkıyı kaydırmak onu sonraki olarak çalar</string>
     <string name="swipe_adds_to_queue">Kapalıyken kaydırmak şarkıyı sıranın sonuna ekler</string>
     <string name="import_backup_warning">Bu, dosyanın içeriğiyle bu cihazın ayarlarını ve dinleme geçmişini değiştirir. Korumak istiyorsan önce mevcut verileri dışa aktar.</string>
@@ -1698,4 +1684,6 @@
     <string name="addon_backup_export_too_large">These add-ons are too large for one backup file.</string>
     <string name="player_backdrop_overlay">Overlay for better button visibility</string>
     <string name="player_backdrop_overlay_help">Lays a dark or bright wash over the blurred backdrop so the buttons stay readable. Off shows the blur as it is.</string>
+    <string name="scrobbling_footer">Dinlediklerini ListenBrainz\'e scrobble et.</string>
+    <string name="scrobbling_paused_footer">ListenBrainz bu sürüm için duraklatıldı ve daha sonra geri dönecek. Mevcut bağlantılar kayıtlı kalır.</string>
 </resources>

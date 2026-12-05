@@ -160,7 +160,6 @@ fun ClassipodHost(
     val swipeNext by AppSettings.swipeToPlayNext.collectAsStateWithLifecycle()
     val noRepeat by AppSettings.dontRepeatSuggestions.collectAsStateWithLifecycle()
     val stopClose by AppSettings.stopOnTaskRemoved.collectAsStateWithLifecycle()
-    val genreStats by AppSettings.replayGenres.collectAsStateWithLifecycle()
     val eqOn by AppSettings.equalizerEnabled.collectAsStateWithLifecycle()
 
     val likedSongs = (library as? UiState.Success)?.data?.likedSongs.orEmpty()
@@ -582,7 +581,6 @@ fun ClassipodHost(
         "Data",
         listOf(
             MenuItem("Replay…") { onOpenReplay() },
-            tog("Genre stats", genreStats, AppSettings::setReplayGenres, ::advDataPage),
         ),
     )
 

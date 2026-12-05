@@ -6077,8 +6077,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (quickSkip) FlowStore.recordSkip(videoId) else FlowStore.recordFullListen(videoId)
     }
 
-    fun flowGenreOf(artist: String): List<String> =
-        runCatching { ArtistFacts.genresFor(artist) }.getOrDefault(emptyList())
+    fun flowGenreOf(artist: String): List<String> = emptyList()
 
     /**
      * Build the Flow opening queue from library + history + recommendations.

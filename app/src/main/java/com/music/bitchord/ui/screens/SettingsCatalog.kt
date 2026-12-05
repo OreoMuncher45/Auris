@@ -170,7 +170,6 @@ object SettingsCatalog {
         ),
         SettingsCategory.DATA to listOf(
             "data.replay",
-            "data.work_out_genres",
             "data.export",
             "data.import",
         ),

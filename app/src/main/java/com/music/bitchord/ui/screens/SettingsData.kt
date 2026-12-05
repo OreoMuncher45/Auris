@@ -5,13 +5,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.FileUpload
-import androidx.compose.material.icons.rounded.LocalOffer
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.ui.res.stringResource
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.music.bitchord.R
-import com.music.bitchord.data.settings.AppSettings
 import com.music.bitchord.data.stats.Backup
 
 /** The Data category: Replay, and the backup's export and import. */
@@ -24,7 +20,6 @@ internal fun DataSettings(
     exportStatus: String?,
     importStatus: String?,
 ) {
-    val replayGenres by AppSettings.replayGenres.collectAsStateWithLifecycle()
     SearchableSettingsGroup(search, SettingsCategory.DATA) {
         val replayTitle = stringResource(R.string.replay)
         row(replayTitle, "stats", "history", "wrapped") {
@@ -33,25 +28,6 @@ internal fun DataSettings(
                 title = replayTitle,
                 subtitle = stringResource(R.string.replay_subtitle),
                 onClick = onOpenReplay,
-            )
-        }
-        val workOutGenresTitle = stringResource(R.string.work_out_genres)
-        row(workOutGenresTitle, "genre", "replay") {
-            SettingsRow(
-                icon = Icons.Rounded.LocalOffer,
-                title = workOutGenresTitle,
-                subtitle = if (replayGenres) {
-                    stringResource(R.string.replay_genres_enabled_subtitle)
-                } else {
-                    stringResource(R.string.replay_genres_disabled_subtitle)
-                },
-                trailing = {
-                    SettingsSwitch(
-                        checked = replayGenres,
-                        onCheckedChange = AppSettings::setReplayGenres,
-                    )
-                },
-                onClick = { AppSettings.setReplayGenres(!replayGenres) },
             )
         }
         val exportDataTitle = stringResource(R.string.export_data)

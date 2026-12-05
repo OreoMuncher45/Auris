@@ -2950,7 +2950,7 @@ fun BitChordDesktopApp(onRequestExit: () -> Unit = {}) {
                             // A page of Settings steps back the way the back button does, unless
                             // one of its prompts is up over it.
                             overlays.settingsPage != null &&
-                                !overlays.lastfmLogin && !overlays.listenBrainzToken && !overlays.discordToken -> {
+                                !overlays.listenBrainzToken && !overlays.discordToken -> {
                                 goBack()
                                 true
                             }
@@ -5311,7 +5311,7 @@ internal fun DesktopSettingsScreen(
                     SettingsRow(
                         Icons.Rounded.Share,
                         DesktopStrings["account_integrations", "Account & integrations"],
-                        DesktopStrings["d_discord_rich_presence_last_fm_and_listenbrainz", "Discord rich presence, Last.fm and ListenBrainz"],
+                        DesktopStrings["d_discord_rich_presence_and_listenbrainz", "Discord rich presence and ListenBrainz"],
                         onOpenIntegrations,
                     )
                 }

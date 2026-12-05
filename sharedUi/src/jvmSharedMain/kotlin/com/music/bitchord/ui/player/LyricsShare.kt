@@ -54,18 +54,16 @@ import org.jetbrains.compose.resources.stringResource
  * null when the panel was showing the original alone.
  * @property isGap A stand-in for the lines skipped between two picked ones,
  * drawn as a centred ellipsis rather than as words.
+ * @property isInstrumental An [isGap] that is a break in the song rather than a
+ * cut in the verse. Kept, the video plays straight through the silence — the
+ * line before it runs on to the line after it and the card marks nothing, since
+ * nothing was left out. Dropped, it becomes the ellipsis a cut gets: something
+ * was skipped there either way, and saying which is the option's job.
  */
 data class LyricsShareLine(
     val text: String,
     val subText: String?,
     val isGap: Boolean = false,
-    /**
-     * A gap that is an instrumental stretch rather than a plain omission: the
-     * lines skipped between two picks really did have a vocal-free break in
-     * them. The card can then say so ("Instrumental") and the share video can
-     * play the break through instead of cutting it, when the reader asks for
-     * instrumentals to be included.
-     */
     val isInstrumental: Boolean = false,
     /**
      * Where the line is sung in the track, when the lyrics are synced: the
@@ -88,22 +86,18 @@ data class LyricsShareLine(
  * The drawing itself is not here: it needs a bitmap and a canvas, which the
  * desktop has no answer for. The player builds one of these and hands it to
  * [PlayerHost.LyricsShareSheet], and the phone is what turns it into a picture.
- *
- * @property ink The record's own colour, resolved from the sleeve by the
- * player's palette — the words on the card are set in it so a share wears the
- * same colour as the player it was taken from. Null keeps them white.
- * @property mesh The backdrop's colours, also off the sleeve, top-left first.
- * Empty falls back to reading the cover again in the card renderer.
  */
 data class LyricsShareRequest(
     val song: Song,
     /** Resolved sleeve — remote URL or local file, whatever the player found. */
     val artworkUrl: String?,
     val lines: List<LyricsShareLine>,
-    /** The record's lyric ink, ARGB, or null for white. */
-    val ink: Int? = null,
-    /** The record's backdrop colours, ARGB, or empty to re-read the sleeve. */
-    val mesh: List<Int> = emptyList(),
+    /**
+     * The colour the panel was drawing its words in — the player's ink, or the
+     * listener's own lyric colour over it. The card wears it rather than plain
+     * white so a shared verse reads as the same words that were on screen.
+     */
+    val ink: Color? = null,
 )
 
 /**
@@ -160,8 +154,8 @@ internal class LyricsPicker(
     /** Tap while picking: add or drop that line. */
     val toggle: (Int) -> Unit,
     val cancel: () -> Unit,
-    /** Hands the chosen lines over as a card request. */
-    val share: () -> Unit,
+    /** Hands the chosen lines over as a card request, drawn in the panel's [ink]. */
+    val share: (Color) -> Unit,
 )
 
 /**
@@ -181,10 +175,6 @@ internal fun rememberLyricsPicker(
     subLines: List<LyricLine>?,
     artworkUrl: String?,
     haptics: Haptics,
-    /** The record's own colour for the words, resolved by the player's palette. */
-    ink: Int? = null,
-    /** The record's backdrop colours, top-left first. */
-    mesh: List<Int> = emptyList(),
     /** Where the finished card goes; never called on a platform that has none. */
     onCard: (LyricsShareRequest) -> Unit,
 ): LyricsPicker {
@@ -262,30 +252,34 @@ internal fun rememberLyricsPicker(
         picks = emptySet()
         overBudget = false
     }
-    val share: () -> Unit = {
+    val share: (Color) -> Unit = { ink ->
         val source = lines.orEmpty()
         val chosen = picks.sorted()
         val synced = source.any { it.timeMs > 0L }
-        val picked = buildList {
+        val picked = buildList<LyricsShareLine> {
+            fun gap(instrumental: Boolean) {
+                // Two breaks side by side are one silence on the card.
+                if (lastOrNull()?.isGap == true) return
+                add(LyricsShareLine(text = "", subText = null, isGap = true, isInstrumental = instrumental))
+            }
             chosen.forEachIndexed { position, index ->
                 // A jump over unchosen lines is marked on the card, so the
                 // picture says the verse was cut here rather than letting two
                 // distant halves read as if they ran on from each other. Where
-                // the skipped run really held an instrumental break, the marker
-                // says that too — the reader can have the break kept (see
-                // [LyricsShareSheet]'s "Includes instrumentals").
+                // what fell between them is a break in the song, the mark says
+                // so, and the sheet that turns it into a video decides whether
+                // to play the break — and erase the mark — or cut across it.
                 if (position > 0 && index > chosen[position - 1] + 1) {
-                    val skipped = source.subList(chosen[position - 1] + 1, index)
-                    add(
-                        LyricsShareLine(
-                            text = "",
-                            subText = null,
-                            isGap = true,
-                            isInstrumental = skipped.any { it.isGap },
-                        ),
-                    )
+                    val crossed = (chosen[position - 1] + 1 until index)
+                        .any { source.getOrNull(it)?.isGap == true }
+                    gap(crossed)
                 }
                 val line = source.getOrNull(index) ?: return@forEachIndexed
+                if (line.isGap) {
+                    // A break picked for its own sake: the silence, not a cut.
+                    gap(true)
+                    return@forEachIndexed
+                }
                 val sub = subLines?.getOrNull(index)?.text
                 val window = if (synced) singWindow(source, index, chosen.getOrNull(position + 1)) else null
                 add(
@@ -302,15 +296,7 @@ internal fun rememberLyricsPicker(
         // An empty pick draws nothing worth sending, so it is simply left alone
         // rather than putting an empty card on screen to be dismissed.
         if (picked.isNotEmpty()) {
-            onCard(
-                LyricsShareRequest(
-                    song = song,
-                    artworkUrl = artworkUrl,
-                    lines = picked,
-                    ink = ink,
-                    mesh = mesh,
-                ),
-            )
+            onCard(LyricsShareRequest(song = song, artworkUrl = artworkUrl, lines = picked, ink = ink))
         }
         cancel()
     }
@@ -346,10 +332,17 @@ internal fun LyricsPickBar(
     /** False until something is picked, and again once the pick is over budget. */
     shareEnabled: Boolean,
     onCancel: () -> Unit,
-    onShare: () -> Unit,
+    /** Hands the pick over, wearing the ink the words are being read in. */
+    onShare: (Color) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val haptics = rememberHaptics()
+    // The ink is read when the card is made, not composed with: it follows a
+    // playing clip, and a bar that recomposed eight times a second to track it
+    // would be a bar that redraws for no reason. The listener's own lyric colour
+    // is not live, so it is safe to read here.
+    val lyricsOverride = LocalPlayerLyrics.current
+    val inkState = LocalPlayerInk.current
     Row(
         modifier = modifier
             .padding(horizontal = 16.dp, vertical = 12.dp)
@@ -378,7 +371,7 @@ internal fun LyricsPickBar(
             modifier = Modifier.weight(1f),
             onClick = {
                 haptics.play(Haptic.Select)
-                onShare()
+                onShare(lyricsOverride ?: inkState.value)
             },
         )
     }

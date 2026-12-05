@@ -155,7 +155,6 @@
     <string name="animated_cover_cellular">मोबाइल डेटा पर एनिमेटेड कवर चलाएं</string>
     <string name="replay">Replay</string>
     <string name="replay_subtitle">आपके टॉप गाने, कलाकार, एल्बम और शैलियां</string>
-    <string name="work_out_genres">शैलियों का पता लगाएं</string>
     <string name="export_data">डेटा एक्सपोर्ट करें</string>
     <string name="export_data_subtitle">सेटिंग्स और सुनने का इतिहास, एक JSON फ़ाइल के रूप में</string>
     <string name="import_data">डेटा इंपोर्ट करें</string>
@@ -390,9 +389,6 @@
         <item quantity="other">लॉग कॉपी किया गया · %1$d लाइनें</item>
     </plurals>
     <string name="integrate_spotify_canvas">Spotify Canvas सेट अप करें</string>
-    <string name="lastfm_login">Last.fm लॉगिन</string>
-    <string name="lastfm_login_description">स्क्रॉबलिंग चालू करने के लिए अपने Last.fm खाते से साइन इन करें।</string>
-    <string name="lastfm_now_playing_subtitle">आप जो सुन रहे हैं उससे Last.fm अपडेट करें</string>
     <string name="lead_with_song">गाने को आगे रखें</string>
     <string name="lead_with_song_subtitle">कलाकार की जगह शीर्षक को बोल्ड लाइन पर रखता है</string>
     <string name="like">पसंद</string>
@@ -400,10 +396,6 @@
     <string name="listenbrainz_token_description">स्क्रॉबलिंग चालू करने के लिए अपना ListenBrainz यूज़र टोकन पेस्ट करें।</string>
     <string name="listening_history">सुनने का इतिहास</string>
     <string name="lyrics_sources_order">स्रोत इसी क्रम में आज़माए जाते हैं। क्रम बदलने के लिए खींचें। जब तक सिलेबल लिरिक्स को प्राथमिकता न दी जाए, लिरिक्स वाला पहला स्रोत इस्तेमाल होता है।</string>
-    <string name="max_delay">अधिकतम देरी</string>
-    <string name="max_delay_subtitle">सेकंड में अधिकतम स्क्रॉबल देरी</string>
-    <string name="min_song_duration">गाने की न्यूनतम अवधि</string>
-    <string name="min_song_duration_subtitle">इससे छोटे गाने स्क्रॉबल नहीं होंगे</string>
     <string name="monthly_listeners">%1$s मासिक श्रोता</string>
     <string name="name">नाम</string>
     <string name="no_playlists_yet">अभी तक कोई प्लेलिस्ट नहीं है। एक बनाने के लिए ऊपर दी गई पंक्ति का इस्तेमाल करें।</string>
@@ -437,13 +429,6 @@
     <string name="save_name">नाम सेव करें</string>
     <string name="saved_to_downloads">डाउनलोड्स में सेव किया गया</string>
     <string name="saved_to_youtube_music_account">आपके YouTube Music खाते में सेव किया गया</string>
-    <string name="scrobble_delay">स्क्रॉबल देरी</string>
-    <string name="scrobble_delay_subtitle">गाने में कितनी देर बाद उसे स्क्रॉबल करना है</string>
-    <string name="scrobble_timing">स्क्रॉबल टाइमिंग</string>
-    <string name="scrobble_tracks">ट्रैक स्क्रॉबल करें</string>
-    <string name="scrobble_tracks_subtitle">अपनी Last.fm टाइमलाइन पर प्ले लॉग करें</string>
-    <string name="scrobbling_footer">अपनी सुनी चीज़ों को Last.fm और ListenBrainz पर स्क्रॉबल करें।</string>
-    <string name="scrobbling_paused_footer">इस रिलीज़ के लिए Last.fm और ListenBrainz को रोक दिया गया है और वे बाद में वापस आएंगे। मौजूदा कनेक्शन सेव रहेंगे।</string>
     <string name="search_this_folder">इस फ़ोल्डर में खोजें</string>
     <string name="search_this_list">इस लिस्ट में खोजें</string>
     <string name="second_button">दूसरा बटन</string>
@@ -506,17 +491,18 @@
     <string name="couldnt_draw_picture">तस्वीर नहीं बन सकी</string>
     <string name="default_replay_holder">Auris श्रोता</string>
     <string name="different_albums">अलग-अलग एल्बम</string>
-    <string name="genres_pending">आपके सुनने का इतिहास बढ़ने पर शैलियां दिखेंगी</string>
     <string name="hour_am">%1$d AM</string>
     <string name="hour_pm">%1$d PM</string>
     <string name="hours_minutes_short">%1$dh %2$dm</string>
     <string name="listen_most_around">आप सबसे ज़्यादा %1$s के आसपास सुनते हैं।</string>
     <string name="lyrics_share_title">गाने के शब्द साझा करें</string>
+    <string name="lyrics_share_canvas">कैनवास</string>
+    <string name="lyrics_share_static">स्थैतिक</string>
+    <string name="lyrics_share_image">चित्र</string>
+    <string name="lyrics_share_instrumentals">वाद्यन अंतराल चलाएँ</string>
+    <string name="lyrics_share_saving">सहेजा जा रहा है…</string>
     <string name="lyrics_share_show_logo">Auris लोगो दिखाएँ</string>
     <string name="lyrics_share_video">वीडियो</string>
-    <string name="lyrics_share_image">छवि</string>
-    <string name="lyrics_share_video_hint">गाने के साथ सिंक — 60 सेकंड तक।</string>
-    <string name="lyrics_share_includes_instrumentals">वाद्य संगीत शामिल करें</string>
     <string name="lyrics_share_description">आपकी चुनी हुई पंक्तियाँ, कवर के साथ एक कार्ड पर।</string>
     <string name="lyrics_share_story">स्टोरी बनाएँ</string>
     <string name="lyrics_share_story_revert">कार्ड पर वापस जाएँ</string>
@@ -651,8 +637,6 @@
     <string name="no_lyrics_sources_enabled">कोई नहीं। लिरिक्स नहीं लिए जाएंगे।</string>
     <string name="song_cache_large_subtitle">डिस्क पर %1$s तक डाउनलोड किया गया ऑडियो रखता है। इससे आपकी खाली जगह का एक बड़ा हिस्सा इस्तेमाल हो सकता है।</string>
     <string name="song_cache_limit_subtitle">तुरंत सीक करने और दोबारा सुनने के लिए डाउनलोड किया गया ऑडियो डिस्क पर रखता है</string>
-    <string name="replay_genres_enabled_subtitle">किसी कलाकार की शैलियों के लिए Last.fm से पूछता है। केवल कलाकार का नाम भेजा जाता है।</string>
-    <string name="replay_genres_disabled_subtitle">यह बंद रहने पर Replay शैली चार्ट छिपा रहता है</string>
     <string name="swipe_plays_next">किसी गाने को स्वाइप करने पर वह आगे चलता है</string>
     <string name="swipe_adds_to_queue">बंद होने पर, स्वाइप करने से गाना कतार के आखिर में जुड़ जाता है</string>
     <string name="import_backup_warning">इससे इस डिवाइस की सेटिंग्स और सुनने का इतिहास फ़ाइल की सामग्री से बदल जाता है। अगर मौजूदा डेटा रखना चाहते हैं तो पहले उसे एक्सपोर्ट करें।</string>
@@ -909,6 +893,8 @@
     <string name="profiles">प्रोफ़ाइलें</string>
 
     <string name="radio_started">%1$s रेडियो शुरू हुआ</string>
+    <string name="radio_waves_icon">रेडियो तरंग आइकन</string>
+    <string name="radio_waves_icon_subtitle">रेडियो टैब और गाने के मेनू में डायल के बजाय रेडियो तरंगें दिखाएँ।</string>
 
     <string name="revert_to_original">मूल संस्करण पर वापस जाएं</string>
 
@@ -1741,4 +1727,6 @@
     <string name="addon_backup_export_too_large">These add-ons are too large for one backup file.</string>
     <string name="player_backdrop_overlay">Overlay for better button visibility</string>
     <string name="player_backdrop_overlay_help">Lays a dark or bright wash over the blurred backdrop so the buttons stay readable. Off shows the blur as it is.</string>
+    <string name="scrobbling_footer">अपनी सुनी चीज़ों को ListenBrainz पर स्क्रॉबल करें।</string>
+    <string name="scrobbling_paused_footer">इस रिलीज़ के लिए ListenBrainz को रोक दिया गया है और यह बाद में वापस आएगा। मौजूदा कनेक्शन सेवित रहेंगे।</string>
 </resources>

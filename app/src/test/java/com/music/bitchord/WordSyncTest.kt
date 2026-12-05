@@ -535,11 +535,13 @@ class WordSyncTest {
     }
 
     @Test
-    fun `the bloom peaks partway up and is gone before the letter settles`() {
+    fun `the glow comes up with the letter and is gone once it settles`() {
         val word = held("golden", 2_000).growingWords.single()
+        // A letter ahead of the wave, and one long since settled, carry no glow;
+        // mid its own spring-driven move it lights up.
         assertEquals(0f, word.at(0, 0).bloom, 0.001f)
-        assertTrue(word.at(0, 800).bloom > 0.3f)
-        assertEquals(0f, word.at(0, 2_400).bloom, 0.001f)
+        assertTrue(word.at(0, 900).bloom > 0.2f)
+        assertEquals(0f, word.at(0, word.restsAtMs).bloom, 0.001f)
     }
 
     @Test

@@ -95,7 +95,7 @@ This fork is developed for Android. The desktop and backend trees remain upstrea
 ./gradlew :app:assembleDevRelease     # minified, R8-optimised release build
 ```
 
-A signed, installable release APK is produced by the **Flow Debug APK** workflow (Actions → Run workflow). It signs with the fork's stable key so it updates over previous installs. Last.fm credentials are optional and read from `local.properties`; scrobbling stays unavailable until they are provided.
+A signed, installable release APK is produced by the **Flow Debug APK** workflow (Actions → Run workflow). It signs with the fork's stable key so it updates over previous installs. ListenBrainz scrobbling is configured in the app's account settings.
 
 ## Support
 

@@ -316,7 +316,6 @@ internal fun DesktopSettingsHost(
             )
             DesktopSettingsPage.INTEGRATIONS -> DesktopIntegrationsDialog(
                 song = song,
-                onOpenLastfm = { overlays.lastfmLogin = true },
                 onOpenListenBrainz = { overlays.listenBrainzToken = true },
                 onOpenDiscordToken = { overlays.discordToken = true },
                 onDismiss = onBack,

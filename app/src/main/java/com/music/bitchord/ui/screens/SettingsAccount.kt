@@ -39,7 +39,7 @@ internal fun AccountSettings(
         // What the row opens is the scrobbling screen, so the services it
         // signs into are worth typing at this field even though none of
         // them is named on the row itself.
-        row(accountTitle, "scrobbling", "last.fm", "listenbrainz") {
+        row(accountTitle, "scrobbling", "listenbrainz") {
             SettingsRow(
                 icon = Icons.Rounded.Person,
                 title = accountTitle,

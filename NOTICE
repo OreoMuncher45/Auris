@@ -121,3 +121,30 @@ combined into a GPLv3 work. This engine is included in early-access test
 artifacts while that gate is resolved; see OVERHAUL_PLAN.md Workstream A1.
 Do not treat the integration as cleared for a public release.
 See app/src/main/cpp/jamesdsp/NOTICE.md for scope and update notes.
+
+================================================================================
+am-lyrics — Mozilla Public License 2.0
+================================================================================
+Source:  https://github.com/binimum/am-lyrics
+License: MPL-2.0
+
+The Now Playing lyrics follow am-lyrics' Apple Music behaviour, and one file
+transcribes its source:
+
+  sharedUi/ui/player/LyricGapMotion.kt
+      Ported from am-lyrics' src/InstrumentalMotion.ts — the motion of the
+      instrumental break: the breathing scale, the dots lighting in turn, and
+      the collapse-then-pop exit. MPL-2.0 covers the individual file rather
+      than the Larger Work (its section 3.3), so this file remains available
+      under MPL-2.0 as am-lyrics requires; the rest of the app stays GPL-3.0,
+      which the licence is compatible with.
+
+      The curves are reproduced, not the implementation: am-lyrics precomputes
+      Web Animations API keyframes from CSS custom properties, this evaluates
+      the same maths per frame against LyricClock and takes the span in
+      milliseconds from the caller.
+
+Everything else taken from am-lyrics is behaviour rather than code — the
+word-sync model, the playhead rules in LyricClock.kt and the renderer in
+PlayerLyrics.kt reproduce what the library shows, worked out from its published
+builds rather than copied from them.

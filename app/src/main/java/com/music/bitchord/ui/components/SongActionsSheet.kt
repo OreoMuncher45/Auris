@@ -42,7 +42,6 @@ import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Image
-import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Radio
@@ -58,8 +57,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -107,17 +104,6 @@ import com.music.bitchord.ui.theme.rememberArtworkPalette
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
-
-/** Audio always offers conversion; the reverse direction still needs a known audio cut. */
-internal fun shouldOfferAudioVersionToggle(
-    fromPlayer: Boolean,
-    inParty: Boolean,
-    isAudioVersion: Boolean,
-    hasAlternateVersion: Boolean,
-    switching: Boolean,
-    isCurrentSong: Boolean,
-): Boolean = fromPlayer && !inParty && !switching && isCurrentSong &&
-    (isAudioVersion || hasAlternateVersion)
 
 /**
  * Long-press menu for a track, in the shape music apps normally use.
@@ -214,8 +200,8 @@ fun SongActionsSheet(
     upgradeQualityInProgress: Boolean = false,
     /**
      * Switches the playing track between its video and audio-only cuts. Null
-     * hides the row. Every current audio track can ask for a matching video;
-     * the reverse direction needs an alternate cut known to exist. See
+     * hides the row — offered only from the player, and only once an
+     * alternate cut is known to exist. See
      * [com.music.bitchord.playback.PlaybackService.smoothSwapCurrentTrackVersion].
      */
     onToggleAudioVersion: (() -> Unit)? = null,
@@ -284,10 +270,6 @@ fun SongActionsSheet(
     presentation: SongActionsPresentation = SongActionsPresentation.Menu,
 ) {
     var pickingSleepTimer by remember { mutableStateOf(false) }
-    // The dialog is its own window, so it shows over the menu wherever the
-    // menu hangs — the player's included — and the menu stays as it was.
-    var showingSongInfo by remember(song.videoId) { mutableStateOf(false) }
-    if (showingSongInfo) SongInfoDialog(song) { showingSongInfo = false }
     val glass = presentation == SongActionsPresentation.Glass
     // A menu over a page stays in the theme's colours: it floats over
     // whatever the page is, and an accent pitched against one sleeve is not
@@ -355,32 +337,27 @@ fun SongActionsSheet(
             GroupSeparator(palette)
         }
 
-        // Remove stands without an account too: a playlist imported onto this
-        // device is the listener's to edit while signed out or offline.
-        val accountRows = signedIn && !isOffline
-        if (accountRows || onRemoveFromPlaylist != null) {
-            if (accountRows) {
-                ActionRow(
-                    icon = if (liked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                    label = if (liked) stringResource(R.string.remove_from_liked) else stringResource(R.string.like),
-                    tint = if (liked) palette.accent else null,
-                    accent = palette.accent,
-                    onClick = onToggleLike,
-                )
-                ActionRow(
-                    icon = if (disliked) Icons.Rounded.ThumbDown else Icons.Rounded.ThumbDownOffAlt,
-                    label = if (disliked) stringResource(R.string.undo_dislike) else stringResource(R.string.dislike),
-                    tint = if (disliked) palette.accent else null,
-                    accent = palette.accent,
-                    onClick = onToggleDislike,
-                )
-                ActionRow(
-                    icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
-                    label = stringResource(R.string.add_to_playlist),
-                    accent = palette.accent,
-                    onClick = onAddToPlaylist,
-                )
-            }
+        if (signedIn && !isOffline) {
+            ActionRow(
+                icon = if (liked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                label = if (liked) stringResource(R.string.remove_from_liked) else stringResource(R.string.like),
+                tint = if (liked) palette.accent else null,
+                accent = palette.accent,
+                onClick = onToggleLike,
+            )
+            ActionRow(
+                icon = if (disliked) Icons.Rounded.ThumbDown else Icons.Rounded.ThumbDownOffAlt,
+                label = if (disliked) stringResource(R.string.undo_dislike) else stringResource(R.string.dislike),
+                tint = if (disliked) palette.accent else null,
+                accent = palette.accent,
+                onClick = onToggleDislike,
+            )
+            ActionRow(
+                icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
+                label = stringResource(R.string.add_to_playlist),
+                accent = palette.accent,
+                onClick = onAddToPlaylist,
+            )
             onRemoveFromPlaylist?.let {
                 ActionRow(
                     icon = Icons.Rounded.PlaylistRemove,
@@ -389,20 +366,55 @@ fun SongActionsSheet(
                     onClick = it,
                 )
             }
-            GroupSeparator(palette)
         }
+
+        // The same choice the navbar makes: this app's waves, or the stock dial.
+        val modernRadioIcon by AppSettings.modernRadioIcon.collectAsStateWithLifecycle()
+        ActionRow(
+            icon = if (modernRadioIcon) BitChordIcons.TabRadio else Icons.Rounded.Radio,
+            label = stringResource(R.string.start_radio),
+            accent = palette.accent,
+            onClick = onStartRadio,
+        )
+        // Automix analysis: what the app measured about this track and what it
+        // planned for the handoff into the next one, and the listener's own
+        // answer to both.
+        onOpenAutomix?.let {
+            ActionRow(
+                icon = Icons.Rounded.GraphicEq,
+                label = stringResource(R.string.automix_analysis_menu),
+                accent = palette.accent,
+                onClick = it,
+            )
+        }
+        if (onOpenJamesDsp != null) {
+            val on = jamesDspOn
+            ActionRow(
+                icon = Icons.Rounded.Equalizer,
+                label = stringResource(R.string.jamesdsp_menu_label),
+                value = on?.let { stringResource(if (it) R.string.on else R.string.off) },
+                accent = palette.accent,
+                onClick = onOpenJamesDsp,
+            )
+        }
+        // Radio and Automix lead this group, ahead of the break that keeps them
+        // apart from the playlist rows above rather than from the folder and
+        // library rows below.
+        GroupSeparator(palette)
 
         // The folders are on this device, not on an account, so these two rows
         // are here whether anyone is signed in or not — the account's playlists
         // are the rows above, and a folder is the answer when there is no
         // account to have a playlist on.
-        onAddToFolder?.let {
-            ActionRow(
-                icon = BitChordIcons.Plus,
-                label = stringResource(R.string.add_to_folder),
-                accent = palette.accent,
-                onClick = it,
-            )
+        if (!glass) {
+            onAddToFolder?.let {
+                ActionRow(
+                    icon = BitChordIcons.Plus,
+                    label = stringResource(R.string.add_to_folder),
+                    accent = palette.accent,
+                    onClick = it,
+                )
+            }
         }
         onRemoveFromFolder?.let {
             ActionRow(
@@ -421,64 +433,50 @@ fun SongActionsSheet(
                 onClick = it,
             )
         }
-        DownloadRow(song, palette, isOffline, onDownload)
-        onRemoveFromCache?.let {
-            ActionRow(
-                icon = Icons.Rounded.DeleteSweep,
-                label = stringResource(R.string.remove_from_cache),
-                accent = palette.accent,
-                onClick = it,
-            )
+        if (!glass) {
+            onRemoveFromCache?.let {
+                ActionRow(
+                    icon = Icons.Rounded.DeleteSweep,
+                    label = stringResource(R.string.remove_from_cache),
+                    accent = palette.accent,
+                    onClick = it,
+                )
+            }
         }
         WebDavUploadRow(song, palette, isOffline, onUploadToWebDav)
-        ActionRow(
-            icon = Icons.Rounded.Radio,
-            label = stringResource(R.string.start_radio),
-            accent = palette.accent,
-            onClick = onStartRadio,
-        )
-        ActionRow(
-            icon = Icons.AutoMirrored.Rounded.PlaylistPlay,
-            label = stringResource(R.string.play_next),
-            accent = palette.accent,
-            onClick = onPlayNext,
-        )
-        ActionRow(
-            icon = Icons.AutoMirrored.Rounded.QueueMusic,
-            label = stringResource(R.string.add_to_queue),
-            accent = palette.accent,
-            onClick = onAddToQueue,
-        )
-        when (val id = song.albumId) {
-            null -> if (resolvingLinks) {
-                LoadingActionRow(Icons.Rounded.Album, stringResource(R.string.open_album), palette)
-            }
-            else -> ActionRow(
-                Icons.Rounded.Album,
-                stringResource(R.string.open_album),
-                accent = palette.accent,
-            ) { onOpenAlbum(id) }
-        }
-        when (val id = song.artistId) {
-            null -> if (resolvingLinks) {
-                LoadingActionRow(Icons.Rounded.Person, stringResource(R.string.open_artist), palette)
-            }
-            else -> ActionRow(
-                Icons.Rounded.Person,
-                stringResource(R.string.open_artist),
-                accent = palette.accent,
-            ) { onOpenArtist(id) }
-        }
-        ActionRow(Icons.Rounded.Info, stringResource(R.string.song_info), accent = palette.accent) {
-            showingSongInfo = true
-        }
-        if (showSleepTimer) {
+        if (!glass) {
             ActionRow(
-                icon = Icons.Rounded.Bedtime,
-                label = stringResource(R.string.sleep_timer),
-                value = sleepTimerStatus(),
+                icon = Icons.AutoMirrored.Rounded.PlaylistPlay,
+                label = stringResource(R.string.play_next),
                 accent = palette.accent,
-            ) { pickingSleepTimer = true }
+                onClick = onPlayNext,
+            )
+            ActionRow(
+                icon = Icons.AutoMirrored.Rounded.QueueMusic,
+                label = stringResource(R.string.add_to_queue),
+                accent = palette.accent,
+                onClick = onAddToQueue,
+            )
+            when (val id = song.albumId) {
+                null -> if (resolvingLinks) {
+                    LoadingActionRow(Icons.Rounded.Album, stringResource(R.string.open_album), palette)
+                }
+                else -> ActionRow(
+                    Icons.Rounded.Album,
+                    stringResource(R.string.open_album),
+                    accent = palette.accent,
+                ) { onOpenAlbum(id) }
+            }
+            when (val id = song.artistId) {
+                null -> if (resolvingLinks) {
+                    LoadingActionRow(Icons.Rounded.Person, stringResource(R.string.open_artist), palette)
+                }
+                else -> ActionRow(
+                    Icons.Rounded.Person,
+                    stringResource(R.string.open_artist),
+                    accent = palette.accent,
+                ) { onOpenArtist(id) }
+            }
         }
         // Deliberately outside the online-only block below. Local files and
         // completed downloads use the same player lyric clock (including
@@ -492,63 +490,52 @@ fun SongActionsSheet(
                 onClick = it,
             )
         }
-        // Sing, Replay, Spatial and Listen Together sit together: all four
-        // are about the listening session in progress rather than the song as
-        // a library entry, and all four are player-only for that reason.
-        onOpenSing?.let {
+        if (showSleepTimer) {
             ActionRow(
-                icon = Icons.Rounded.Mic,
-                label = stringResource(R.string.sing),
-                value = singStatus(),
+                icon = Icons.Rounded.Bedtime,
+                label = stringResource(R.string.sleep_timer),
+                value = sleepTimerStatus(),
                 accent = palette.accent,
-                onClick = it,
-            )
+            ) { pickingSleepTimer = true }
         }
-        onOpenReplay?.let {
-            ActionRow(
-                icon = Icons.Rounded.History,
-                label = stringResource(R.string.your_replay),
-                accent = palette.accent,
-                onClick = it,
-            )
+        GroupSeparator(palette)
+        // Sing, Replay and Spatial belong to the library/main menus; Listen
+        // Together remains in both presentations.
+        if (!glass) {
+            onOpenSing?.let {
+                ActionRow(
+                    icon = Icons.Rounded.Mic,
+                    label = stringResource(R.string.sing),
+                    value = singStatus(),
+                    accent = palette.accent,
+                    onClick = it,
+                )
+            }
+            onOpenReplay?.let {
+                ActionRow(
+                    icon = Icons.Rounded.History,
+                    label = stringResource(R.string.your_replay),
+                    accent = palette.accent,
+                    onClick = it,
+                )
+            }
+            if (spatialAudioOn != null && onToggleSpatialAudio != null) {
+                val on = spatialAudioOn
+                ActionRow(
+                    icon = Icons.Rounded.SurroundSound,
+                    label = stringResource(R.string.spatial_audio),
+                    value = stringResource(if (on) R.string.on else R.string.off),
+                    accent = palette.accent,
+                    onClick = onToggleSpatialAudio,
+                )
+            }
         }
-        if (spatialAudioOn != null && onToggleSpatialAudio != null) {
-            val on = spatialAudioOn
-            ActionRow(
-                icon = Icons.Rounded.SurroundSound,
-                label = stringResource(R.string.spatial_audio),
-                value = stringResource(if (on) R.string.on else R.string.off),
-                accent = palette.accent,
-                onClick = onToggleSpatialAudio,
-            )
-        }
-        if (onOpenJamesDsp != null) {
-            val on = jamesDspOn
-            ActionRow(
-                icon = Icons.Rounded.Equalizer,
-                label = stringResource(R.string.jamesdsp_menu_label),
-                value = on?.let { stringResource(if (it) R.string.on else R.string.off) },
-                accent = palette.accent,
-                onClick = onOpenJamesDsp,
-            )
-        }
+        DownloadRow(song, palette, isOffline, onDownload)
         onOpenListenTogether?.let {
             ActionRow(
                 icon = Icons.Rounded.Groups,
                 label = stringResource(R.string.listen_together),
                 value = listenTogetherMembers?.toString(),
-                accent = palette.accent,
-                onClick = it,
-            )
-        }
-        // Automix analysis: what the app measured about this track and what it
-        // planned for the handoff into the next one, and the listener's own
-        // answer to both. Player-only for the same reason the four above are:
-        // it is about the track playing right now.
-        onOpenAutomix?.let {
-            ActionRow(
-                icon = Icons.Rounded.GraphicEq,
-                label = stringResource(R.string.automix_analysis_menu),
                 accent = palette.accent,
                 onClick = it,
             )
@@ -883,15 +870,6 @@ private fun SleepTimerPicker(
                 onBack()
             }
         }
-        // Under the durations because it is about them: the timer's last
-        // half-minute, not a choice of when it ends.
-        val fadeOut by AppSettings.sleepTimerFadeOut.collectAsStateWithLifecycle()
-        SleepFadeOption(
-            checked = fadeOut,
-            accent = palette.accent,
-            mutedInk = mutedInk,
-            onCheckedChange = AppSettings::setSleepTimerFadeOut,
-        )
         if (chosen != null || afterTrack) {
             ActionRow(Icons.Rounded.Close, stringResource(R.string.turn_off_timer), accent = palette.accent) {
                 SleepTimer.cancel()
@@ -931,48 +909,6 @@ private fun SleepOption(
                 modifier = Modifier.size(22.dp),
             )
         }
-    }
-}
-
-/** The fade-out switch under the sleep timer's durations, in the same row shape as [SleepOption]. */
-@Composable
-private fun SleepFadeOption(
-    checked: Boolean,
-    accent: Color,
-    mutedInk: Color,
-    onCheckedChange: (Boolean) -> Unit,
-) {
-    val ink = LocalMenuInk.current ?: MaterialTheme.colorScheme.onSurface
-    val interactive = LocalMenuInteractive.current
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(enabled = interactive) { onCheckedChange(!checked) }
-            .padding(start = 22.dp, end = 16.dp, top = 11.dp, bottom = 11.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f)) {
-            Text(
-                text = stringResource(R.string.sleep_timer_fade_out),
-                style = MaterialTheme.typography.bodyLarge,
-                color = ink,
-            )
-            Text(
-                text = stringResource(R.string.sleep_timer_fade_out_subtitle),
-                style = MaterialTheme.typography.bodyMedium,
-                color = mutedInk,
-            )
-        }
-        Spacer(Modifier.width(12.dp))
-        Switch(
-            checked = checked,
-            onCheckedChange = onCheckedChange,
-            enabled = interactive,
-            colors = SwitchDefaults.colors(
-                checkedTrackColor = accent,
-                checkedBorderColor = accent,
-            ),
-        )
     }
 }
 

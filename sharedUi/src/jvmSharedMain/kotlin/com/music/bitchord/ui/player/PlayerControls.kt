@@ -3,6 +3,11 @@ package com.music.bitchord.ui.player
 import com.music.bitchord.ui.components.menuOriginOf
 import com.music.bitchord.ui.components.rememberMenuButtonOrigin
 import com.music.bitchord.ui.components.menu.LocalMenuHost
+import com.music.bitchord.ui.components.menu.MenuRow
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Album
+import androidx.compose.material.icons.rounded.Person
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.CompositingStrategy
@@ -54,10 +59,13 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -2052,6 +2060,167 @@ internal fun ArtistCreditsMarquee(
                 Spacer(Modifier.width(MARQUEE_GAP))
                 CreditLine(segments = segments, style = style, color = color, onOpenArtist = onOpenArtist, rtl = rtl)
                 }
+            }
+        }
+    }
+}
+
+/**
+ * The player's artist line: a tap asks where to go instead of opening the
+ * artist immediately, because the same line sits under the song's album.
+ */
+@Composable
+internal fun PlayerArtistLine(
+    song: Song,
+    style: TextStyle,
+    color: Color,
+    enabled: Boolean,
+    startDelayMillis: Long,
+    onOpenAlbum: (String) -> Unit,
+    onOpenArtist: (browseId: String?, name: String) -> Unit,
+    rtl: Boolean,
+) {
+    var menuOpen by remember(song.videoId) { mutableStateOf(false) }
+    var chosenArtist by remember(song.videoId) { mutableStateOf<ArtistCredit?>(null) }
+    val credits = remember(song.artist, song.artists, song.artistId) {
+        artistCredits(song.artist, song.artists, song.artistId)
+    }
+    val menuHost = LocalMenuHost.current
+    val origin = rememberMenuButtonOrigin()
+    val latestArtist by rememberUpdatedState(chosenArtist)
+    val latestSong by rememberUpdatedState(song)
+    val latestOpenArtist by rememberUpdatedState(onOpenArtist)
+    val latestOpenAlbum by rememberUpdatedState(onOpenAlbum)
+    val artistMenu: @Composable ColumnScope.(close: () -> Unit) -> Unit = remember {
+        { close ->
+            val artist = latestArtist
+            val currentSong = latestSong
+            val ink = LocalPlayerAccent.current ?: LocalPlayerInk.current.value
+            MenuRow(
+                icon = Icons.Rounded.Person,
+                label = stringResource(Res.string.go_to_artist),
+                detail = (artist?.name ?: currentSong.artist).takeIf { it.isNotBlank() },
+                ink = ink,
+            ) {
+                artist?.let { latestOpenArtist(it.browseId, it.name) }
+                close()
+            }
+            MenuRow(
+                icon = Icons.Rounded.Album,
+                label = stringResource(Res.string.go_to_album),
+                detail = currentSong.albumName?.takeIf { it.isNotBlank() },
+                ink = ink,
+                enabled = currentSong.albumId != null,
+            ) {
+                currentSong.albumId?.let(latestOpenAlbum)
+                close()
+            }
+        }
+    }
+    DisposableEffect(menuHost) {
+        onDispose { menuHost?.closeIfShowing(artistMenu) }
+    }
+    Box(modifier = Modifier.menuOriginOf(origin)) {
+        ArtistCreditsMarquee(
+            text = song.artist,
+            credits = credits,
+            style = style,
+            color = color,
+            enabled = enabled,
+            startDelayMillis = startDelayMillis,
+            onOpenArtist = { browseId, name ->
+                chosenArtist = ArtistCredit(name = name, browseId = browseId)
+                if (menuHost != null) {
+                    menuHost.open(
+                        anchorInWindow = origin.boundsInWindow(),
+                        dark = true,
+                        fromPlayer = true,
+                        content = artistMenu,
+                    )
+                } else {
+                    menuOpen = true
+                }
+            },
+            rtl = rtl,
+        )
+        if (menuHost == null) {
+            DropdownMenu(
+                expanded = menuOpen,
+                onDismissRequest = { menuOpen = false },
+                modifier = Modifier
+                    .widthIn(min = 190.dp, max = 280.dp)
+                    .background(Color(0xFF1C1C1E), RoundedCornerShape(16.dp)),
+                containerColor = Color(0xFF1C1C1E),
+                tonalElevation = 0.dp,
+            ) {
+                val ink = LocalPlayerAccent.current ?: LocalPlayerInk.current.value
+                DropdownMenuItem(
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.Person,
+                            contentDescription = null,
+                            tint = ink,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    },
+                    text = {
+                        val artistName = (chosenArtist?.name ?: song.artist).takeIf { it.isNotBlank() }
+                        Column {
+                            Text(
+                                text = stringResource(Res.string.go_to_artist),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = ink,
+                            )
+                            if (artistName != null) {
+                                Text(
+                                    text = artistName,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = ink.copy(alpha = 0.6f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    },
+                    onClick = {
+                        menuOpen = false
+                        chosenArtist?.let { onOpenArtist(it.browseId, it.name) }
+                    },
+                )
+                DropdownMenuItem(
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.Album,
+                            contentDescription = null,
+                            tint = if (song.albumId != null) ink else ink.copy(alpha = 0.38f),
+                            modifier = Modifier.size(20.dp),
+                        )
+                    },
+                    text = {
+                        val albumName = song.albumName?.takeIf { it.isNotBlank() }
+                        Column {
+                            Text(
+                                text = stringResource(Res.string.go_to_album),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = if (song.albumId != null) ink else ink.copy(alpha = 0.38f),
+                            )
+                            if (albumName != null) {
+                                Text(
+                                    text = albumName,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = (if (song.albumId != null) ink else ink.copy(alpha = 0.38f)).copy(alpha = 0.6f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    },
+                    enabled = song.albumId != null,
+                    onClick = {
+                        menuOpen = false
+                        song.albumId?.let(onOpenAlbum)
+                    },
+                )
             }
         }
     }
