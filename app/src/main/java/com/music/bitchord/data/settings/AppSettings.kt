@@ -3378,7 +3378,18 @@ object AppSettings {
         KEY_LAST_VERSION_CODE,
         // Which stretch of this phone's listening the Replay was left on.
         KEY_REPLAY_PERIOD,
+        // Whether this install's BitChord AutoMix leftovers are gone: a backup
+        // from another phone would otherwise skip clearing them here.
+        com.music.bitchord.playback.smart.BitChordEngineLeftovers.KEY_DONE,
     )
+
+    /**
+     * Clears what BitChord's AutoMix engine left on this install, once; see
+     * [com.music.bitchord.playback.smart.BitChordEngineLeftovers]. File work:
+     * call it off the main thread, after [init].
+     */
+    fun clearBitChordEngineLeftovers(filesDir: java.io.File): Boolean =
+        com.music.bitchord.playback.smart.BitChordEngineLeftovers.run(prefs, filesDir)
 
     const val DEFAULT_CACHE_LIMIT_BYTES = 512L * 1024 * 1024
     const val MAX_CACHE_LIMIT_BYTES = 10L * 1024 * 1024 * 1024

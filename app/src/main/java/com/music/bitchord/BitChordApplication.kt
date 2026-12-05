@@ -260,6 +260,9 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory {
             backgroundScope().launch { Innertube.ensureSessionScope() }
         }
         AppSettings.init(this, authStore)
+        // Once per install that ran a build with BitChord's AutoMix engine:
+        // its beat model and analysis store are no longer read by anything.
+        backgroundScope().launch { AppSettings.clearBitChordEngineLeftovers(filesDir) }
         com.music.bitchord.data.settings.MediaProgress.init(this)
         com.music.bitchord.data.settings.PodcastLibrary.init(this)
         // Before anything resolves a track: an addon with `checkValidLossless`
