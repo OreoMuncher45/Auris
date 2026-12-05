@@ -122,13 +122,6 @@ data class TrackAnalysis(
      * renditions of one length can still have their beats in different places.
      */
     val measuredOn: String? = null,
-    /**
-     * Measured while AutoMix's models were not on disk: [bpm] and the grids are
-     * DSP estimates. Such a result is never persisted and is dropped once the
-     * models are ready, so while it stands the pair plans as a plain crossfade
-     * (see [assessTransitionTier]).
-     */
-    val modelless: Boolean = false,
 ) {
     /**
      * Whether this analysis actually describes a track, as opposed to standing

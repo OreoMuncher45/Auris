@@ -32,30 +32,6 @@ float Envelope::at(double time) const {
   return float(v0 + (v1 - v0) * f);
 }
 
-bool Envelope::bendsWithin(double from, double to) const {
-  for (double t : times) {
-    if (t > from && t < to) return true;
-  }
-  return false;
-}
-
-void spanGains(const Envelope& gain, double firstFrame, int count, double sampleRate, float* out) {
-  if (count <= 0) return;
-  if (gain.empty()) {
-    std::fill(out, out + count, 1.f);
-    return;
-  }
-  const double t0 = firstFrame / sampleRate;
-  const double t1 = (firstFrame + count) / sampleRate;
-  if (gain.bendsWithin(t0, t1)) {
-    // Rare (a handful of breakpoints over a whole mix): exact at every sample.
-    for (int i = 0; i < count; ++i) out[i] = gain.at((firstFrame + i) / sampleRate);
-    return;
-  }
-  const float g0 = gain.at(t0), g1 = gain.at(t1);
-  for (int i = 0; i < count; ++i) out[i] = g0 + (g1 - g0) * (float(i) / count);
-}
-
 void Biquad::lowShelf(double sampleRate, double frequency, double gainDb) {
   // RBJ cookbook, shelf slope 1: the Web Audio lowshelf the web player's EQ uses.
   const double a = std::pow(10.0, gainDb / 40.0);
@@ -303,11 +279,11 @@ void Renderer::renderDeck(Deck& deck, int64_t frame, int frames) {
         }
       }
     }
-    float gains[kControlFrames];
-    spanGains(deck.gain, double(frame + at), count, sr, gains);
+    const float g0 = deck.gain.empty() ? 1.f : deck.gain.at(t0);
+    const float g1 = deck.gain.empty() ? 1.f : deck.gain.at(t1);
     for (int i = 0; i < count; ++i) {
       const int n = at + i;
-      float g = gains[i] * deck.level;
+      float g = (g0 + (g1 - g0) * (float(i) / count)) * deck.level;
       if (fadeAt >= 0) {
         const double heard = heardStart + (heardEnd - heardStart) * (double(n) / frames);
         const double fade = std::clamp((fadeAt + fadeSamples - heard) / fadeSamples, 0.0, 1.0);

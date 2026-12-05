@@ -38,14 +38,4 @@ class TransitionTierTest {
         val same = track(0.9).copy(headBeats = BeatSide(emptyList(), emptyList(), 240.0, 0.9))
         assertEquals(TransitionTier.BEATMATCHED, assessTransitionTier(track(0.9), same).tier)
     }
-
-    @Test
-    fun anAnalysisMeasuredWithTheModelsIsPlainOnceTheyAreGone() {
-        // Model-backed (not flagged modelless): it was measured before the models were deleted.
-        val measured = track(0.9)
-        assertEquals(TransitionTier.BEATMATCHED, assessTransitionTier(measured, measured).tier)
-        val verdict = assessTransitionTier(measured, measured, modelsReady = false)
-        assertEquals(TransitionTier.PLAIN_CROSSFADE, verdict.tier)
-        assertEquals(listOf("models-missing"), verdict.reasons)
-    }
 }

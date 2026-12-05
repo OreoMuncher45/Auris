@@ -172,10 +172,6 @@ object LoopMix {
         why: StringBuilder? = null,
     ): Plan? {
         if (outVideo || inVideo) return null.also { why?.append("a music video") }
-        // Analysed without the beat models (deleted mid-analysis, or never
-        // there): a cached session's grid may still look trusted, but such a
-        // pair only ever gets the plain crossfade.
-        if (out.modelless || inn.modelless) return null.also { why?.append("models missing") }
         // A loop mix beat-matches, so it needs the same trusted grid the blend does:
         // the trust of the grid each loop is actually cut on (see [cutGridConfidence]).
         if (cutGridConfidence(out.tailBeats, out.beatConfidence) < MIN_BEATMATCH_CONFIDENCE) {

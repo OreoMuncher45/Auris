@@ -443,13 +443,8 @@ class AnalysisStore(
          * 4: the vocal mask keeps each sample on its side of the active
          * threshold ([roundKeepingSide]); a schema-3 entry may hold 0.25 for a
          * clear 0.2496, which would read as sung.
-         * 5: earlier builds with the models downloaded on first use saved
-         * results measured before the models arrived (a DSP-only grid and
-         * vocal mask) as if they were final. Nothing marks those entries — a
-         * schema-4 one may be such a result — so every older entry is
-         * measured again on its next request.
          */
-        const val SCHEMA_VERSION = 5
+        const val SCHEMA_VERSION = 4
 
         /** A few thousand tracks' worth, at tens of kilobytes each. */
         const val MAX_ENTRIES = 2_000

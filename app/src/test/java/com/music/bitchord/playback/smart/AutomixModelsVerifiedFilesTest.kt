@@ -6,7 +6,6 @@ import java.security.MessageDigest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -86,20 +85,5 @@ class AutomixModelsVerifiedFilesTest {
         cache.clear()
         assertTrue(cache.matches(file, 64, sha256(bytes)))
         assertEquals(2, hashes)
-    }
-
-    @Test
-    fun whatIsKnownNeverReadsTheFile() {
-        val bytes = ByteArray(1024) { it.toByte() }
-        val file = model(bytes)
-        var reads = 0
-        val files = VerifiedFiles { reads++; sha256(bytes) }
-        // Not checked yet: unknown, and nothing read to find out.
-        assertNull(files.known(file, bytes.size.toLong(), sha256(bytes)))
-        assertEquals(false, files.known(file, bytes.size + 1L, sha256(bytes)))
-        assertEquals(0, reads)
-        assertTrue(files.matches(file, bytes.size.toLong(), sha256(bytes)))
-        assertEquals(true, files.known(file, bytes.size.toLong(), sha256(bytes)))
-        assertEquals(1, reads)
     }
 }

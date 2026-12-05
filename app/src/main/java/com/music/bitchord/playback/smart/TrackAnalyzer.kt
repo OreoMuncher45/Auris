@@ -66,23 +66,9 @@ import java.util.Locale
 @UnstableApi
 class TrackAnalyzer(private val context: Context, private val cache: AudioCache) {
 
-    // Downloaded on first use by [AutomixModels]. Until both arrive these
-    // throw, and the trackers answer with no evidence.
-    /**
-     * Sessions that could not be opened, ever. A model can go and come back
-     * between [AutomixModels.path] and the tracker opening it; both readiness
-     * readings then agree, but the pass ran without it. A pass that saw this
-     * move is classified as model-less ([withModels]).
-     */
-    private val modelOpenFailures = java.util.concurrent.atomic.AtomicInteger()
-
-    /**
-     * The vocal model's failures, counted apart: the beat grid comes from the
-     * beat model alone, so a vocal failure costs the pass its vocal mask (and
-     * its place in the store), not its beat match.
-     */
-    private val vocalOpenFailures = java.util.concurrent.atomic.AtomicInteger()
-
+    // Bundled in the APK for now, or downloaded behind the one switch in
+    // [AutomixModels]. Until a downloaded one arrives these throw, and the
+    // trackers answer with no evidence.
     private val tracker = BeatTracker(
         modelPath = {
             java.io.File(context.filesDir, BeatTracker.RETIRED_MODEL_ASSET).delete()
@@ -92,7 +78,6 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
             AutomixModels.path(AutomixModels.BEAT)
         },
         inferenceThreads = { AppSettings.automixPerformanceMode.value.inferenceThreads },
-        onUnavailable = { modelOpenFailures.incrementAndGet() },
     )
     private val vocals = VocalTracker(
         modelPath = {
@@ -100,7 +85,6 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
             AutomixModels.path(AutomixModels.VOCALS)
         },
         inferenceThreads = { AppSettings.automixPerformanceMode.value.inferenceThreads },
-        onUnavailable = { vocalOpenFailures.incrementAndGet() },
     )
 
     init {
@@ -260,11 +244,9 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
             restoreAttempted.remove(trackId)
             provisional.remove(trackId)
             measuredCopies.remove(trackId)
-            // A model-less result was never stored, so nothing restores it;
-            // its record goes with it rather than pinning its curves in memory.
-            modelless.release(trackId, headAttempts) { results[it] }
-            // A head result measured with the models gives its prefix claim
-            // back too, so the same prefix can rebuild it.
+            // An evicted head result gives its prefix claim back (only that
+            // exact claim), or the unchanged prefix that produced it would have
+            // to grow before the head pass may rebuild it.
             headClaims.release(trackId, headAttempts)
         }
     }
@@ -275,18 +257,10 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
      * video share its copy, and a claim on the copy alone kept the second row
      * from measuring a prefix only the first could use the result of.
      */
-    private fun attemptKey(trackId: String, renditionKey: String): String = headAttemptKey(trackId, renditionKey)
+    private fun attemptKey(trackId: String, renditionKey: String): String = "$trackId|$renditionKey"
 
     /** The head claim each published head result was measured under. */
     private val headClaims = HeadClaims()
-
-    /**
-     * This result as planning should see one measured without the models: its
-     * grid is a DSP estimate, and AutoMix without its models plays plain
-     * crossfades ([TrackAnalysis.modelless]), so it never clears the beat-match bar.
-     */
-    private fun TrackAnalysis.withoutBeatMatch(): TrackAnalysis =
-        copy(beatConfidence = minOf(beatConfidence, MODELLESS_CONFIDENCE), modelless = true)
     private val running = ConcurrentHashMap.newKeySet<String>()
     private val sourceAnalysisUris = ConcurrentHashMap<String, Uri>()
 
@@ -405,14 +379,6 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
      */
     private val discarded = ConcurrentHashMap<String, Int>()
 
-    /**
-     * Whole-track results measured while the models were not on disk yet: DSP
-     * estimates only. Never persisted, and dropped — along with their copy in
-     * [triedRenditions] — once [AutomixModels] reports them ready, so each
-     * such track is measured again the next time it is asked for.
-     */
-    private val modelless = ModellessResults()
-
     private fun discardsOf(key: String): Int = discarded[key] ?: 0
 
     private val executor = Executors.newSingleThreadExecutor { runnable ->
@@ -495,13 +461,12 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
      * Only a grid measured on the same copy is carried over: grids from two
      * renditions are not interchangeable, even at one length.
      */
-    private fun keepHeadGrid(trackId: String, whole: TrackAnalysis, measuredOn: String?): TrackAnalysis =
-        withCarriedHead(
-            whole,
-            cachedHead = results[trackId],
-            provisional = trackId in provisional,
-            sameCopy = measuredOn != null && measuredCopies[trackId] == measuredOn,
-        )
+    private fun keepHeadGrid(trackId: String, whole: TrackAnalysis, measuredOn: String?): TrackAnalysis {
+        if (whole.headBeats != null || trackId !in provisional) return whole
+        val head = results[trackId]?.headBeats ?: return whole
+        if (measuredOn == null || measuredCopies[trackId] != measuredOn) return whole
+        return whole.copy(headBeats = head)
+    }
 
     /**
      * Remembers which copy a restored result was measured on, if it is the
@@ -559,29 +524,6 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
         // mix. See [stopped].
         if (stopped) return
         if (trackId in running) return
-        // Cheap enough for every tick: an empty-map check, then a StateFlow
-        // read. Dropping only makes the tracks unmeasured; each is re-analysed
-        // when it is next requested, so the usual demand limits apply.
-        // Readiness, not the row's state: an intact pair a failed Delete left is
-        // usable while the row still reports the Delete.
-        // The lock only when something could go: results a model failed on in
-        // the current generation stay, and must not cost a lock every tick.
-        val outside = AutomixModels.readiness()
-        if (outside.ready && modelless.hasDroppable(outside.generation)) {
-            // Under the publish guard: a replacement published between the
-            // removal and the provisional clear would lose its mark. The
-            // generation is read again under it, so a model-failed result
-            // published in a newer one is never swept with an older reading.
-            synchronized(publishing) {
-                val readiness = AutomixModels.readiness()
-                if (readiness.ready) {
-                    modelless.drop(
-                        results, triedRenditions, measuredCopies, provisional, headAttempts, incompleteRetries,
-                        generation = readiness.generation,
-                    )
-                }
-            }
-        }
         // A track measured in an earlier session costs nothing to restore, so
         // only the work below waits for the phone to cool. Queued before the
         // cache is even consulted, and before a source-backed track's catalogue
@@ -741,7 +683,6 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
                     // new grid with the old copy's key or the other way round.
                     val whole = outcome.analysis?.let { keepHeadGrid(trackId, it, measuredOn) }
                         ?.copy(measuredOn = measuredOn)
-                        ?.let { if (outcome.withoutModels && !outcome.keepsBeatMatch) it.withoutBeatMatch() else it }
                     if (whole != null) {
                         // The release check and the publish are one step that
                         // release() also takes, so nothing is published once it
@@ -776,15 +717,6 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
                         // would freeze a deliberately partial answer in place of
                         // the complete one that supersedes it minutes later.
                         // Not a deliberately partial answer: see [WholeTrack.persist].
-                        // Without the files: redone once they are ready. A model
-                        // that failed on intact files: redone in the next model
-                        // generation (a delete, a loss, a new download), not on
-                        // every request in this one.
-                        if (outcome.withoutModels) {
-                            modelless.record(trackId, whole, measuredOn, outcome.failedIn)
-                        } else {
-                            modelless.forget(trackId)
-                        }
                         // Not stored while it was measured off a fallback during a
                         // failed search's backoff: restored after a restart it
                         // would look settled, and the search would never run
@@ -822,44 +754,15 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
                     // Marked before it is published, so a reader on the playback
                     // thread can never see a provisional result that is not
                     // flagged as one.
-                    // Read on both sides, as in [analyze]: a head measured
-                    // without the beat model is a DSP estimate that must give
-                    // way to a model pass on the same bytes once they arrive.
-                    val modelsBefore = modelReadiness()
-                    val opensBefore = modelOpenFailures.get()
-                    val vocalOpensBefore = vocalOpenFailures.get()
                     val head = analyzeHead(trackId, analysisUri, durationSeconds, headRendition!!, playingUri = uri)
                     if (head != null) {
-                        // Classified before the lock: it may read a model file
-                        // that changed, and a playback request waits on the lock.
-                        val models = passModels(modelsBefore, opensBefore, vocalOpensBefore)
-                        // The beat model ran: a vocal failure alone keeps the grid's beat match.
-                        val beatModel = models == PassModels.WITH || models == PassModels.VOCAL_FAILED
                         synchronized(publishing) {
                             if (released) return@execute
                             provisional.add(trackId)
                             measuredCopies[trackId] = headRendition.key
-                            // The very object published, so the model-less record's
-                            // identity check matches what the cache holds.
-                            val published = head.copy(measuredOn = headRendition.key)
-                                .let { if (beatModel) it else it.withoutBeatMatch() }
                             // Its claim, so an eviction can hand it back: see [forget].
                             headClaims.record(trackId, attemptKey(trackId, headRendition.key), headRendition.cachedPrefix)
-                            remember(trackId, published)
-                            // Redone once the models arrive when it ran without them;
-                            // one a model failed on (to open or to run) in the next
-                            // model generation, not on every request in this one.
-                            when (models) {
-                                PassModels.WITHOUT_FILES ->
-                                    modelless.recordHead(trackId, published, headRendition.key, headRendition.cachedPrefix)
-                                PassModels.MODEL_FAILED, PassModels.VOCAL_FAILED ->
-                                    modelless.recordHead(
-                                        trackId, published, headRendition.key, headRendition.cachedPrefix,
-                                        // The generation the pass was classified in.
-                                        failedIn = modelsBefore.generation,
-                                    )
-                                PassModels.WITH -> modelless.forget(trackId)
-                            }
+                            remember(trackId, head.copy(measuredOn = headRendition.key))
                         }
                     } else if (stopped) {
                         // Given up for the player (or a party), not failed: the
@@ -1433,24 +1336,6 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
          * in place of the complete answer a later session can still get.
          */
         val persist: Boolean = true,
-        /**
-         * Pass 2 ran without the models on disk, so the grid and vocal mask are
-         * DSP estimates. Never persisted; see [modelless].
-         */
-        val withoutModels: Boolean = false,
-        /**
-         * With [withoutModels]: the files were missing or changed, so it is redone
-         * as soon as they are ready. Not when a model failed to open or run on
-         * intact files, which would only fail again on every request.
-         */
-        val redoWhenReady: Boolean = false,
-        /**
-         * A model failed on intact files: the generation the pass was classified
-         * in (not the one when it is published, which a new pair may have moved).
-         */
-        val failedIn: Int? = null,
-        /** With [withoutModels]: only the vocal model failed, so the beat model's grid keeps its beat match. */
-        val keepsBeatMatch: Boolean = false,
         /** A window of the model pass ran out of memory: the result lacks what it would have measured. */
         val incomplete: Boolean = false,
     )
@@ -1677,11 +1562,6 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
         // here is a whole extra pass of both models.
         val headEnd = minOf(effectiveDuration, HEAD_MODEL_WINDOWS * span - (HEAD_MODEL_WINDOWS - 1) * WINDOW_OVERLAP_SECONDS)
         val tailStart = max(0.0, effectiveDuration - (TAIL_MODEL_WINDOWS * span - (TAIL_MODEL_WINDOWS - 1) * WINDOW_OVERLAP_SECONDS))
-        // Read before and after the windows: models that arrive or go mid-pass
-        // leave some windows without them.
-        val modelsBefore = modelReadiness()
-        val opensBefore = modelOpenFailures.get()
-        val vocalOpensBefore = vocalOpenFailures.get()
         val regions = ArrayList<Region>()
         // Latched, like Pass 1's: [stopped] clears again once the player has the
         // codec back, so read afterwards it can say "not stopped" about a window
@@ -1707,14 +1587,6 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
             window?.let(regions::add)
         }
         if (abort.poll()) return interrupted()
-        // A delete and a fresh download inside the pass read as ready on both
-        // sides; the generation says the windows between ran without them.
-        val models = passModels(modelsBefore, opensBefore, vocalOpensBefore)
-        val withoutModels = models != PassModels.WITH
-        val keepsBeatMatch = models == PassModels.VOCAL_FAILED
-        val redoWhenReady = models == PassModels.WITHOUT_FILES
-        // A failure needs the same generation before and after the pass.
-        val failedIn = if (models == PassModels.MODEL_FAILED || models == PassModels.VOCAL_FAILED) modelsBefore.generation else null
 
         val beats = seamBeats(regions)
         val headSide = beatSide(beats, 0.0, headEnd)
@@ -1734,11 +1606,7 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
             // when the windows ran and found no beats.
             val grid = leading ?: return WholeTrack(
                 empty(trackId, effectiveDuration),
-                persist = !outOfMemory && !windowOutOfMemory && !withoutModels,
-                withoutModels = withoutModels,
-                redoWhenReady = redoWhenReady,
-                failedIn = failedIn,
-                keepsBeatMatch = keepsBeatMatch,
+                persist = !outOfMemory && !windowOutOfMemory,
                 incomplete = windowOutOfMemory,
             )
             Log.d(TAG, "Analysed $trackId head and tail only: bpm=${grid.bpm} conf=${grid.beatConfidence}")
@@ -1761,11 +1629,7 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
                 // Nor after a window ran out of memory: what it would have
                 // measured is missing, and a later session with more room can
                 // still answer in full. Kept for this session meanwhile.
-                persist = !outOfMemory && !windowOutOfMemory && !withoutModels,
-                withoutModels = withoutModels,
-                redoWhenReady = redoWhenReady,
-                failedIn = failedIn,
-                keepsBeatMatch = keepsBeatMatch,
+                persist = !outOfMemory && !windowOutOfMemory,
                 incomplete = windowOutOfMemory,
             )
         }
@@ -1830,41 +1694,9 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
                 vocalWindows = regions.mapNotNull { it.vocalWindow },
                 levelWindows = regions.mapNotNull { it.levelWindow },
             ),
-            persist = !windowOutOfMemory && !withoutModels,
-            withoutModels = withoutModels,
-            redoWhenReady = redoWhenReady,
-            failedIn = failedIn,
-            keepsBeatMatch = keepsBeatMatch,
+            persist = !windowOutOfMemory,
             incomplete = windowOutOfMemory,
         )
-    }
-
-    /**
-     * Whether a pass that read [before] and [opensBefore] when it started ran
-     * with the models throughout: ready at both ends in the same generation,
-     * and no model session failed to open while it ran.
-     */
-    private fun passModels(before: AutomixModels.Readiness, opensBefore: Int, vocalOpensBefore: Int): PassModels =
-        classifyPass(
-            before, confirmedModelReadiness(), opensBefore, modelOpenFailures.get(),
-            vocalFailuresBefore = vocalOpensBefore, vocalFailuresAfter = vocalOpenFailures.get(),
-        )
-
-    /**
-     * The reading a finished pass is classified by: the pair checked on disk
-     * first, so a model that went after its tracker's [AutomixModels.path]
-     * counts as a loss here rather than passing for the models' own result.
-     */
-    private fun confirmedModelReadiness(): AutomixModels.Readiness {
-        AutomixModels.install(context)
-        return AutomixModels.confirmedReadiness()
-    }
-
-    /** Readiness and generation read as one, so a Delete cannot land between them. */
-    private fun modelReadiness(): AutomixModels.Readiness {
-        // Settles the state on first use; a no-op once the app has done it.
-        AutomixModels.install(context)
-        return AutomixModels.readiness()
     }
 
     /**
@@ -2411,7 +2243,6 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
         wrongLength.clear()
         triedRenditions.clear()
         discarded.clear()
-        modelless.clear()
         tracker.release()
         vocals.release()
     }
@@ -2427,9 +2258,6 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
 
         /** Failed searches after which a source track is measured on its own audio. */
         const val SOURCE_SEARCH_ATTEMPTS = 3
-
-        /** Where a model-less result's confidence is capped: under [MIN_BEATMATCH_CONFIDENCE]. */
-        const val MODELLESS_CONFIDENCE = MIN_BEATMATCH_CONFIDENCE - 0.05
 
         /** How much shorter than asked a window on a partial copy may decode before it counts as missing bytes. */
         const val PARTIAL_WINDOW_SLACK_SECONDS = 1.0
@@ -2556,182 +2384,6 @@ internal fun mergeVocalMasks(
         }
     }
     return merged.toList()
-}
-
-/**
- * Results measured without the models, with the copy each was read from, so
- * both can be forgotten once the models arrive. See [TrackAnalyzer.request].
- */
-/**
- * The [TrackAnalyzer] head-attempt key for [trackId]'s attempts on the copy
- * [renditionKey]: per track as well as per copy, since two source rows can
- * share one matched YouTube copy.
- */
-internal fun headAttemptKey(trackId: String, renditionKey: String): String = "$trackId|$renditionKey"
-
-internal class ModellessResults {
-    /**
-     * [headPrefix] is set for a head result: the prefix [TrackAnalyzer]'s head claim holds.
-     * [replacedHead] is the claim (attempt key, prefix) of a model-less head result this
-     * one replaced: given back with it, or that head stays claimed once both are gone.
-     * [failedIn] is set for a result a model failed on (intact files, but a session
-     * would not open or run): the model generation it failed in. It is not redone
-     * while that generation stands, which would only fail again on every request,
-     * but is once the pair is deleted, lost or downloaded anew.
-     */
-    private class Entry(
-        val analysis: TrackAnalysis,
-        val copyKey: String?,
-        val headPrefix: Long? = null,
-        val replacedHead: Pair<String, Long>? = null,
-        val failedIn: Int? = null,
-    )
-
-    private val entries = ConcurrentHashMap<String, Entry>()
-
-    fun isEmpty(): Boolean = entries.isEmpty()
-
-    /** Whether [drop] in [generation] would take anything: all but results a model failed on in it. */
-    fun hasDroppable(generation: Int): Boolean = entries.values.any { it.failedIn != generation }
-
-    fun record(trackId: String, analysis: TrackAnalysis, copyKey: String?, failedIn: Int? = null) {
-        entries.compute(trackId) { _, old ->
-            // A model-less head result replaced by this whole-track one hands
-            // its claim on: given back when this one goes.
-            val head = old?.let { prior ->
-                if (prior.headPrefix != null && prior.copyKey != null) {
-                    headAttemptKey(trackId, prior.copyKey) to prior.headPrefix
-                } else {
-                    prior.replacedHead
-                }
-            }
-            Entry(analysis, copyKey, replacedHead = head, failedIn = failedIn)
-        }
-    }
-
-    /** A provisional head result read off [copyKey]'s first [prefix] bytes. */
-    fun recordHead(trackId: String, analysis: TrackAnalysis, copyKey: String, prefix: Long, failedIn: Int? = null) {
-        entries[trackId] = Entry(analysis, copyKey, prefix, failedIn = failedIn)
-    }
-
-    fun forget(trackId: String) {
-        entries.remove(trackId)
-    }
-
-    /**
-     * Forgets [trackId]'s record once [cached] no longer holds the result it
-     * describes: after an eviction. A newer record whose result is still
-     * cached is kept.
-     */
-    fun release(
-        trackId: String,
-        headAttempts: MutableMap<String, Long>? = null,
-        cached: (String) -> TrackAnalysis?,
-    ) {
-        entries.computeIfPresent(trackId) { _, entry ->
-            if (cached(trackId) === entry.analysis) return@computeIfPresent entry
-            // An evicted head result gives its prefix claim back too (only that
-            // exact claim, never a newer one), or the unchanged prefix that
-            // produced it would have to grow before it may be tried again.
-            if (entry.headPrefix != null && entry.copyKey != null) {
-                headAttempts?.remove(headAttemptKey(trackId, entry.copyKey), entry.headPrefix)
-            }
-            entry.replacedHead?.let { (key, prefix) -> headAttempts?.remove(key, prefix) }
-            null
-        }
-    }
-
-    fun clear() = entries.clear()
-
-    /**
-     * Removes each recorded result from [results], leaving alone anything that
-     * has since been replaced. A whole-track result also gives up its copy in
-     * [tried] and [measured]; a head result gives up its [provisional] mark,
-     * its copy in [measured] and its claim in [headAttempts], so the same
-     * prefix gets one more attempt without having to grow.
-     */
-    fun drop(
-        results: AnalysisResultCache,
-        tried: MutableSet<String>,
-        measured: MutableMap<String, String>,
-        provisional: MutableSet<String>,
-        headAttempts: MutableMap<String, Long>,
-        /**
-         * The incomplete-window retries spent: a model-less result's go with it,
-         * so the first pass with the models gets the whole budget. A newer
-         * result the identity check leaves in place keeps its count.
-         */
-        retries: MutableMap<String, Int> = mutableMapOf(),
-        /** The model generation now: a result a model failed on in this one stays. */
-        generation: Int? = null,
-    ) {
-        for ((trackId, entry) in entries) {
-            if (entry.failedIn != null && entry.failedIn == generation) continue
-            if (!entries.remove(trackId, entry)) continue
-            if (!results.remove(trackId, entry.analysis)) continue
-            retries.remove(trackId)
-            // Whatever kind of result it was, the provisional mark went with
-            // it: a whole-track result can carry one too.
-            provisional.remove(trackId)
-            // And a model-less head result it replaced gives its claim back.
-            entry.replacedHead?.let { (key, prefix) -> headAttempts.remove(key, prefix) }
-            val key = entry.copyKey ?: continue
-            measured.remove(trackId, key)
-            if (entry.headPrefix != null) {
-                headAttempts.remove(headAttemptKey(trackId, key), entry.headPrefix)
-            } else {
-                tried.remove(key)
-            }
-        }
-    }
-}
-
-/** How a pass stood with the models; see [classifyPass]. */
-internal enum class PassModels {
-    WITH,
-    /** Not ready at one end, or a new generation: redone once the models are ready. */
-    WITHOUT_FILES,
-    /** The files were there, but the beat model would not open or its inference threw. */
-    MODEL_FAILED,
-    /**
-     * Only the vocal model failed: the grid is the beat model's and keeps its
-     * beat match, but the vocal mask is the DSP estimate, so it is not stored
-     * and is redone in the next model generation, like [MODEL_FAILED].
-     */
-    VOCAL_FAILED,
-}
-
-/**
- * How a pass ran: with the models (ready when it started and still, in the
- * same generation, and no model failure in between), without the files, or
- * with a model that failed on intact files (including one that went and came
- * back between `path()` and its open).
- */
-internal fun classifyPass(
-    before: AutomixModels.Readiness,
-    after: AutomixModels.Readiness,
-    failuresBefore: Int,
-    failuresAfter: Int,
-    vocalFailuresBefore: Int = 0,
-    vocalFailuresAfter: Int = vocalFailuresBefore,
-): PassModels = when {
-    !(before.ready && after == before) -> PassModels.WITHOUT_FILES
-    failuresAfter != failuresBefore -> PassModels.MODEL_FAILED
-    vocalFailuresAfter != vocalFailuresBefore -> PassModels.VOCAL_FAILED
-    else -> PassModels.WITH
-}
-
-/**
- * [whole] with the opening grid a provisional head left on the same copy, when
- * the whole pass found none of its own. Never one from a model-less head: its
- * grid was measured without the models, and carried into a model-backed result
- * it would be saved as if it were the models' own.
- */
-internal fun withCarriedHead(whole: TrackAnalysis, cachedHead: TrackAnalysis?, provisional: Boolean, sameCopy: Boolean): TrackAnalysis {
-    if (whole.headBeats != null || !provisional || !sameCopy) return whole
-    if (cachedHead == null || cachedHead.modelless) return whole
-    val head = cachedHead.headBeats ?: return whole
-    return whole.copy(headBeats = head)
 }
 
 /**
