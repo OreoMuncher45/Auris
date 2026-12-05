@@ -1,5 +1,6 @@
 <resources>
     <string name="app_name">Auris</string>
+    <string name="automix_analysis_menu">Automix analizi</string>
     <string name="playback_channel_name">Şu an çalıyor</string>
     <string name="download_channel_name">İndirmeler</string>
     <string name="download_channel_description">Müzik klasörüne kaydedilen şarkılar</string>
@@ -1612,20 +1613,6 @@
     <string name="download_liked_songs_subtitle">Beğendiğin müzikleri ve bundan sonra beğendiğin her şarkıyı indirir</string>
     <string name="show_best_part">Best Part düğmesi</string>
     <string name="show_best_part_subtitle">Şarkının en iyi kısmına atla: en çok tekrar dinlenen kısım ya da nakarat</string>
-    <string name="automix_art_transition">Art transition</string>
-    <string name="automix_art_transition_subtitle">Smoothly blends cover art between tracks during AutoMix, in portrait.</string>
-    <string name="automix_mini_art_transition">Mini-player art transition</string>
-    <string name="automix_mini_art_transition_subtitle">Shows artwork transitions in the mini-player during AutoMix.</string>
-    <string name="automix_model">Automix modeli</string>
-    <string name="automix_models_downloading">Automix indiriliyor (%1$d MB)… %2$d%%. Bitene kadar şarkılar normal geçişle değişir.</string>
-    <string name="automix_model_missing">İndirilmedi. Automix açıldığında indirir ya da şimdi indirin.</string>
-    <string name="automix_model_download">İndir (%1$d MB)</string>
-    <string name="automix_model_ready">İndirildi, bu cihazda %1$d MB kullanıyor.</string>
-    <string name="automix_models_failed">Model indirilemedi. Bağlantınızı kontrol edip tekrar deneyin.</string>
-    <string name="automix_model_delete_failed">Modelin tamamı silinemedi. Bir kısmı hâlâ yer kaplıyor; tekrar dene.</string>
-    <string name="automix_model_delete_busy">Model indirilirken silinemez. İndirme bitince tekrar dene.</string>
-    <string name="automix_model_delete_title">Automix modeli silinsin mi?</string>
-    <string name="automix_model_delete_warning">Bu işlem %1$d MB yer açar ve Automix\'i kapatır. Automix yeniden açıldığında model tekrar indirilir.</string>
     <string name="addon_backup_header">Backup</string>
     <string name="addon_backup_footer">Addons, extensions, their settings and sign-ins, in one file locked with a password you choose. Keep it to restore everything after a reinstall.</string>
     <string name="export_addons">Export add-ons</string>

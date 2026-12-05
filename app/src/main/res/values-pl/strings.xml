@@ -1,6 +1,7 @@
 <?xml version='1.0' encoding='utf-8'?>
 <resources>
     <string name="app_name">Auris</string>
+    <string name="automix_analysis_menu">Analiza Automix</string>
     <string name="playback_channel_name">Teraz gra</string>
     <string name="download_channel_name">Pobrane</string>
     <string name="download_channel_description">Utwory są zapisywane do folderu Muzyka</string>
@@ -1695,20 +1696,6 @@
     <string name="download_liked_songs_subtitle">Pobiera Twoje polubione utwory i każdy utwór, który polubisz od teraz</string>
     <string name="show_best_part">Przycisk Best Part</string>
     <string name="show_best_part_subtitle">Przejdź do najlepszego fragmentu utworu: najczęściej odtwarzanego lub refrenu</string>
-    <string name="automix_art_transition">Art transition</string>
-    <string name="automix_art_transition_subtitle">Smoothly blends cover art between tracks during AutoMix, in portrait.</string>
-    <string name="automix_mini_art_transition">Mini-player art transition</string>
-    <string name="automix_mini_art_transition_subtitle">Shows artwork transitions in the mini-player during AutoMix.</string>
-    <string name="automix_model">Model Automix</string>
-    <string name="automix_models_downloading">Pobieranie Automix (%1$d MB)… %2$d%%. Do końca utwory przechodzą zwykłym przenikaniem.</string>
-    <string name="automix_model_missing">Nie pobrano. Automix pobierze go po włączeniu albo pobierz go teraz.</string>
-    <string name="automix_model_download">Pobierz (%1$d MB)</string>
-    <string name="automix_model_ready">Pobrano, zajmuje %1$d MB na tym urządzeniu.</string>
-    <string name="automix_models_failed">Nie udało się pobrać modelu. Sprawdź połączenie i spróbuj ponownie.</string>
-    <string name="automix_model_delete_failed">Nie udało się usunąć całego modelu. Część nadal zajmuje miejsce; spróbuj ponownie.</string>
-    <string name="automix_model_delete_busy">Nie można usunąć podczas pobierania modelu. Spróbuj ponownie po jego zakończeniu.</string>
-    <string name="automix_model_delete_title">Usunąć model Automix?</string>
-    <string name="automix_model_delete_warning">Zwolni to %1$d MB i wyłączy Automix. Ponowne włączenie Automix pobierze model jeszcze raz.</string>
     <string name="addon_backup_header">Backup</string>
     <string name="addon_backup_footer">Addons, extensions, their settings and sign-ins, in one file locked with a password you choose. Keep it to restore everything after a reinstall.</string>
     <string name="export_addons">Export add-ons</string>
