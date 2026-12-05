@@ -435,8 +435,10 @@ class CrossfadeController(
         val swapFrom = if (grid > 0) swapAt - swapWidth else swapAt - BASS_SWAP_WIDTH
         val entryOpenBy = onBar(
             when (filterVariant) {
+                FilterTransitionVariant.FULL_RANGE -> ENTRY_OPEN_BY
                 FilterTransitionVariant.SWEEP -> ENTRY_OPEN_BY
                 FilterTransitionVariant.BASS_HANDOFF -> 0.38
+                FilterTransitionVariant.HARD_BASS_SWAP -> 0.5
                 FilterTransitionVariant.ECHO_RIDE -> 0.52
             },
         )
@@ -445,8 +447,10 @@ class CrossfadeController(
         val blendExitFrom = onBar(BLEND_EXIT_FROM + (BLEND_EXIT_CLASH_FROM - BLEND_EXIT_FROM) * clash)
         val filterSwapAt = onBar(
             when (filterVariant) {
+                FilterTransitionVariant.FULL_RANGE -> FILTER_BASS_SWAP_AT
                 FilterTransitionVariant.SWEEP -> FILTER_BASS_SWAP_AT
                 FilterTransitionVariant.BASS_HANDOFF -> 0.43
+                FilterTransitionVariant.HARD_BASS_SWAP -> FILTER_BASS_SWAP_AT
                 FilterTransitionVariant.ECHO_RIDE -> 0.58
             },
         )
@@ -478,7 +482,10 @@ class CrossfadeController(
         val handoffAt = when {
             !advanced -> HANDOFF_AT
             style == TransitionStyle.DJ_BLEND && bassSwap -> swapAtF
-            style == TransitionStyle.DJ_FILTER && filterVariant == FilterTransitionVariant.BASS_HANDOFF -> filterSwapAtF
+            style == TransitionStyle.DJ_FILTER &&
+                filterVariant == FilterTransitionVariant.BASS_HANDOFF -> filterSwapAtF
+            style == TransitionStyle.DJ_FILTER &&
+                filterVariant == FilterTransitionVariant.HARD_BASS_SWAP -> filterSwapAtF
             else -> HANDOFF_AT
         }
 
@@ -2605,6 +2612,8 @@ class CrossfadeController(
         when (render.style) {
             TransitionStyle.DJ_FILTER -> when (render.filterVariant) {
                 FilterTransitionVariant.BASS_HANDOFF -> rideFallbackBassHandoff(progress)
+                FilterTransitionVariant.HARD_BASS_SWAP -> rideHardBassSwap(progress)
+                FilterTransitionVariant.FULL_RANGE -> filters.open()
                 FilterTransitionVariant.SWEEP,
                 FilterTransitionVariant.ECHO_RIDE,
                 -> rideFilterSweep(progress)
@@ -2826,6 +2835,25 @@ class CrossfadeController(
     }
 
     /**
+     * One low end at a time, switched rather than faded: the outgoing track
+     * keeps it whole until the halfway point, then the incoming one has it
+     * whole. No crossfade band in which both kicks play, and none in which
+     * neither does.
+     *
+     * The filter is a high-pass on each side at the swap corner; before the
+     * switch the outgoing side is open and the incoming side is lifted out,
+     * and from the switch it is the other way round. The value is read from
+     * the same progress the faders ride, so a pause holds the switch where it
+     * is.
+     */
+    private fun rideHardBassSwap(progress: Float) {
+        val switched = progress >= render.filterSwapAtF
+        val handover = if (switched) 1.0 else 0.0
+        tracks.outgoing(TransitionFilterProcessor.OPEN_HZ, bassCutoff(handover))
+        tracks.incoming(TransitionFilterProcessor.OPEN_HZ, bassCutoff(1.0 - handover))
+    }
+
+    /**
      * Where the incoming track's high-pass sits at [progress].
      *
      * Rides from [topHz] down to nothing by [openBy] of the fade, so the track
@@ -2978,7 +3006,10 @@ class CrossfadeController(
             TransitionStyle.DJ_BLEND ->
                 if (render.bassSwap) held(riseGain(progress), riseGain(progress / render.swapAtF)) else riseGain(progress)
             TransitionStyle.DJ_FILTER -> when (render.filterVariant) {
-                FilterTransitionVariant.BASS_HANDOFF -> riseGain(progress / render.filterSwapAtF)
+                FilterTransitionVariant.BASS_HANDOFF,
+                FilterTransitionVariant.HARD_BASS_SWAP,
+                -> riseGain(progress / render.filterSwapAtF)
+                FilterTransitionVariant.FULL_RANGE -> riseGain(progress)
                 FilterTransitionVariant.ECHO_RIDE -> riseGain(progress.pow(ECHO_RIDE_RISE_SHAPE))
                 FilterTransitionVariant.SWEEP -> riseGain(progress.pow(FILTER_RISE_SHAPE))
             }
@@ -3011,10 +3042,13 @@ class CrossfadeController(
                 }
             }
             TransitionStyle.DJ_FILTER -> when (render.filterVariant) {
-                FilterTransitionVariant.BASS_HANDOFF -> {
+                FilterTransitionVariant.BASS_HANDOFF,
+                FilterTransitionVariant.HARD_BASS_SWAP,
+                -> {
                     val swap = render.filterSwapAtF
                     if (progress <= swap) 1f else fallGain((progress - swap) / (1f - swap))
                 }
+                FilterTransitionVariant.FULL_RANGE -> fallGain(progress)
                 FilterTransitionVariant.ECHO_RIDE -> fallGain(progress.pow(ECHO_RIDE_FALL_SHAPE))
                 FilterTransitionVariant.SWEEP -> fallGain(progress.pow(FILTER_FALL_SHAPE))
             }

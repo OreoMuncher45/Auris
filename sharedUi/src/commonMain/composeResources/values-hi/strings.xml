@@ -20,6 +20,8 @@
     <string name="automix_eq_flat">समतल</string>
     <string name="automix_eq_warm">गर्म</string>
     <string name="automix_filter_bass_handoff">बास हैंडऑफ</string>
+    <string name="automix_filter_full_range">कोई बास स्विच नहीं</string>
+    <string name="automix_filter_hard_swap">तेज़ बास स्विच</string>
     <string name="automix_filter_sweep">स्वीप</string>
     <string name="automix_handoff_at">%1$s पर हैंडऑफ</string>
     <string name="automix_key">की %1$s</string>
@@ -303,4 +305,20 @@
     <string name="library_search_hint">Search this</string>
     <string name="library_empty_segment">Nothing here yet</string>
     <string name="home_chip_all">All</string>
+    <string name="best_part">Best Part</string>
+    <string name="best_part_description">Skip to the best part</string>
+    <string name="queue_select">चुनें</string>
+    <string name="queue_select_all">सभी चुनें</string>
+    <string name="queue_selected_count">%1$d चुने गए</string>
+    <string name="queue_close_selection">चयन बंद करें</string>
+    <string name="queue_selection_remove">हटाएं</string>
+    <string name="queue_selection_add_to_playlist">प्लेलिस्ट में जोड़ें</string>
+    <string name="queue_download">डाउनलोड करें</string>
+    <string name="queue_removed_song">%1$s हटाया गया</string>
+    <string name="queue_removed_songs">%1$d गाने हटाए गए</string>
+    <string name="queue_undo_action">पूर्ववत करें</string>
+    <string name="queue_cleared">\"कतार में अगला\" खाली किया गया</string>
+    <string name="mixes_yours">आपके मिक्स</string>
+    <string name="video_quality">Video quality</string>
+    <string name="video_quality_auto">Auto</string>
 </resources>

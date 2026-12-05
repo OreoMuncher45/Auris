@@ -19,7 +19,7 @@
     <string name="d_closing_the_window_leaves_bitchord_in_the_tray_instead_o">ウィンドウを閉じても終了せず、BitChord はトレイに残ります</string>
     <string name="d_continue_playing">続きを再生</string>
     <string name="d_custom_module">カスタムモジュール</string>
-    <string name="d_discord_rich_presence_last_fm_and_listenbrainz">Discord リッチプレゼンス、Last.fm、ListenBrainz</string>
+    <string name="d_discord_rich_presence_and_listenbrainz">Discord リッチプレゼンスとListenBrainz</string>
     <string name="d_dont_repeat_songs_in_current_session">このセッションで曲を繰り返さない</string>
     <string name="d_downloaded_songs_will_appear_here">ダウンロードした曲がここに表示されます。</string>
     <string name="d_end_of_this_track">この曲の終わり</string>
@@ -62,7 +62,6 @@
     <string name="d_shorten_long_gaps_rather_than_playing_them_out">長い無音をそのまま流さず短くします</string>
     <string name="d_show_bitchord_in_the_system_tray_with_playback_controls">BitChord を再生コントロール付きでシステムトレイに表示します</string>
     <string name="d_show_motion_artwork_when_it_is_available">利用できる場合はモーションアートワークを表示します</string>
-    <string name="d_sign_in_to_last_fm">Last.fm にログイン</string>
     <string name="d_song">曲</string>
     <string name="d_sort_library">ライブラリを並べ替え</string>
     <string name="d_sources_are_tried_in_this_order">ソースはこの順に試されます。ドラッグで並べ替えられます。最初のソースは 歌詞が見つかった最初のソースが採用されます（音節歌詞を優先する場合を除く）。</string>

@@ -16,6 +16,12 @@ import java.io.File
  * keeps fMP4 samples untouched: Media3's HLS reader is the same one that
  * plays the network stream, and therefore supports codecs MediaMuxer cannot
  * put in a fresh MP4 (notably FLAC and Dolby variants).
+ *
+ * A master playlist is followed to its audio rendition (or best variant)
+ * first — see [HlsIndex] — so the package holds one media playlist rather
+ * than a list of other playlists. A classic MPEG-TS media playlist has no
+ * initialisation segment and is kept whole: its fragments already carry their
+ * own headers, and Media3 plays them from the local playlist.
  */
 internal object OfflineHls {
     suspend fun save(
@@ -34,27 +40,37 @@ internal object OfflineHls {
             fun request(target: String) = Request.Builder().url(target).apply {
                 headers.forEach { (name, value) -> header(name, value) }
             }.build()
-            val playlist = Http.client.newCall(request(url)).execute().use { response ->
-                if (!response.isSuccessful) error("HLS playlist failed (HTTP ${response.code})")
-                response.body?.string() ?: error("Empty HLS playlist")
+            fun fetch(target: String): String =
+                Http.client.newCall(request(target)).execute().use { response ->
+                    if (!response.isSuccessful) error("HLS playlist failed (HTTP ${response.code})")
+                    response.body?.string() ?: error("Empty HLS playlist")
+                }
+            var base = url.toHttpUrlOrNull() ?: error("Invalid HLS URL")
+            var playlist = fetch(url)
+            repeat(MAX_MASTER_DEPTH) {
+                val variant = HlsIndex.masterVariant(playlist) ?: return@repeat
+                base = base.resolve(variant) ?: error("Invalid HLS variant")
+                playlist = fetch(base.toString())
             }
-            if (!playlist.startsWith("#EXTM3U")) error("Invalid HLS playlist")
-            if (playlist.contains("#EXT-X-KEY:") && !playlist.contains("METHOD=NONE")) {
-                error("Encrypted HLS cannot be saved")
-            }
-            val base = url.toHttpUrlOrNull() ?: error("Invalid HLS URL")
-            val references = playlist.lineSequence().map(String::trim).filter {
-                it.isNotEmpty() && !it.startsWith('#')
-            }.toMutableList()
-            Regex("""#EXT-X-MAP:.*URI=\"([^\"]+)\"""").find(playlist)?.groupValues?.get(1)?.let {
-                references.add(0, it)
+            val (init, segments) = HlsIndex.media(playlist)
+            val references = buildList {
+                init?.let(::add)
+                addAll(segments)
             }
             if (references.isEmpty()) error("HLS playlist has no fragments")
             val localNames = linkedMapOf<String, String>()
             references.distinct().forEachIndexed { index, remote ->
                 coroutineContext.ensureActive()
                 val target = base.resolve(remote)?.toString() ?: error("Invalid HLS fragment")
-                val local = "segment-${index.toString().padStart(5, '0')}.m4s"
+                // Keep the fragment's own container: an fMP4 segment is .m4s
+                // and a transport-stream one is .ts. Media3 reads the playlist
+                // rather than the names, but a package whose extensions lie is
+                // a package nothing else on the device can make sense of.
+                val suffix = remote.substringBefore('?').substringAfterLast('.', "")
+                    .lowercase()
+                    .takeIf { it in SEGMENT_EXTENSIONS }
+                    ?: "m4s"
+                val local = "segment-${index.toString().padStart(5, '0')}.$suffix"
                 Http.client.newCall(request(target)).execute().use { response ->
                     if (!response.isSuccessful) error("HLS fragment failed (HTTP ${response.code})")
                     response.body?.byteStream()?.use { input -> File(root, local).outputStream().use(input::copyTo) }
@@ -64,8 +80,12 @@ internal object OfflineHls {
                 onProgress((index + 1).toLong(), references.distinct().size.toLong())
             }
             val localPlaylist = playlist
-                .replace(Regex("""(URI=\")([^\"]+)(\")""")) { match ->
+                // Quoted and unquoted URI attributes both occur in the wild.
+                .replace(Regex("""(URI=")([^"]+)(")""")) { match ->
                     match.groupValues[1] + (localNames[match.groupValues[2]] ?: match.groupValues[2]) + match.groupValues[3]
+                }
+                .replace(Regex("""(URI=)([^",\s]+)""")) { match ->
+                    match.groupValues[1] + (localNames[match.groupValues[2]] ?: match.groupValues[2])
                 }
                 .lineSequence().joinToString("\n") { line -> localNames[line.trim()] ?: line }
             File(root, "playlist.m3u8").writeText(localPlaylist)
@@ -77,4 +97,10 @@ internal object OfflineHls {
             throw e
         }
     }
+
+    /** Master playlists nesting more deeply than this are refused. */
+    private const val MAX_MASTER_DEPTH = 4
+
+    /** Fragment containers worth keeping in the package's file names. */
+    private val SEGMENT_EXTENSIONS = setOf("ts", "m4s", "mp4", "m4a", "aac", "cmfv", "cmfa")
 }

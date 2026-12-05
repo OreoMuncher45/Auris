@@ -3,6 +3,11 @@ package com.music.bitchord.ui.player
 import com.music.bitchord.ui.components.menuOriginOf
 import com.music.bitchord.ui.components.rememberMenuButtonOrigin
 import com.music.bitchord.ui.components.menu.LocalMenuHost
+import com.music.bitchord.ui.components.menu.MenuRow
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Album
+import androidx.compose.material.icons.rounded.Person
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.CompositingStrategy
@@ -13,6 +18,8 @@ import com.music.bitchord.data.model.CreditSegment
 import com.music.bitchord.data.model.creditSegments
 import com.music.bitchord.sharedui.resources.*
 
+import com.music.bitchord.data.settings.AutomixPanelState
+import com.music.bitchord.playback.smart.TransitionEqShape
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.AnimatedContent
@@ -52,10 +59,13 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -109,8 +119,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.music.bitchord.data.NerdStats
 import com.music.bitchord.data.listentogether.PartyMember
 import com.music.bitchord.data.settings.MixBlend
-import com.music.bitchord.data.settings.AutomixPanelState
-import com.music.bitchord.playback.smart.TransitionEqShape
 import com.music.bitchord.data.settings.SmartTrackFacts
 import com.music.bitchord.data.settings.TrackAnalysisState
 import com.music.bitchord.data.settings.AudioQuality
@@ -287,6 +295,7 @@ internal fun PlayerScrubber(
     // canvas needs.
     val mixBlend = PlayerSettings.smartMixBlend.collectAsStateWithLifecycle()
     val reduceAnimation by PlayerSettings.reduceAnimation.collectAsStateWithLifecycle()
+    val showTotalDuration by PlayerSettings.showTotalDuration.collectAsStateWithLifecycle()
     // The effect's colour, and *only* its colour: the panel republishes its
     // whole state on every tick of the planner, and the bar has no business
     // recomposing for a new BPM. Mapped to nullable and de-duplicated, this
@@ -350,7 +359,13 @@ internal fun PlayerScrubber(
                     color = ink.copy(alpha = alphas.secondary * TIME_LABEL_ALPHA),
                 )
                 Text(
-                    text = "-" + formatTime(durationMs - (shown * durationMs).toLong()),
+                    // The length while it is known; until then the countdown,
+                    // which reads as "-0:00" rather than a length of nothing.
+                    text = if (showTotalDuration && durationMs > 0L) {
+                        formatTime(durationMs)
+                    } else {
+                        "-" + formatTime(durationMs - (shown * durationMs).toLong())
+                    },
                     style = timeStyle,
                     color = ink.copy(alpha = alphas.secondary * TIME_LABEL_ALPHA),
                 )
@@ -422,6 +437,7 @@ private fun effectAccentOf(state: AutomixPanelState): Color? {
     if (state.plan.filterSweep > 0.0) return AUTOMIX_FILTER_ACCENT
     return null
 }
+
 
 /**
  * "Mixing", in the quality badge's place while an Automix blend runs, breathing on the same
@@ -564,7 +580,13 @@ internal fun PlaybackQualityLabel(
                 .menuOriginOf(origin)
                 .clickable(enabled = nerdStats != null) {
                     if (menuHost != null) {
-                        menuHost.open(origin.boundsInWindow(), dark = true, content = qualityMenu)
+                        menuHost.open(
+                            anchorInWindow = origin.boundsInWindow(),
+                            dark = true,
+                            centered = true,
+                            fromPlayer = true,
+                            content = qualityMenu,
+                        )
                     } else {
                         details = true
                     }
@@ -857,6 +879,8 @@ internal fun TransportRow(
      * so the caller widens it there.
      */
     spacing: Dp = TRANSPORT_SPACING,
+    /** False where the row is on screen but not being looked at; the glyphs then swap without motion. */
+    animationsActive: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     // The play glyph is back at the size it had before the transport was
@@ -878,6 +902,15 @@ internal fun TransportRow(
     val playSize = 30.dp
     val playTouch = if (compact) 76.dp else 92.dp
     val skipSize = if (compact) 44.dp else PLAYER_SKIP_ICON_SIZE
+    // Reduced motion swaps the glyphs outright, as they always did.
+    val reduceAnimation by PlayerSettings.reduceAnimation.collectAsStateWithLifecycle()
+    val previousMotion = rememberPlayerSkipMotion(active = animationsActive, reduceMotion = reduceAnimation)
+    val nextMotion = rememberPlayerSkipMotion(active = animationsActive, reduceMotion = reduceAnimation)
+    val playPauseMotion = rememberExpandedPlayPauseMotion(
+        isPlaying = isPlaying,
+        active = animationsActive && !isLoading,
+        reduceMotion = reduceAnimation,
+    )
     Row(
         // The gap that puts the three buttons' centres 263px apart on a
         // 1080px screen, as the reference does: the boxes are 53dp and 92dp,
@@ -897,6 +930,7 @@ internal fun TransportRow(
             onClick = onPrevious,
             enabled = previousEnabled,
             haptic = Haptic.SkipPrevious,
+            skipMotion = previousMotion,
         )
         if (isLoading) {
             // Same footprint as the play/pause target — a smaller box here
@@ -917,6 +951,7 @@ internal fun TransportRow(
                 smoothness = smoothness,
                 onClick = onPlayPause,
                 haptic = if (isPlaying) Haptic.Pause else Haptic.Resume,
+                playPauseMotion = playPauseMotion,
             )
         }
         TransportGlyph(
@@ -929,6 +964,7 @@ internal fun TransportRow(
             onClick = onNext,
             enabled = nextEnabled,
             haptic = Haptic.SkipNext,
+            skipMotion = nextMotion,
         )
     }
 }
@@ -1272,8 +1308,13 @@ private fun TransportGlyph(
     heightScale: Float = 1f,
     /** Corner softness for [shape]; ignored by icon glyphs. */
     smoothness: Float = DEFAULT_TRANSPORT_SMOOTHNESS,
+    /** The conveyor for a [TransportShape.NEXT] / [TransportShape.PREVIOUS] glyph. */
+    skipMotion: PlayerSkipMotion? = null,
+    /** The shrink-and-blur hand-off for the play/pause glyph. */
+    playPauseMotion: ExpandedPlayPauseMotion? = null,
 ) {
     val haptics = rememberHaptics()
+    val interactionSource = remember { MutableInteractionSource() }
     // The ink, like every other mark on the screen, unless the listener pinned
     // an accent colour for the transport.
     val ink = LocalPlayerAccent.current ?: LocalPlayerInk.current.value
@@ -1282,15 +1323,40 @@ private fun TransportGlyph(
         targetValue = if (enabled) 1f else 0.3f,
         label = "transportAlpha",
     )
+    val tint = ink.copy(alpha = alpha)
     Box(
         modifier = Modifier
             .size(touchSize)
+            // Draw-only: the press disc paints behind the glyph and may reach
+            // a little past the touch box, which itself does not change.
+            .then(
+                when {
+                    skipMotion != null -> Modifier.playerSkipPressCircle(
+                        motion = skipMotion,
+                        interactionSource = interactionSource,
+                        enabled = enabled,
+                        tint = tint,
+                        glyphSize = size,
+                        diameter = PLAYER_PRESS_CIRCLE_DIAMETER,
+                    )
+                    playPauseMotion != null -> Modifier.expandedPlayPausePressCircle(
+                        motion = playPauseMotion,
+                        interactionSource = interactionSource,
+                        tint = tint,
+                        glyphSize = size,
+                        diameter = PLAYER_PRESS_CIRCLE_DIAMETER,
+                    )
+                    else -> Modifier
+                },
+            )
             .clickable(
-                interactionSource = remember { MutableInteractionSource() },
+                interactionSource = interactionSource,
                 indication = null,
                 enabled = enabled,
             ) {
                 haptics.play(haptic)
+                skipMotion?.onTap()
+                playPauseMotion?.onTap()
                 onClick()
             },
         contentAlignment = Alignment.Center,
@@ -1299,81 +1365,42 @@ private fun TransportGlyph(
             .size(size)
             .then(if (heightScale != 1f) Modifier.graphicsLayer { scaleY = heightScale } else Modifier)
         when {
-            shape != null -> {
-                // The play and pause glyphs are two different shapes, and this
-                // is the button people press most. A hard swap between a
-                // triangle and two bars reads as a glitch; one handing over to
-                // the other, each growing into its place, reads as the same
-                // button changing its mind.
-                if (shape == TransportShape.PLAY || shape == TransportShape.PAUSE) {
-                    val pause by animateFloatAsState(
-                        targetValue = if (shape == TransportShape.PAUSE) 1f else 0f,
-                        animationSpec = tween(
-                            durationMillis = 220,
-                            easing = FastOutSlowInEasing,
-                        ),
-                        label = "transportShape",
-                    )
-                    Box(
-                        modifier = glyphModifier.clearAndSetSemantics {
-                            this.contentDescription = contentDescription
-                        },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        TransportShapeGlyph(
-                            shape = TransportShape.PLAY,
-                            tint = ink.copy(alpha = alpha),
-                            contentDescription = null,
-                            smoothness = smoothness,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .graphicsLayer {
-                                    // The outgoing glyph grows a little as it
-                                    // goes, the incoming one shrinks into
-                                    // place: the same movement in opposite
-                                    // directions, which is what makes the two
-                                    // read as one thing changing rather than
-                                    // one thing being replaced.
-                                    val s = 1f + 0.14f * pause
-                                    scaleX = s
-                                    scaleY = s
-                                    this.alpha = 1f - pause
-                                },
-                        )
-                        TransportShapeGlyph(
-                            shape = TransportShape.PAUSE,
-                            tint = ink.copy(alpha = alpha),
-                            contentDescription = null,
-                            smoothness = smoothness,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .graphicsLayer {
-                                    val s = 0.86f + 0.14f * pause
-                                    scaleX = s
-                                    scaleY = s
-                                    this.alpha = pause
-                                },
-                        )
-                    }
-                } else {
-                    TransportShapeGlyph(
-                        shape = shape,
-                        tint = ink.copy(alpha = alpha),
-                        contentDescription = contentDescription,
-                        smoothness = smoothness,
-                        modifier = glyphModifier,
-                    )
-                }
-            }
+            playPauseMotion != null -> ExpandedPlayPauseGlyph(
+                motion = playPauseMotion,
+                interactionSource = interactionSource,
+                contentDescription = contentDescription,
+                tint = tint,
+                smoothness = smoothness,
+                modifier = glyphModifier,
+            )
+            skipMotion != null && (shape == TransportShape.NEXT || shape == TransportShape.PREVIOUS) ->
+                TransportSkipGlyph(
+                    motion = skipMotion,
+                    previous = shape == TransportShape.PREVIOUS,
+                    contentDescription = contentDescription,
+                    tint = tint,
+                    smoothness = smoothness,
+                    modifier = glyphModifier,
+                )
+            shape != null -> TransportShapeGlyph(
+                shape = shape,
+                tint = tint,
+                contentDescription = contentDescription,
+                smoothness = smoothness,
+                modifier = glyphModifier,
+            )
             icon != null -> Icon(
                 painter = icon.painter(),
                 contentDescription = contentDescription,
-                tint = ink.copy(alpha = alpha),
+                tint = tint,
                 modifier = glyphModifier,
             )
         }
     }
 }
+
+/** Draw-only diameter shared by the full player's transport press discs; hit targets stay unchanged. */
+private val PLAYER_PRESS_CIRCLE_DIAMETER = 60.dp
 
 /**
  * The skip glyphs' width and touch box, beside the larger play button, and
@@ -2033,6 +2060,167 @@ internal fun ArtistCreditsMarquee(
                 Spacer(Modifier.width(MARQUEE_GAP))
                 CreditLine(segments = segments, style = style, color = color, onOpenArtist = onOpenArtist, rtl = rtl)
                 }
+            }
+        }
+    }
+}
+
+/**
+ * The player's artist line: a tap asks where to go instead of opening the
+ * artist immediately, because the same line sits under the song's album.
+ */
+@Composable
+internal fun PlayerArtistLine(
+    song: Song,
+    style: TextStyle,
+    color: Color,
+    enabled: Boolean,
+    startDelayMillis: Long,
+    onOpenAlbum: (String) -> Unit,
+    onOpenArtist: (browseId: String?, name: String) -> Unit,
+    rtl: Boolean,
+) {
+    var menuOpen by remember(song.videoId) { mutableStateOf(false) }
+    var chosenArtist by remember(song.videoId) { mutableStateOf<ArtistCredit?>(null) }
+    val credits = remember(song.artist, song.artists, song.artistId) {
+        artistCredits(song.artist, song.artists, song.artistId)
+    }
+    val menuHost = LocalMenuHost.current
+    val origin = rememberMenuButtonOrigin()
+    val latestArtist by rememberUpdatedState(chosenArtist)
+    val latestSong by rememberUpdatedState(song)
+    val latestOpenArtist by rememberUpdatedState(onOpenArtist)
+    val latestOpenAlbum by rememberUpdatedState(onOpenAlbum)
+    val artistMenu: @Composable ColumnScope.(close: () -> Unit) -> Unit = remember {
+        { close ->
+            val artist = latestArtist
+            val currentSong = latestSong
+            val ink = LocalPlayerAccent.current ?: LocalPlayerInk.current.value
+            MenuRow(
+                icon = Icons.Rounded.Person,
+                label = stringResource(Res.string.go_to_artist),
+                detail = (artist?.name ?: currentSong.artist).takeIf { it.isNotBlank() },
+                ink = ink,
+            ) {
+                artist?.let { latestOpenArtist(it.browseId, it.name) }
+                close()
+            }
+            MenuRow(
+                icon = Icons.Rounded.Album,
+                label = stringResource(Res.string.go_to_album),
+                detail = currentSong.albumName?.takeIf { it.isNotBlank() },
+                ink = ink,
+                enabled = currentSong.albumId != null,
+            ) {
+                currentSong.albumId?.let(latestOpenAlbum)
+                close()
+            }
+        }
+    }
+    DisposableEffect(menuHost) {
+        onDispose { menuHost?.closeIfShowing(artistMenu) }
+    }
+    Box(modifier = Modifier.menuOriginOf(origin)) {
+        ArtistCreditsMarquee(
+            text = song.artist,
+            credits = credits,
+            style = style,
+            color = color,
+            enabled = enabled,
+            startDelayMillis = startDelayMillis,
+            onOpenArtist = { browseId, name ->
+                chosenArtist = ArtistCredit(name = name, browseId = browseId)
+                if (menuHost != null) {
+                    menuHost.open(
+                        anchorInWindow = origin.boundsInWindow(),
+                        dark = true,
+                        fromPlayer = true,
+                        content = artistMenu,
+                    )
+                } else {
+                    menuOpen = true
+                }
+            },
+            rtl = rtl,
+        )
+        if (menuHost == null) {
+            DropdownMenu(
+                expanded = menuOpen,
+                onDismissRequest = { menuOpen = false },
+                modifier = Modifier
+                    .widthIn(min = 190.dp, max = 280.dp)
+                    .background(Color(0xFF1C1C1E), RoundedCornerShape(16.dp)),
+                containerColor = Color(0xFF1C1C1E),
+                tonalElevation = 0.dp,
+            ) {
+                val ink = LocalPlayerAccent.current ?: LocalPlayerInk.current.value
+                DropdownMenuItem(
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.Person,
+                            contentDescription = null,
+                            tint = ink,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    },
+                    text = {
+                        val artistName = (chosenArtist?.name ?: song.artist).takeIf { it.isNotBlank() }
+                        Column {
+                            Text(
+                                text = stringResource(Res.string.go_to_artist),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = ink,
+                            )
+                            if (artistName != null) {
+                                Text(
+                                    text = artistName,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = ink.copy(alpha = 0.6f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    },
+                    onClick = {
+                        menuOpen = false
+                        chosenArtist?.let { onOpenArtist(it.browseId, it.name) }
+                    },
+                )
+                DropdownMenuItem(
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.Album,
+                            contentDescription = null,
+                            tint = if (song.albumId != null) ink else ink.copy(alpha = 0.38f),
+                            modifier = Modifier.size(20.dp),
+                        )
+                    },
+                    text = {
+                        val albumName = song.albumName?.takeIf { it.isNotBlank() }
+                        Column {
+                            Text(
+                                text = stringResource(Res.string.go_to_album),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = if (song.albumId != null) ink else ink.copy(alpha = 0.38f),
+                            )
+                            if (albumName != null) {
+                                Text(
+                                    text = albumName,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = (if (song.albumId != null) ink else ink.copy(alpha = 0.38f)).copy(alpha = 0.6f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    },
+                    enabled = song.albumId != null,
+                    onClick = {
+                        menuOpen = false
+                        song.albumId?.let(onOpenAlbum)
+                    },
+                )
             }
         }
     }

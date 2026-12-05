@@ -263,13 +263,6 @@ jobs:
 
       - run: chmod +x gradlew
 
-      - name: Write local.properties
-        run: |
-          {
-            echo "LASTFM_API_KEY=${{ secrets.LASTFM_API_KEY }}"
-            echo "LASTFM_SECRET=${{ secrets.LASTFM_SECRET }}"
-          } > local.properties
-
       # The fork's key, the same one every private draft since 2.3.x was
       # signed with — so a tester installs this over the last one without
       # uninstalling first, and without touching the prod package.

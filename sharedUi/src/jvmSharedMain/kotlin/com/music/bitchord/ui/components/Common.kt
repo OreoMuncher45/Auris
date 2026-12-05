@@ -156,24 +156,24 @@ val FLOATING_BAR_MAX_WIDTH = 440.dp
 val SHELF_CARD_WIDTH = 150.dp
 
 /** Share of the row a lead-shelf card takes, so the next one peeks in past it. */
-private const val HERO_CARD_FRACTION = 0.70f
+private const val HERO_CARD_FRACTION = 0.60f
 
 /**
  * How wide a lead-shelf card is ever allowed to get.
  *
- * The fraction alone is a phone measurement wearing a percent sign: 70% of a
+ * The fraction alone is a phone measurement wearing a percent sign: 60% of a
  * tablet is a card the better part of a foot across, and a hero card is a
  * caption over some artwork rather than a canvas — blown up that far it stops
  * being the top of a feed and becomes a poster with a shelf hiding under it.
  *
- * Set just clear of what the widest phone asks for (0.70 of 448dp is 314dp), so
+ * Set just clear of what the widest phone asks for (0.60 of 448dp is 269dp), so
  * every phone keeps the width the fraction gives it and only a screen wider than
  * any phone is held back to it.
  */
-private val HERO_CARD_MAX_WIDTH = 320.dp
+private val HERO_CARD_MAX_WIDTH = 280.dp
 
-/** A lead-shelf card's proportions: a touch taller than it is wide. */
-const val HERO_CARD_RATIO = 0.92f
+/** A lead-shelf card's proportions: Apple's 3:4 portrait rectangle. */
+const val HERO_CARD_RATIO = 0.75f
 
 /**
  * How wide a lead-shelf card should be in a row [available] wide — the shared
@@ -330,28 +330,6 @@ fun SongRow(
     /** True while a Downloads row belongs to the current multi-selection. */
     selected: Boolean = false,
 ) {
-    val haptics = rememberHaptics()
-    val swipeStateHolder = remember { mutableStateOf<SwipeToDismissBoxState?>(null) }
-    var boxWidth by remember { mutableFloatStateOf(0f) }
-
-    val currentOnSwipeToQueue by rememberUpdatedState(onSwipeToQueue)
-
-    val swipeState = rememberSwipeToDismissBoxState(
-        confirmValueChange = { value ->
-            if (value != SwipeToDismissBoxValue.Settled && currentOnSwipeToQueue != null) {
-                val offset = try { swipeStateHolder.value?.requireOffset() ?: 0f } catch (e: Exception) { 0f }
-                // Only queue if the physical drag reached half the box width, ignoring short accidental flings.
-                if (abs(offset) >= boxWidth * 0.45f) {
-                    haptics.play(Haptic.Select)
-                    currentOnSwipeToQueue?.invoke()
-                }
-            }
-            false // never actually dismiss; snap back
-        },
-        positionalThreshold = { distance -> distance * 0.5f },
-    )
-    swipeStateHolder.value = swipeState
-
     if (onSwipeToQueue == null) {
         SongRowContent(
             song = song,
@@ -370,6 +348,63 @@ fun SongRow(
         )
         return
     }
+
+    SwipeToQueueBox(onSwipeToQueue = onSwipeToQueue, modifier = modifier) {
+        SongRowContent(
+            song = song,
+            onClick = onClick,
+            onLongPress = onLongPress,
+            onMore = onMore ?: onLongPress,
+            modifier = Modifier.background(rowBackground),
+            trackNumber = trackNumber,
+            subtitleColor = subtitleColor,
+            downloadedTint = downloadedTint,
+            isCurrent = isCurrent,
+            isPlaying = isPlaying,
+            activeTint = activeTint,
+            searchPlayingStyle = searchPlayingStyle,
+            selected = selected,
+        )
+    }
+}
+
+/**
+ * The swipe behind every track row: either way queues the track or plays it
+ * next, per [AppSettings.swipeToPlayNext], and the row springs back rather
+ * than dismissing. [content] is the row itself, and has to paint its own
+ * background so the reveal doesn't show through it.
+ *
+ * Shared by [SongRow] and the live-search rows, so a row typed into view
+ * swipes exactly like one in the full results.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SwipeToQueueBox(
+    onSwipeToQueue: () -> Unit,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    val haptics = rememberHaptics()
+    val swipeStateHolder = remember { mutableStateOf<SwipeToDismissBoxState?>(null) }
+    var boxWidth by remember { mutableFloatStateOf(0f) }
+
+    val currentOnSwipeToQueue by rememberUpdatedState(onSwipeToQueue)
+
+    val swipeState = rememberSwipeToDismissBoxState(
+        confirmValueChange = { value ->
+            if (value != SwipeToDismissBoxValue.Settled) {
+                val offset = try { swipeStateHolder.value?.requireOffset() ?: 0f } catch (e: Exception) { 0f }
+                // Only queue if the physical drag reached half the box width, ignoring short accidental flings.
+                if (abs(offset) >= boxWidth * 0.45f) {
+                    haptics.play(Haptic.Select)
+                    currentOnSwipeToQueue()
+                }
+            }
+            false // never actually dismiss; snap back
+        },
+        positionalThreshold = { distance -> distance * 0.5f },
+    )
+    swipeStateHolder.value = swipeState
 
     // The row reveals "Queue" from the first pixel of the drag, but it only
     // *commits* past 45% of the width — so without this the label is a promise
@@ -400,21 +435,7 @@ fun SongRow(
         modifier = modifier.onSizeChanged { boxWidth = it.width.toFloat() },
         backgroundContent = { QueueSwipeBackground(swipeState) },
     ) {
-        SongRowContent(
-            song = song,
-            onClick = onClick,
-            onLongPress = onLongPress,
-            onMore = onMore ?: onLongPress,
-            modifier = Modifier.background(rowBackground),
-            trackNumber = trackNumber,
-            subtitleColor = subtitleColor,
-            downloadedTint = downloadedTint,
-            isCurrent = isCurrent,
-            isPlaying = isPlaying,
-            activeTint = activeTint,
-            searchPlayingStyle = searchPlayingStyle,
-            selected = selected,
-        )
+        content()
     }
 }
 
@@ -669,8 +690,14 @@ fun Modifier.hangIntoGutter(outset: Dp): Modifier = layout { measurable, constra
     layout(width, placeable.height) { placeable.place(0, 0) }
 }
 
-/** The accent a current song's title takes in lists that mark it with [SearchPlayingBars]. */
-val PlayingAccent = Color(0xFFFB4A62)
+/**
+ * The accent a current song's title takes in lists that mark it with
+ * [SearchPlayingBars] — the same orange the selected bottom-nav glyph wears, so
+ * the row that is playing is coloured like the tab it was reached from. Kept as
+ * a literal because this module cannot see `GlassTintTokens`; change it there
+ * too, or the tab and the title drift apart.
+ */
+val PlayingAccent = Color(0xFFFF453A)
 
 @Composable
 fun SearchPlayingBars(modifier: Modifier = Modifier) {
@@ -958,7 +985,29 @@ fun PillTextField(
     container: Color = MaterialTheme.colorScheme.surfaceVariant,
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
     keyboardActions: KeyboardActions = KeyboardActions.Default,
+    /**
+     * Drawn at the field's end, such as a Show/Hide toggle for a password.
+     * The text stops short of it rather than running underneath. Null for
+     * every existing caller, which draws exactly what it drew before.
+     */
+    trailing: (@Composable () -> Unit)? = null,
 ) {
+    if (trailing != null) {
+        Row(
+            modifier = modifier
+                .fillMaxWidth()
+                .height(40.dp)
+                .background(container, RoundedCornerShape(11.dp))
+                .padding(start = 12.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                PillTextFieldContent(value, onValueChange, placeholder, enabled, isPassword, keyboardOptions, keyboardActions)
+            }
+            trailing()
+        }
+        return
+    }
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -967,29 +1016,43 @@ fun PillTextField(
             .padding(horizontal = 12.dp),
         contentAlignment = Alignment.CenterStart,
     ) {
-        if (value.isEmpty()) {
-            Text(
-                text = placeholder,
-                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        BasicTextField(
-            value = value,
-            onValueChange = onValueChange,
-            enabled = enabled,
-            singleLine = true,
-            textStyle = MaterialTheme.typography.bodyMedium.copy(
-                fontSize = 15.sp,
-                color = MaterialTheme.colorScheme.onBackground,
-            ),
-            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-            visualTransformation = if (isPassword) PasswordVisualTransformation() else VisualTransformation.None,
-            keyboardOptions = keyboardOptions,
-            keyboardActions = keyboardActions,
-            modifier = Modifier.fillMaxWidth(),
+        PillTextFieldContent(value, onValueChange, placeholder, enabled, isPassword, keyboardOptions, keyboardActions)
+    }
+}
+
+@Composable
+private fun PillTextFieldContent(
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    enabled: Boolean,
+    isPassword: Boolean,
+    keyboardOptions: KeyboardOptions,
+    keyboardActions: KeyboardActions,
+) {
+    // Stacked by the caller's Box: the placeholder sits under the field.
+    if (value.isEmpty()) {
+        Text(
+            text = placeholder,
+            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
+    BasicTextField(
+        value = value,
+        onValueChange = onValueChange,
+        enabled = enabled,
+        singleLine = true,
+        textStyle = MaterialTheme.typography.bodyMedium.copy(
+            fontSize = 15.sp,
+            color = MaterialTheme.colorScheme.onBackground,
+        ),
+        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+        visualTransformation = if (isPassword) PasswordVisualTransformation() else VisualTransformation.None,
+        keyboardOptions = keyboardOptions,
+        keyboardActions = keyboardActions,
+        modifier = Modifier.fillMaxWidth(),
+    )
 }

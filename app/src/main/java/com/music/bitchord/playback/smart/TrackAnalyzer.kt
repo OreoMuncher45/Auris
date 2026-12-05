@@ -606,7 +606,7 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
      * is the difference between something being wrong and something simply
      * taking the several seconds it takes.
      */
-    fun isAnalysing(trackId: String): Boolean = trackId in running
+    fun isAnalysing(trackId: String): Boolean = trackId in running || trackId in tailsRunning
 
     /**
      * Queues [trackId] (playing at [uri]) for analysis if it is not already
@@ -963,16 +963,24 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
     fun force(trackId: String, uri: Uri, durationSeconds: Double, outgoing: Boolean = false) {
         if (trackId.isBlank()) return
         if (stopped) return
+        // The tail window is addressed backwards from the stream's length, so a
+        // request that arrives before the player knows its duration would fetch
+        // nothing — and the listener is looking at a lane that then stays blank
+        // for the rest of the track. The analyser itself measured a duration in
+        // its head pass, so fall back to that rather than refusing the fetch.
+        val known = results[trackId]?.duration?.takeIf { it > 0.0 }
+            ?: partials[trackId]?.merged()?.duration?.takeIf { it > 0.0 }
+        val duration = durationSeconds.takeIf { it.isFinite() && it > 0.0 } ?: known ?: 0.0
         // The bytes first: everything else is downstream of them, and a
         // decode of nothing is a decode of nothing.
-        cache.requestAnalysisHead(uri, durationSeconds, force = true)
+        cache.requestAnalysisHead(uri, duration, force = true)
         // The outgoing track's lane is drawn over its ending, so that is the
         // window the listener is waiting to see measured — and its bytes are the
         // ones nothing else has fetched. See [AudioCache.requestAnalysisTail].
-        if (outgoing) cache.requestAnalysisTail(uri, durationSeconds, force = true)
+        if (outgoing) cache.requestAnalysisTail(uri, duration, force = true)
         // Then the ordinary path, so a track whose bytes are already on disk
         // is measured now rather than at the next tick.
-        request(trackId, uri, durationSeconds, outgoing)
+        request(trackId, uri, duration, outgoing)
     }
 
     /**

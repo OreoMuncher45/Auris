@@ -1,10 +1,5 @@
 package com.music.bitchord.ui.player
 
-import com.music.bitchord.ui.components.menuOriginOf
-import com.music.bitchord.ui.components.rememberMenuButtonOrigin
-import com.music.bitchord.ui.components.MenuButtonOrigin
-import com.music.bitchord.ui.components.menu.MenuChoiceRow
-import com.music.bitchord.ui.components.menu.LocalMenuHost
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -139,23 +134,32 @@ fun AutomixPanelSheet(
     // and the background schedule is not theirs: on a slow connection the
     // lanes stayed empty for long enough that the panel looked broken.
     //
-    // So the panel asks, once, when it opens. The engine fetches the bytes
-    // again if it has to — the lane the listener is looking at is worth a
-    // second fetch — and measures whatever has arrived. Asking again while
-    // the panel is open would only repeat that; the bytes are already on
-    // their way by then.
+    // So the panel asks, when it opens. It does not ask *once*: the first
+    // request is a fetch of bytes that may fail or be refused (a tail fetch
+    // needs the track's length, and a slow network drops one), and a lane that
+    // never got its curve stayed blank for the whole track while the numbers
+    // from the head pass were already on screen — "the key and BPM are there
+    // but the waveform is not". Asking again while the panel is open recovers
+    // the fetch: the engine answers the newest request, and repeats of a fetch
+    // already in flight cost nothing.
+    val latestPanel by rememberUpdatedState(panel)
     LaunchedEffect(panel.trackId) {
-        PlayerSettings.forceAutomixAnalysis()
+        var attempts = 0
+        while (attempts < DEMAND_MAX_ATTEMPTS) {
+            val state = latestPanel
+            val currentDrawn = state.current.waveform.isNotEmpty()
+            val nextDrawn = state.nextTitle.isBlank() || state.next.waveform.isNotEmpty()
+            if (currentDrawn && nextDrawn) break
+            PlayerSettings.forceAutomixAnalysis()
+            attempts++
+            if (attempts < DEMAND_MAX_ATTEMPTS) delay(DEMAND_INTERVAL_MS)
+        }
     }
 
     // The listener's working copy. Kept apart from the published profile so a
     // drag can move the line before anything has been planned for it, and so
     // a plan that lands mid-gesture cannot pull the line out from under it.
-    val draftState = remember(panel.trackId) { mutableStateOf(panel.profile) }
-    var draft by draftState
-    // What was last written for this track, so the dispose below writes only
-    // what has not been.
-    val written = remember(panel.trackId) { arrayOf(panel.profile) }
+    var draft by remember(panel.trackId) { mutableStateOf(panel.profile) }
     var edited by remember(panel.trackId) { mutableStateOf(false) }
     val latestDraft by rememberUpdatedState(draft)
     val trackId = panel.trackId
@@ -163,20 +167,14 @@ fun AutomixPanelSheet(
     LaunchedEffect(draft, edited, trackId) {
         if (!edited || trackId.isBlank()) return@LaunchedEffect
         delay(WRITE_DEBOUNCE_MS)
-        val toWrite = latestDraft
-        PlayerSettings.setAutomixProfile(trackId, toWrite)
-        written[0] = toWrite
+        PlayerSettings.setAutomixProfile(trackId, latestDraft)
     }
-    // A pending change is not lost because the sheet went away first, or
-    // because the track changed inside the pause. This track's own draft is
-    // held here, so the write goes under its id and not the next track's. The
+    // A pending change is not lost because the sheet went away first. The
     // write itself is off the main thread, so this costs nothing to leave.
     DisposableEffect(trackId) {
-        val ownDraft = draftState
-        val ownWritten = written
         onDispose {
-            if (trackId.isNotBlank() && ownDraft.value != ownWritten[0]) {
-                PlayerSettings.setAutomixProfile(trackId, ownDraft.value)
+            if (trackId.isNotBlank() && latestDraft != panel.profile) {
+                PlayerSettings.setAutomixProfile(trackId, latestDraft)
             }
         }
     }
@@ -526,7 +524,6 @@ private fun AutomixBarsChip(
     modifier: Modifier = Modifier,
 ) {
     var open by remember { mutableStateOf(false) }
-    val origin = rememberMenuButtonOrigin()
     val label = if (bars > 0) {
         stringResource(Res.string.automix_planned_bars, bars)
     } else if (planned > 0) {
@@ -538,7 +535,6 @@ private fun AutomixBarsChip(
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
-                .menuOriginOf(origin)
                 .clip(RoundedCornerShape(12.dp))
                 .background(Color.White.copy(alpha = 0.08f))
                 .clickable { open = true }
@@ -561,7 +557,6 @@ private fun AutomixBarsChip(
         AutomixMenu(
             open = open,
             onDismiss = { open = false },
-            anchor = origin,
             options = BAR_CHOICES.map { choice ->
                 AutomixOption(
                     label = if (choice == 0) {
@@ -724,7 +719,6 @@ private fun AutomixSettingRow(
     haptic: () -> Unit,
 ) {
     var open by remember { mutableStateOf(false) }
-    val origin = rememberMenuButtonOrigin()
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
@@ -749,30 +743,27 @@ private fun AutomixSettingRow(
             modifier = Modifier.padding(start = 12.dp),
         )
         Spacer(Modifier.weight(1f))
-        Box(Modifier.menuOriginOf(origin)) {
-            // Side by side: stacked in the box, the arrow was drawn over the
-            // value's last letters.
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = value,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = AutomixInkTertiary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.widthIn(max = 200.dp),
-                )
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                    contentDescription = null,
-                    tint = AutomixInkFaint,
-                    modifier = Modifier
-                        .padding(start = 8.dp)
-                        .size(18.dp),
-                )
-            }
+        Box {
+            Text(
+                text = value,
+                style = MaterialTheme.typography.bodyMedium,
+                color = AutomixInkTertiary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 200.dp),
+            )
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                contentDescription = null,
+                tint = AutomixInkFaint,
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .padding(start = 8.dp)
+                    .size(18.dp),
+            )
             // Anchored to the value rather than to the row: the menu belongs
             // under the thing it changes.
-            AutomixMenu(open = open, onDismiss = { open = false }, options = options, anchor = origin)
+            AutomixMenu(open = open, onDismiss = { open = false }, options = options)
         }
     }
 }
@@ -818,49 +809,18 @@ private fun AutomixSwitchRow(
 }
 
 /**
- * The row's choices.
+ * The row's choices, as a dark menu over the dark sheet.
  *
- * On Android they are the app's anchored menu, through [LocalMenuHost]: hung
- * off [anchor], dark whatever the app theme is doing, because the player
- * sheet always is. [open] is only the request there — it is handed to the
- * host and cleared at once, and the host owns the menu from then on.
- *
- * Where there is no host (desktop) they stay a dark dropdown over the dark
- * sheet: its own surface covered rather than re-themed, because a light popup
- * with the sheet's white type on it would be unreadable.
+ * The menu's own surface is covered rather than re-themed: the player sheet
+ * is always dark whatever the app theme is doing, and a light popup with the
+ * sheet's white type on it would be unreadable.
  */
 @Composable
 private fun AutomixMenu(
     open: Boolean,
     onDismiss: () -> Unit,
     options: List<AutomixOption>,
-    anchor: MenuButtonOrigin,
 ) {
-    val host = LocalMenuHost.current
-    if (host != null) {
-        // Read when the rows compose, so the check follows a choice live.
-        val latest by rememberUpdatedState(options)
-        val selectedLabel = stringResource(Res.string.selected)
-        LaunchedEffect(open) {
-            if (!open) return@LaunchedEffect
-            host.open(anchor.boundsInWindow(), dark = true) { close ->
-                latest.forEach { option ->
-                    MenuChoiceRow(
-                        label = option.label,
-                        selected = option.selected,
-                        ink = AutomixInk,
-                        accent = AutomixGreen,
-                        selectedDescription = selectedLabel,
-                    ) {
-                        option.action()
-                        close()
-                    }
-                }
-            }
-            onDismiss()
-        }
-        return
-    }
     DropdownMenu(
         expanded = open,
         onDismissRequest = onDismiss,
@@ -1045,12 +1005,20 @@ private fun filterOptions(
     draft: AutomixOverride,
     onDraft: (AutomixOverride) -> Unit,
 ): List<AutomixOption> {
-    val choices = listOf(null, FilterTransitionVariant.SWEEP, FilterTransitionVariant.BASS_HANDOFF)
+    val choices = listOf(
+        null,
+        FilterTransitionVariant.FULL_RANGE,
+        FilterTransitionVariant.SWEEP,
+        FilterTransitionVariant.BASS_HANDOFF,
+        FilterTransitionVariant.HARD_BASS_SWAP,
+    )
     return choices.map { choice ->
         AutomixOption(
             label = when (choice) {
                 null -> stringResource(Res.string.automix_choice_auto)
+                FilterTransitionVariant.FULL_RANGE -> stringResource(Res.string.automix_filter_full_range)
                 FilterTransitionVariant.SWEEP -> stringResource(Res.string.automix_filter_sweep)
+                FilterTransitionVariant.HARD_BASS_SWAP -> stringResource(Res.string.automix_filter_hard_swap)
                 else -> stringResource(Res.string.automix_filter_bass_handoff)
             },
             selected = draft.filter == choice,
@@ -1062,8 +1030,10 @@ private fun filterOptions(
 @Composable
 private fun filterLabel(filter: FilterTransitionVariant?): String = when (filter) {
     null -> stringResource(Res.string.automix_choice_auto)
+    FilterTransitionVariant.FULL_RANGE -> stringResource(Res.string.automix_filter_full_range)
     FilterTransitionVariant.SWEEP -> stringResource(Res.string.automix_filter_sweep)
     FilterTransitionVariant.BASS_HANDOFF -> stringResource(Res.string.automix_filter_bass_handoff)
+    FilterTransitionVariant.HARD_BASS_SWAP -> stringResource(Res.string.automix_filter_hard_swap)
     FilterTransitionVariant.ECHO_RIDE -> stringResource(Res.string.automix_effect_echo_out)
 }
 
@@ -1349,3 +1319,16 @@ private val BAR_CHOICES = listOf(0, 4, 8, 12, 16, 20, 24, 28, 32)
 
 /** How long after the last change the choice is written through. */
 private const val WRITE_DEBOUNCE_MS = 250L
+
+/**
+ * How often an open panel asks again for the curve it is missing.
+ *
+ * A lane draws nothing until the analyser has measured the window that lane
+ * shows, and the first fetch of that window can fail. This is the retry
+ * cadence: slow enough that repeats are harmless, quick enough that a lane
+ * fills within a few seconds of a failed fetch.
+ */
+private const val DEMAND_INTERVAL_MS = 4_000L
+
+/** How many times an open panel asks before leaving the lanes to the engine. */
+private const val DEMAND_MAX_ATTEMPTS = 6

@@ -139,11 +139,32 @@ enum class TransitionStyle {
  * would make the marker and the renderer change their minds before arming.
  */
 enum class FilterTransitionVariant {
+    /**
+     * No filtering at all: both tracks keep their full range and both low
+     * ends play together across the overlap.
+     *
+     * The listener's way of saying "no filter move here" without giving up the
+     * blend or its beat matching, where [SWEEP] and [BASS_HANDOFF] would each
+     * take a low end out from under one of the two.
+     */
+    FULL_RANGE,
+
     /** Strong complementary high/low-pass sweep. */
     SWEEP,
 
     /** Lighter colour change with a conspicuous low-end and fader handoff. */
     BASS_HANDOFF,
+
+    /**
+     * One low end at a time, and the change is a switch rather than a fade:
+     * the outgoing track keeps the bass until half the overlap is gone, then
+     * the incoming one has it whole.
+     *
+     * A DJ's hard swap. Nothing is ever cross-faded between the two kicks, so
+     * there is no window in which both are heard at once and none in which
+     * neither is.
+     */
+    HARD_BASS_SWAP,
 
     /** Filter ride whose outgoing side trails away through the beat-synced echo. */
     ECHO_RIDE,
@@ -291,8 +312,24 @@ private fun filterVariantFor(current: TransitionTrackInfo?, next: TransitionTrac
     for (character in key) {
         hash = (hash xor character.code.toULong()) * 0x100000001B3uL
     }
-    return FilterTransitionVariant.entries[(hash % FilterTransitionVariant.entries.size.toULong()).toInt()]
+    return AUTO_FILTER_VARIANTS[(hash % AUTO_FILTER_VARIANTS.size.toULong()).toInt()]
 }
+
+/**
+ * The gestures Automix may choose on its own.
+ *
+ * [FilterTransitionVariant.FULL_RANGE] and
+ * [FilterTransitionVariant.HARD_BASS_SWAP] are deliberately absent: the first
+ * is "leave the spectrum alone", which the analysis has no evidence to prefer
+ * over a real move, and the second is a hard switch a listener asks for by
+ * name rather than one the pair's character should spring on them. Both stay
+ * available in the Filter row.
+ */
+private val AUTO_FILTER_VARIANTS = listOf(
+    FilterTransitionVariant.SWEEP,
+    FilterTransitionVariant.BASS_HANDOFF,
+    FilterTransitionVariant.ECHO_RIDE,
+)
 
 /**
  * Gapless is for an album being played through, not for any two songs that
@@ -2301,7 +2338,12 @@ private fun mixPlan(
         // Gapless is its own path, decided before this one; a request for it
         // on a pair that is not album-sequential cannot be honoured here.
         TransitionStyle.GAPLESS -> plannedStyle
-        null -> plannedStyle
+        // An explicit filter is a statement about how the handoff is
+        // filtered, and the filtered handoff is where a filter shape is
+        // rendered. Without this the choice was silently dropped on any pair
+        // that happened to be beat-matchable, which is exactly the pair a
+        // listener is most likely to open the panel on.
+        null -> if (override?.filter != null) TransitionStyle.DJ_FILTER else plannedStyle
     }
     // The low end changes hands only on a blend; a filtered handoff keeps its
     // own bass handover, and a plain fade hands nothing over at all.
@@ -2310,7 +2352,17 @@ private fun mixPlan(
         TransitionStyle.DJ_FILTER -> hasBassContent
         else -> false
     }
-    val filterSweep = if (style == TransitionStyle.DJ_FILTER) FILTER_SWEEP else 0.0
+    // The two listener-chosen bass modes are not broadband sweeps: [FULL_RANGE]
+    // leaves the spectrum alone and [HARD_BASS_SWAP] moves only the low end.
+    val filterSweep = if (
+        style == TransitionStyle.DJ_FILTER &&
+        resolvedFilterVariant != FilterTransitionVariant.FULL_RANGE &&
+        resolvedFilterVariant != FilterTransitionVariant.HARD_BASS_SWAP
+    ) {
+        FILTER_SWEEP
+    } else {
+        0.0
+    }
     val effectiveFilterVariant = if (style == TransitionStyle.DJ_FILTER) resolvedFilterVariant else FilterTransitionVariant.SWEEP
     return TransitionPlan(
         markerVisible = true,
