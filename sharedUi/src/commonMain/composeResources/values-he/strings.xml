@@ -20,6 +20,8 @@
     <string name="automix_eq_flat">שטוח</string>
     <string name="automix_eq_warm">חם</string>
     <string name="automix_filter_bass_handoff">מסירת באס</string>
+    <string name="automix_filter_full_range">ללא החלפת בס</string>
+    <string name="automix_filter_hard_swap">החלפת בס חדה</string>
     <string name="automix_filter_sweep">סוויפ</string>
     <string name="automix_handoff_at">מסירה ב-%1$s</string>
     <string name="automix_key">סולם %1$s</string>

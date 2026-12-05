@@ -20,6 +20,8 @@
     <string name="automix_eq_flat">Düz</string>
     <string name="automix_eq_warm">Sıcak</string>
     <string name="automix_filter_bass_handoff">Bas devri</string>
+    <string name="automix_filter_full_range">Bas geçişi yok</string>
+    <string name="automix_filter_hard_swap">Sert bas geçişi</string>
     <string name="automix_filter_sweep">Süpürme</string>
     <string name="automix_handoff_at">%1$s\'de devir</string>
     <string name="automix_key">anahtar %1$s</string>

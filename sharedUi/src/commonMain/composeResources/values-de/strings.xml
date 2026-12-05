@@ -20,6 +20,8 @@
     <string name="automix_eq_flat">Neutral</string>
     <string name="automix_eq_warm">Warm</string>
     <string name="automix_filter_bass_handoff">Bassübergabe</string>
+    <string name="automix_filter_full_range">Kein Basswechsel</string>
+    <string name="automix_filter_hard_swap">Harter Basswechsel</string>
     <string name="automix_filter_sweep">Sweep</string>
     <string name="automix_handoff_at">Übergabe bei %1$s</string>
     <string name="automix_key">Tonart %1$s</string>

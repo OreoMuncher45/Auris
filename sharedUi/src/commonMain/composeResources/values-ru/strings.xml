@@ -20,6 +20,8 @@
     <string name="automix_eq_flat">Ровный</string>
     <string name="automix_eq_warm">Тёплый</string>
     <string name="automix_filter_bass_handoff">Передача баса</string>
+    <string name="automix_filter_full_range">Без переключения баса</string>
+    <string name="automix_filter_hard_swap">Резкое переключение баса</string>
     <string name="automix_filter_sweep">Свип</string>
     <string name="automix_handoff_at">Передача в %1$s</string>
     <string name="automix_key">тональность %1$s</string>

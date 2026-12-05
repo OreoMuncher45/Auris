@@ -20,6 +20,8 @@
     <string name="automix_eq_flat">フラット</string>
     <string name="automix_eq_warm">ウォーム</string>
     <string name="automix_filter_bass_handoff">ベースの引き継ぎ</string>
+    <string name="automix_filter_full_range">ベース切替なし</string>
+    <string name="automix_filter_hard_swap">ハードベース切替</string>
     <string name="automix_filter_sweep">スイープ</string>
     <string name="automix_handoff_at">%1$s で引き継ぎ</string>
     <string name="automix_key">キー %1$s</string>

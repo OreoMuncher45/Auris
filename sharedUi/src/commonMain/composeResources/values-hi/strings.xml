@@ -20,6 +20,8 @@
     <string name="automix_eq_flat">समतल</string>
     <string name="automix_eq_warm">गर्म</string>
     <string name="automix_filter_bass_handoff">बास हैंडऑफ</string>
+    <string name="automix_filter_full_range">कोई बास स्विच नहीं</string>
+    <string name="automix_filter_hard_swap">तेज़ बास स्विच</string>
     <string name="automix_filter_sweep">स्वीप</string>
     <string name="automix_handoff_at">%1$s पर हैंडऑफ</string>
     <string name="automix_key">की %1$s</string>

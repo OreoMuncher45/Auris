@@ -20,6 +20,8 @@
     <string name="automix_eq_flat">Neutre</string>
     <string name="automix_eq_warm">Chaud</string>
     <string name="automix_filter_bass_handoff">Relais des basses</string>
+    <string name="automix_filter_full_range">Sans changement de basses</string>
+    <string name="automix_filter_hard_swap">Bascule brutale des basses</string>
     <string name="automix_filter_sweep">Balayage</string>
     <string name="automix_handoff_at">Relais à %1$s</string>
     <string name="automix_key">tonalité %1$s</string>

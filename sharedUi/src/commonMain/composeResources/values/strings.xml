@@ -20,6 +20,8 @@
     <string name="automix_eq_flat">Flat</string>
     <string name="automix_eq_warm">Warm</string>
     <string name="automix_filter_bass_handoff">Bass handoff</string>
+    <string name="automix_filter_full_range">No bass switch</string>
+    <string name="automix_filter_hard_swap">Hard bass switch</string>
     <string name="automix_filter_sweep">Sweep</string>
     <string name="automix_handoff_at">Handoff at %1$s</string>
     <string name="automix_key">key %1$s</string>

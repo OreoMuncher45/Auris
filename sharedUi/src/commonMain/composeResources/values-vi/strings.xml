@@ -20,6 +20,8 @@
     <string name="automix_eq_flat">Phẳng</string>
     <string name="automix_eq_warm">Ấm</string>
     <string name="automix_filter_bass_handoff">Chuyển giao bass</string>
+    <string name="automix_filter_full_range">Không chuyển bass</string>
+    <string name="automix_filter_hard_swap">Chuyển bass dứt khoát</string>
     <string name="automix_filter_sweep">Quét</string>
     <string name="automix_handoff_at">Chuyển giao lúc %1$s</string>
     <string name="automix_key">giọng %1$s</string>

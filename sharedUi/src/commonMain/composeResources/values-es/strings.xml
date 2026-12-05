@@ -20,6 +20,8 @@
     <string name="automix_eq_flat">Plano</string>
     <string name="automix_eq_warm">Cálido</string>
     <string name="automix_filter_bass_handoff">Relevo de graves</string>
+    <string name="automix_filter_full_range">Sin cambio de graves</string>
+    <string name="automix_filter_hard_swap">Cambio de graves brusco</string>
     <string name="automix_filter_sweep">Barrido</string>
     <string name="automix_handoff_at">Relevo en %1$s</string>
     <string name="automix_key">tonalidad %1$s</string>

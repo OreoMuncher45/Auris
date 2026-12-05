@@ -20,6 +20,8 @@
     <string name="automix_eq_flat">平直</string>
     <string name="automix_eq_warm">温暖</string>
     <string name="automix_filter_bass_handoff">低音交接</string>
+    <string name="automix_filter_full_range">不切换低音</string>
+    <string name="automix_filter_hard_swap">硬切换低音</string>
     <string name="automix_filter_sweep">扫频</string>
     <string name="automix_handoff_at">在 %1$s 交接</string>
     <string name="automix_key">调性 %1$s</string>

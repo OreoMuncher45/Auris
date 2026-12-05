@@ -20,6 +20,8 @@
     <string name="automix_eq_flat">Piatto</string>
     <string name="automix_eq_warm">Caldo</string>
     <string name="automix_filter_bass_handoff">Passaggio dei bassi</string>
+    <string name="automix_filter_full_range">Nessun cambio di bassi</string>
+    <string name="automix_filter_hard_swap">Cambio di bassi netto</string>
     <string name="automix_filter_sweep">Sweep</string>
     <string name="automix_handoff_at">Passaggio a %1$s</string>
     <string name="automix_key">tonalità %1$s</string>

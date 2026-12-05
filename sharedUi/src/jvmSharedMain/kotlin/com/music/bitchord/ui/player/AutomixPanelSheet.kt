@@ -1005,12 +1005,20 @@ private fun filterOptions(
     draft: AutomixOverride,
     onDraft: (AutomixOverride) -> Unit,
 ): List<AutomixOption> {
-    val choices = listOf(null, FilterTransitionVariant.SWEEP, FilterTransitionVariant.BASS_HANDOFF)
+    val choices = listOf(
+        null,
+        FilterTransitionVariant.FULL_RANGE,
+        FilterTransitionVariant.SWEEP,
+        FilterTransitionVariant.BASS_HANDOFF,
+        FilterTransitionVariant.HARD_BASS_SWAP,
+    )
     return choices.map { choice ->
         AutomixOption(
             label = when (choice) {
                 null -> stringResource(Res.string.automix_choice_auto)
+                FilterTransitionVariant.FULL_RANGE -> stringResource(Res.string.automix_filter_full_range)
                 FilterTransitionVariant.SWEEP -> stringResource(Res.string.automix_filter_sweep)
+                FilterTransitionVariant.HARD_BASS_SWAP -> stringResource(Res.string.automix_filter_hard_swap)
                 else -> stringResource(Res.string.automix_filter_bass_handoff)
             },
             selected = draft.filter == choice,
@@ -1022,8 +1030,10 @@ private fun filterOptions(
 @Composable
 private fun filterLabel(filter: FilterTransitionVariant?): String = when (filter) {
     null -> stringResource(Res.string.automix_choice_auto)
+    FilterTransitionVariant.FULL_RANGE -> stringResource(Res.string.automix_filter_full_range)
     FilterTransitionVariant.SWEEP -> stringResource(Res.string.automix_filter_sweep)
     FilterTransitionVariant.BASS_HANDOFF -> stringResource(Res.string.automix_filter_bass_handoff)
+    FilterTransitionVariant.HARD_BASS_SWAP -> stringResource(Res.string.automix_filter_hard_swap)
     FilterTransitionVariant.ECHO_RIDE -> stringResource(Res.string.automix_effect_echo_out)
 }
 

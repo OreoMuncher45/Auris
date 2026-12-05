@@ -20,6 +20,8 @@
     <string name="automix_eq_flat">Płaski</string>
     <string name="automix_eq_warm">Ciepły</string>
     <string name="automix_filter_bass_handoff">Przekazanie basu</string>
+    <string name="automix_filter_full_range">Bez zmiany basu</string>
+    <string name="automix_filter_hard_swap">Twarda zmiana basu</string>
     <string name="automix_filter_sweep">Przemiatanie</string>
     <string name="automix_handoff_at">Przekazanie o %1$s</string>
     <string name="automix_key">tonacja %1$s</string>

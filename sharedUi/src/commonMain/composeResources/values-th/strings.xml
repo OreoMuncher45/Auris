@@ -20,6 +20,8 @@
     <string name="automix_eq_flat">เรียบ</string>
     <string name="automix_eq_warm">อบอุ่น</string>
     <string name="automix_filter_bass_handoff">ส่งต่อเบส</string>
+    <string name="automix_filter_full_range">ไม่สลับเบส</string>
+    <string name="automix_filter_hard_swap">สลับเบสแบบทันที</string>
     <string name="automix_filter_sweep">สวีป</string>
     <string name="automix_handoff_at">ส่งต่อที่ %1$s</string>
     <string name="automix_key">คีย์ %1$s</string>
