@@ -312,6 +312,28 @@ class PrecisionAudioSinkTest {
     }
 
     /**
+     * Media3 sizes the delegate for its 8x playback maximum once AudioTrack
+     * carries the speed — about four seconds on the float route. Every DSP
+     * switch is applied where audio is written, so that buffer is the wait
+     * between flipping a switch and hearing it; the sink caps it.
+     */
+    @Test
+    fun `the delegate buffer is capped so a dsp switch is heard at once`() {
+        val fakeDelegate = FakeAudioSink()
+        val sink = createSink(fakeDelegate, enableFloatOutput = true)
+        // A float route where Media3 asked for its four-second buffer.
+        val media3Buffer = 48_000 * 4 * 2 * 4
+        sink.configure(
+            AudioSink.AudioSinkConfig.Builder(rawFormat(C.ENCODING_PCM_FLOAT))
+                .setPreferredBufferSizeOverride(media3Buffer)
+                .build(),
+        )
+
+        val capped = fakeDelegate.configuredConfig!!.preferredBufferSizeOverride
+        assertEquals(48_000 * 2 * 4 * 300 / 1_000, capped)
+    }
+
+    /**
      * 24-bit in, float out, and the float carries the original integer exactly.
      *
      * Float is not a compromise here, it is the only container Media3 will open
