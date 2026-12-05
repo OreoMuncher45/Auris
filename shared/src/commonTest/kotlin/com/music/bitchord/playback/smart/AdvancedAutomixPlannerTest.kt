@@ -38,7 +38,12 @@ class AdvancedAutomixPlannerTest {
         )
     }
 
-    private fun plan(current: TrackAnalysis, next: TrackAnalysis, advanced: Boolean) = planTransition(
+    private fun plan(
+        current: TrackAnalysis,
+        next: TrackAnalysis,
+        advanced: Boolean,
+        override: AutomixOverride? = null,
+    ) = planTransition(
         analysis = current,
         nextAnalysis = next,
         currentTrack = TransitionTrackInfo(current.trackId, (current.duration * 1000).toLong()),
@@ -47,6 +52,7 @@ class AdvancedAutomixPlannerTest {
         duration = current.duration,
         mode = CrossfadeMode.SMART,
         advanced = advanced,
+        override = override,
     )
 
     @Test
@@ -93,7 +99,46 @@ class AdvancedAutomixPlannerTest {
             assertEquals(MIN_TRANSITION_BARS, first.transitionBars)
             first.filterVariant
         }.toSet()
-        assertEquals(FilterTransitionVariant.entries.toSet(), variants)
+        assertEquals(
+            setOf(
+                FilterTransitionVariant.SWEEP,
+                FilterTransitionVariant.BASS_HANDOFF,
+                FilterTransitionVariant.ECHO_RIDE,
+            ),
+            variants,
+        )
+    }
+
+    @Test
+    fun theListenerCanTurnTheFilterOffAndKeepBothBasses() {
+        val current = track("a", 120.0, "C major", vocal = 0.1)
+        val next = track("b", 97.0, "F♯ major", vocal = 0.1)
+        val planned = plan(
+            current,
+            next,
+            advanced = true,
+            override = AutomixOverride(filter = FilterTransitionVariant.FULL_RANGE),
+        )
+
+        assertEquals(TransitionStyle.DJ_FILTER, planned.transitionStyle)
+        assertEquals(FilterTransitionVariant.FULL_RANGE, planned.filterVariant)
+        assertEquals(0.0, planned.filterSweep)
+    }
+
+    @Test
+    fun theListenerCanAskForAHardBassSwitch() {
+        val current = track("a", 120.0, "C major", vocal = 0.1)
+        val next = track("b", 97.0, "F♯ major", vocal = 0.1)
+        val planned = plan(
+            current,
+            next,
+            advanced = true,
+            override = AutomixOverride(filter = FilterTransitionVariant.HARD_BASS_SWAP),
+        )
+
+        assertEquals(TransitionStyle.DJ_FILTER, planned.transitionStyle)
+        assertEquals(FilterTransitionVariant.HARD_BASS_SWAP, planned.filterVariant)
+        assertEquals(0.0, planned.filterSweep)
     }
 
     @Test
@@ -134,6 +179,22 @@ class AdvancedAutomixPlannerTest {
         assertEquals(TransitionStyle.DJ_BLEND, plan.transitionStyle, "8% apart should now beat-match")
         assertEquals(120.0 / 111.0, plan.incomingPlaybackRate, 1e-3)
         assertEquals(1.0, plan.outgoingPlaybackRate)
+    }
+
+    @Test
+    fun anExplicitFilterWinsOverABeatMatchedBlend() {
+        val current = track("same-a", 120.0, "C major", vocal = 0.1)
+        val next = track("same-b", 111.0, "C major", vocal = 0.1)
+        assertEquals(TransitionStyle.DJ_BLEND, plan(current, next, advanced = true).transitionStyle)
+
+        val chosen = plan(
+            current,
+            next,
+            advanced = true,
+            override = AutomixOverride(filter = FilterTransitionVariant.HARD_BASS_SWAP),
+        )
+        assertEquals(TransitionStyle.DJ_FILTER, chosen.transitionStyle)
+        assertEquals(FilterTransitionVariant.HARD_BASS_SWAP, chosen.filterVariant)
     }
 
     @Test

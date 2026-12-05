@@ -9,20 +9,21 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import androidx.media3.common.Player
-import com.music.bitchord.BuildConfig
 import com.music.bitchord.auth.AuthStore
 import com.music.bitchord.data.canvas.SpotifyToken
+import com.music.bitchord.data.innertube.StreamResolver
 import com.music.bitchord.data.lyrics.LyricsSource
 import com.music.bitchord.data.model.Song
+import com.music.bitchord.data.scrobbling.ScrobbleRetry
 import com.music.bitchord.data.sources.SourceKind
+import com.music.bitchord.data.stats.ReplayPeriod
 import com.music.bitchord.playback.EqLayout
 import com.music.bitchord.playback.EqualizerPreset
-import com.music.bitchord.playback.audio.JamesDspConfig
+import com.music.bitchord.dsp.JamesDspPrefs
+import com.music.bitchord.dsp.JamesDspProfiles
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.SharingStarted
@@ -203,6 +204,12 @@ enum class LocalMusicSort {
     TITLE_DESC,
     DATE_ADDED,
     DATE_MODIFIED,
+
+    /**
+     * Album by album, each in its release order by the files' own disc and
+     * track tags. Only offered when some file carries a track tag.
+     */
+    TRACK_NUMBER,
 }
 
 /**
@@ -235,6 +242,12 @@ object AppSettings {
 
     /** Only for the Discord, WebDAV and SMB secrets — everything else on here is plain prefs. */
     private lateinit var authStore: AuthStore
+
+    /**
+     * The encrypted store the Apple token lives in, kept apart from [prefs]:
+     * it is a bearer credential, and the settings file is plain text.
+     */
+    private var appleSecrets: SharedPreferences? = null
 
     /**
      * Quality ceilings, one per kind of connection — the point of the split is
@@ -292,6 +305,14 @@ object AppSettings {
      */
     val exportDownloads = MutableStateFlow(false)
 
+    /**
+     * Keep every liked song downloaded: the account's Liked Music is fetched
+     * whole on the next pass allowed to download, then each new like follows
+     * it. Off by default, like downloading any other playlist whole — see
+     * [com.music.bitchord.download.DownloadedPlaylistSync], which does the work.
+     */
+    val downloadLikedSongs = MutableStateFlow(false)
+
     /** Whether the active network charges for data. `null` while offline. */
     val meteredConnection = MutableStateFlow<Boolean?>(null)
 
@@ -317,12 +338,32 @@ object AppSettings {
     val smartFadeEnabled = MutableStateFlow(false)
 
     /**
+     * Turns the music down over the sleep timer's last 30 seconds instead of
+     * stopping it mid-phrase — see [com.music.bitchord.playback.SleepTimer.fadeVolume].
+     * Off by default, so a timer behaves as it always has until asked.
+     */
+    val sleepTimerFadeOut = MutableStateFlow(false)
+
+    /**
      * Blends a proved lossless copy in over the lossy stream it replaces,
      * instead of cutting the audio while the player rebuilds its source.
      * Off by default: the two masters can differ enough to double or phase
      * during the overlap, so it is only turned on after a confirmation.
      */
     val seamlessQualityUpgrade = MutableStateFlow(false)
+
+    /**
+     * The listener's word that their YouTube account has Premium, and that
+     * YouTube playback should take the signed-in route that reaches Premium's
+     * ~256kbps Opus (itag 774) instead of the anonymous 251 — the route
+     * age-restricted tracks already take. See
+     * [InnerTubeXResolver.extract][com.music.bitchord.data.innertube.InnerTubeXResolver.extract].
+     *
+     * Off by default and asked rather than detected: nothing InnerTubeX
+     * exposes confirms the entitlement, and claiming it for an account
+     * without Premium only costs that account the faster anonymous route.
+     */
+    val youtubePremiumAudio = MutableStateFlow(false)
 
     /**
      * Whether the songs kept on the device are upgraded to a better copy
@@ -622,33 +663,9 @@ object AppSettings {
      */
     val equalizerPreset = MutableStateFlow(EqualizerPreset.FLAT)
 
-    // ---- JamesDSP ---------------------------------------------------------
-    //
-    // A second, native tone/space stage after BitChord's own equaliser. It is
-    // deliberately opt-in and neutral by default: bass, widening, tube drive
-    // and reverb all start at zero, so turning the engine on alone does not
-    // change the sound beyond its final safety limiter. See
-    // `JamesDspProcessor` for why this runs in-process rather than capturing
-    // the audio session.
-    val jamesDspEnabled = MutableStateFlow(false)
-
-    /** Auto bass boost, 0..15 dB. Zero means the effect is bypassed. */
-    val jamesDspBassGainDb = MutableStateFlow(0f)
-
-    /** Stereo widening, 0 or 20..80. Zero means bypassed. */
-    val jamesDspStereoLevel = MutableStateFlow(0f)
-
-    /** Vacuum-tube harmonic drive, 0..100. Zero means bypassed. */
-    val jamesDspTubeLevel = MutableStateFlow(0f)
-
-    /** -1 is off; otherwise an SF2 reverb preset index (0..18). */
-    val jamesDspReverbPreset = MutableStateFlow(-1)
-
-    /** Pre-level trim, -15..+15 dB. */
-    val jamesDspPreGainDb = MutableStateFlow(0f)
-
-    /** Final limiter, at -1 dBFS. Off leaves only the engine's 0 dB clamp. */
-    val jamesDspLimiter = MutableStateFlow(true)
+    // JamesDSP has its own preference store (`JamesDspPrefs`), using
+    // RootlessJamesDSP's namespaces and keys so its preset archives load
+    // unchanged. Nothing DSP-related belongs in this class.
 
     val playbackSpeed = MutableStateFlow(1.0f)
     val themeMode = MutableStateFlow(ThemeMode.DARK)
@@ -728,6 +745,12 @@ object AppSettings {
     /** Put the playing track's codec, bitrate and sample rate on the player. */
     val showNerdStats = MutableStateFlow(false)
 
+    /**
+     * The "Best Part" button on the player's artwork, which skips to the part of
+     * the song listeners replay most. On unless turned off.
+     */
+    val showBestPart = MutableStateFlow(true)
+
     /** Freezes the main player's mesh gradient instead of letting it drift/crossfade. */
     val reduceAnimation = MutableStateFlow(false)
 
@@ -758,6 +781,22 @@ object AppSettings {
      * metadata appears immediately while the catalogue match is resolved.
      */
     val preferMusicOnly = MutableStateFlow(false)
+
+    /** Tracks whose one-shot Convert to Video prompt has already been shown. */
+    val videoConversionPromptHistory = MutableStateFlow<Set<String>>(emptySet())
+
+    /** Whether the one-shot "Convert to Video" offer is shown over the artwork at all. */
+    val videoConversionPromptEnabled = MutableStateFlow(true)
+
+    /**
+     * The listener's pasted Apple Music `Music-User-Token`, when they have one.
+     *
+     * Null means none was pasted, and Apple's account reads fall back to the
+     * addon's configured token, then to nothing. Kept in an encrypted store —
+     * see `EncryptedPrefs` — because it is an account credential; the public
+     * catalog needs no token at all.
+     */
+    val appleUserToken = MutableStateFlow<String?>(null)
 
     /** Analyzes audio waveform/envelope to align matching playback moment between versions. */
     val smartVersionAlignment = MutableStateFlow(true)
@@ -955,6 +994,20 @@ object AppSettings {
     val zoomOutAlbumArt = MutableStateFlow(false)
 
     /**
+     * Shows the track's total length at the end of the player's scrubber,
+     * in place of the time left. Off by default: the countdown is the
+     * player's own look.
+     */
+    val showTotalDuration = MutableStateFlow(false)
+
+    /**
+     * The period last picked on the Replay page, which it opens on next time.
+     * This year until one is picked. Device-local, like the listening it
+     * charts — see [DEVICE_LOCAL].
+     */
+    val replayPeriod = MutableStateFlow(ReplayPeriod.DEFAULT)
+
+    /**
      * Puts v1.5's backdrop back on the player: four quantised blobs drifting
      * behind the whole screen, rather than the artwork's own colours hung off
      * the sleeve's bottom edge.
@@ -971,6 +1024,15 @@ object AppSettings {
      */
     val legacyMeshGradient = MutableStateFlow(false)
 
+    /**
+     * The dark-or-bright overlay the player lays over its blurred backdrop so
+     * the buttons keep their contrast against it: black under light ink over a
+     * bright cover, white under dark ink over a dark one. Off by default, so
+     * the blur is seen as it is — the 3.1 look; on, the buttons win over the
+     * picture. See [com.music.bitchord.ui.player.PlayerInkContrast].
+     */
+    val backdropOverlay = MutableStateFlow(false)
+
     /** Restores the expanded player to the surface the listener left open. */
     val lastPlayerScreen = MutableStateFlow(LastPlayerScreen.MAIN)
 
@@ -982,6 +1044,21 @@ object AppSettings {
      * a switch, and [lyricsSources] narrows which of them get asked.
      */
     val syncedLyrics = MutableStateFlow(true)
+
+    /** Draws the app mark at the top of a shared lyrics card. */
+    val lyricsCardLogo = MutableStateFlow(true)
+
+    /**
+     * Keeps an instrumental on a shared lyrics card as the player's three dots,
+     * rather than folding the break into the plain ellipsis that marks a cut.
+     */
+    val lyricsCardInstrumentals = MutableStateFlow(true)
+
+    /**
+     * The radio waves for the Radio tab and the "Start radio" row, instead of the
+     * stock Material dial. Off restores the icon this app shipped with.
+     */
+    val modernRadioIcon = MutableStateFlow(true)
 
     /** The databases [syncedLyrics] may ask. Empty is the same as off. */
     val lyricsSources = MutableStateFlow(LyricsSource.offered.toSet())
@@ -1025,17 +1102,6 @@ object AppSettings {
 
     // ── Replay ──────────────────────────────────────────────────────────────
 
-    /**
-     * Whether Replay may work out a genre chart.
-     *
-     * Its own switch because it is the one part of Replay that isn't purely
-     * local: everything else on that page is counted on this device and never
-     * leaves it, while a genre has to be looked up by artist name — see
-     * [ArtistFacts][com.music.bitchord.data.stats.ArtistFacts]. On by default,
-     * since it sends a name and nothing else and the answer is what makes a
-     * quarter of the page exist; off, the genre chart simply isn't drawn.
-     */
-    val replayGenres = MutableStateFlow(true)
 
     // ── Library ─────────────────────────────────────────────────────────────
 
@@ -1054,9 +1120,10 @@ object AppSettings {
      *
      * A grid of covers says nothing about how many tracks are in a playlist
      * or when it was last touched, and a listener with thirty playlists wants
-     * to read the names rather than look at thirty squares.
+     * to read the names rather than look at thirty squares. A list is the
+     * default; the switch still opens the covers.
      */
-    val libraryPlaylistsViewType = MutableStateFlow(LibraryViewType.GRID)
+    val libraryPlaylistsViewType = MutableStateFlow(LibraryViewType.LIST)
 
     /**
      * Whether the synthetic Flow card is offered on Home.
@@ -1298,18 +1365,6 @@ object AppSettings {
     /** One release gate shared by the settings UI and the playback service. */
     val scrobblingAvailable = true
 
-    val lastfmEnabled = MutableStateFlow(false)
-    val lastfmUsername = MutableStateFlow("")
-    val lastfmSessionKey = MutableStateFlow("")
-    val lastfmApiKey = MutableStateFlow("")
-    val lastfmSecret = MutableStateFlow("")
-    val lastfmEndpoint = MutableStateFlow("")
-    val lastfmScrobbleEnabled = MutableStateFlow(false)
-    val lastfmNowPlaying = MutableStateFlow(false)
-    val lastfmPrimaryArtistOnly = MutableStateFlow(false)
-    val scrobbleMinDuration = MutableStateFlow(30)
-    val scrobbleDelayPercent = MutableStateFlow(0.5f)
-    val scrobbleDelaySeconds = MutableStateFlow(180)
     val listenBrainzEnabled = MutableStateFlow(false)
     val listenBrainzToken = MutableStateFlow("")
     val listenBrainzPrimaryArtistOnly = MutableStateFlow(false)
@@ -1555,11 +1610,17 @@ object AppSettings {
         offlineModeFlow.value =
             runCatching { prefs.getBoolean(KEY_OFFLINE_MODE, false) }.getOrDefault(false)
         com.music.bitchord.data.spotify.LocalPlaylistStore.init(context)
+        com.music.bitchord.data.spotify.SavedReleaseStore.init(context)
         // The listener's own Automix choices, kept with the songs. Initialized
         // here because this is the first point at which the app has a place to
         // keep files, and a choice that forgets itself when the app closes is
         // not a choice.
         com.music.bitchord.playback.AutomixProfiles.init(context.filesDir)
+        // Installs the bundled IRs/DDCs/Liveprog scripts and loads the DSP
+        // preferences. Kept separate from this class because the namespaces
+        // and keys are RootlessJamesDSP's, not BitChord's.
+        JamesDspPrefs.init(context)
+        JamesDspProfiles.init(context)
         readAll()
         watchConnection(context)
         // The offline verdict, published to the one place every request in the
@@ -1578,6 +1639,29 @@ object AppSettings {
     }
 
     /**
+     * Opens the encrypted store the Apple account token lives in and publishes
+     * what it holds.
+     *
+     * Separate from [init] on purpose: it touches the device Keystore, and
+     * [init] is called by tests that have no business standing one up. The
+     * application calls this once, right after [init]; a caller that never does
+     * simply has no Apple account token, which is the same state as never
+     * having pasted one.
+     */
+    fun initAppleAccount(context: Context) {
+        appleSecrets = runCatching {
+            com.music.bitchord.auth.EncryptedPrefs.open(
+                context.applicationContext,
+                "bitchord_apple",
+                "bitchord_apple_plain",
+            )
+        }.getOrNull()
+        appleUserToken.value = appleSecrets
+            ?.getString(KEY_APPLE_USER_TOKEN, null)
+            ?.takeIf { it.isNotBlank() }
+    }
+
+    /**
      * Re-reads every setting off disk.
      *
      * The one caller is an import ([Backup][com.music.bitchord.data.stats.Backup]),
@@ -1590,7 +1674,10 @@ object AppSettings {
      */
     fun reload() {
         if (!this::prefs.isInitialized) return
+        val premiumAudio = youtubePremiumAudio.value
         readAll()
+        // A restore that flips it leaves URLs picked under the old route.
+        if (youtubePremiumAudio.value != premiumAudio) StreamResolver.forgetResolved()
     }
 
     private fun readAll() {
@@ -1605,9 +1692,12 @@ object AppSettings {
         downloadQuality.value = readDownloadQuality()
         wifiOnlyDownloads.value = prefs.getBoolean(KEY_WIFI_ONLY_DOWNLOADS, true)
         exportDownloads.value = prefs.getBoolean(KEY_EXPORT_DOWNLOADS, false)
+        downloadLikedSongs.value = prefs.getBoolean(KEY_DOWNLOAD_LIKED_SONGS, false)
         crossfadeSeconds.value = prefs.getInt(KEY_CROSSFADE, 0)
         smartFadeEnabled.value = prefs.getBoolean(KEY_SMART_FADE, false)
+        sleepTimerFadeOut.value = prefs.getBoolean(KEY_SLEEP_TIMER_FADE_OUT, false)
         seamlessQualityUpgrade.value = prefs.getBoolean(KEY_SEAMLESS_QUALITY_UPGRADE, false)
+        youtubePremiumAudio.value = prefs.getBoolean(KEY_YOUTUBE_PREMIUM_AUDIO, false)
         autoUpgradeLocalStorage.value = prefs.getBoolean(KEY_AUTO_UPGRADE_LOCAL_STORAGE, true)
         automixPerformanceMode.value = runCatching {
             AutomixPerformanceMode.valueOf(
@@ -1669,15 +1759,6 @@ object AppSettings {
         equalizerBalance.value = prefs.getFloat(KEY_EQ_BALANCE, 0f).coerceIn(-1f, 1f)
         equalizerBands.value = readEqualizerBands()
         equalizerPreset.value = EqualizerPreset.matching(equalizerBands.value)
-        jamesDspEnabled.value = prefs.getBoolean(KEY_JAMESDSP_ENABLED, false)
-        jamesDspBassGainDb.value = prefs.getFloat(KEY_JAMESDSP_BASS_DB, 0f).coerceIn(0f, 15f)
-        jamesDspStereoLevel.value = JamesDspConfig.safeStereoLevel(
-            prefs.getFloat(KEY_JAMESDSP_STEREO, 0f),
-        )
-        jamesDspTubeLevel.value = prefs.getFloat(KEY_JAMESDSP_TUBE, 0f).coerceIn(0f, 100f)
-        jamesDspReverbPreset.value = prefs.getInt(KEY_JAMESDSP_REVERB, -1).coerceIn(-1, 18)
-        jamesDspPreGainDb.value = prefs.getFloat(KEY_JAMESDSP_PREGAIN_DB, 0f).coerceIn(-15f, 15f)
-        jamesDspLimiter.value = prefs.getBoolean(KEY_JAMESDSP_LIMITER, true)
         playbackSpeed.value = prefs.getFloat(KEY_SPEED, 1.0f)
         themeMode.value = runCatching {
             ThemeMode.valueOf(prefs.getString(KEY_THEME, null) ?: "DARK")
@@ -1719,6 +1800,7 @@ object AppSettings {
         shuffleEnabled.value = prefs.getBoolean(KEY_SHUFFLE_ENABLED, false)
         repeatMode.value = prefs.getInt(KEY_REPEAT_MODE, Player.REPEAT_MODE_OFF)
         showNerdStats.value = prefs.getBoolean(KEY_NERD_STATS, false)
+        showBestPart.value = prefs.getBoolean(KEY_BEST_PART, true)
         reduceAnimation.value = prefs.getBoolean(KEY_REDUCE_ANIMATION, lowEndDevice)
         highPerformanceMode.value = prefs.getBoolean(KEY_HIGH_PERFORMANCE_MODE, false)
         performanceRefreshRate.value = normalizePerformanceRefreshRate(
@@ -1730,6 +1812,8 @@ object AppSettings {
         swipeToPlayNext.value = prefs.getBoolean(KEY_SWIPE_TO_PLAY_NEXT, false)
         dontRepeatSuggestions.value = prefs.getBoolean(KEY_DONT_REPEAT_SUGGESTIONS, false)
         preferMusicOnly.value = prefs.getBoolean(KEY_PREFER_MUSIC_ONLY, false)
+        refreshVideoConversionPromptHistory()
+        videoConversionPromptEnabled.value = prefs.getBoolean(KEY_VIDEO_CONVERSION_PROMPT_ENABLED, true)
         smartVersionAlignment.value = prefs.getBoolean(KEY_SMART_VERSION_ALIGNMENT, true)
         reduceDynamicBlur.value = prefs.getBoolean(KEY_REDUCE_BLUR, lowEndDevice)
         liquidGlass.value = prefs.getBoolean(KEY_LIQUID_GLASS, false)
@@ -1761,13 +1845,19 @@ object AppSettings {
         spotifyCanvasEnabled.value = prefs.getBoolean(KEY_SPOTIFY_CANVAS_ENABLED, true)
         fullBleedArtwork.value = prefs.getBoolean(KEY_FULL_BLEED_ARTWORK, true)
         zoomOutAlbumArt.value = prefs.getBoolean(KEY_ZOOM_OUT_ALBUM_ART, false)
+        showTotalDuration.value = prefs.getBoolean(KEY_SHOW_TOTAL_DURATION, false)
+        replayPeriod.value = ReplayPeriod.named(prefs.getString(KEY_REPLAY_PERIOD, null))
         legacyMeshGradient.value = prefs.getBoolean(KEY_LEGACY_MESH_GRADIENT, false)
+        backdropOverlay.value = prefs.getBoolean(KEY_BACKDROP_OVERLAY, false)
         lastPlayerScreen.value = runCatching {
             LastPlayerScreen.valueOf(
                 prefs.getString(KEY_LAST_PLAYER_SCREEN, null) ?: LastPlayerScreen.MAIN.name,
             )
         }.getOrDefault(LastPlayerScreen.MAIN)
         syncedLyrics.value = prefs.getBoolean(KEY_SYNCED_LYRICS, true)
+        lyricsCardLogo.value = prefs.getBoolean(KEY_LYRICS_CARD_LOGO, true)
+        lyricsCardInstrumentals.value = prefs.getBoolean(KEY_LYRICS_CARD_INSTRUMENTALS, true)
+        modernRadioIcon.value = prefs.getBoolean(KEY_MODERN_RADIO_ICON, true)
         lyricsSources.value = readLyricsSources()
         lyricsSourceOrder.value = readLyricsSourceOrder()
         prioritizeSyllableSync.value = prefs.getBoolean(KEY_PRIORITIZE_SYLLABLE_SYNC, false)
@@ -1780,23 +1870,10 @@ object AppSettings {
         customFontPath.value = prefs.getString(KEY_CUSTOM_FONT_PATH, null)
         scriptFonts.value = prefs.getBoolean(KEY_SCRIPT_FONTS, true)
         showCacheFolder.value = prefs.getBoolean(KEY_SHOW_CACHE_FOLDER, false)
-        lastfmEnabled.value = prefs.getBoolean(KEY_LASTFM_ENABLED, false)
-        lastfmUsername.value = prefs.getString(KEY_LASTFM_USERNAME, "").orEmpty()
-        lastfmSessionKey.value = prefs.getString(KEY_LASTFM_SESSION_KEY, "").orEmpty()
-        lastfmApiKey.value = prefs.getString(KEY_LASTFM_API_KEY, "").orEmpty().ifBlank { BuildConfig.LASTFM_API_KEY }
-        lastfmSecret.value = prefs.getString(KEY_LASTFM_SECRET, "").orEmpty().ifBlank { BuildConfig.LASTFM_SECRET }
-        lastfmEndpoint.value = prefs.getString(KEY_LASTFM_ENDPOINT, "").orEmpty()
-        lastfmScrobbleEnabled.value = prefs.getBoolean(KEY_LASTFM_SCROBBLE_ENABLED, false)
-        lastfmNowPlaying.value = prefs.getBoolean(KEY_LASTFM_NOW_PLAYING, false) && lastfmScrobbleEnabled.value
-        lastfmPrimaryArtistOnly.value = prefs.getBoolean(KEY_LASTFM_PRIMARY_ARTIST_ONLY, false)
-        scrobbleMinDuration.value = prefs.getInt(KEY_SCROBBLE_MIN_DURATION, 30)
-        scrobbleDelayPercent.value = prefs.getFloat(KEY_SCROBBLE_DELAY_PERCENT, 0.5f)
-        scrobbleDelaySeconds.value = prefs.getInt(KEY_SCROBBLE_DELAY_SECONDS, 180)
         listenBrainzEnabled.value = prefs.getBoolean(KEY_LISTENBRAINZ_ENABLED, false)
         listenBrainzToken.value = prefs.getString(KEY_LISTENBRAINZ_TOKEN, "").orEmpty()
         listenBrainzPrimaryArtistOnly.value = prefs.getBoolean(KEY_LISTENBRAINZ_PRIMARY_ARTIST_ONLY, false)
         spotifySpdcToken.value = prefs.getString(KEY_SPOTIFY_SPDC_TOKEN, "").orEmpty()
-        replayGenres.value = prefs.getBoolean(KEY_REPLAY_GENRES, true)
         filterNonMusicAudio.value = prefs.getBoolean(KEY_FILTER_NON_MUSIC_AUDIO, true)
         localMusicSort.value = readLocalMusicSort(KEY_LOCAL_MUSIC_SORT)
         downloadedMusicSort.value = readLocalMusicSort(KEY_DOWNLOADED_MUSIC_SORT)
@@ -1805,7 +1882,7 @@ object AppSettings {
         homeRecentsViewType.value = readLibraryViewType(KEY_HOME_RECENTS_VIEW_TYPE)
         libraryPlaylistsViewType.value = readLibraryViewType(
             KEY_LIBRARY_PLAYLISTS_VIEW_TYPE,
-            fallback = LibraryViewType.GRID,
+            fallback = LibraryViewType.LIST,
         )
         homeFlowVisible.value = prefs.getBoolean(KEY_HOME_FLOW_VISIBLE, true)
         homeReplayVisible.value = prefs.getBoolean(KEY_HOME_REPLAY_VISIBLE, true)
@@ -1944,7 +2021,6 @@ object AppSettings {
      */
     private fun watchConnection(context: Context) {
         val manager = context.getSystemService(ConnectivityManager::class.java) ?: return
-        var pendingCheck: Job? = null
 
         // A connected network is not the same thing as a working one. Wi-Fi
         // with no internet behind it — the router is up, the line is down —
@@ -1953,59 +2029,52 @@ object AppSettings {
         // while the detector insists it is fine. The system's own probe is the
         // answer: VALIDATED is set only after it got an answer from the
         // internet, so a captive portal and a dead line both read as offline.
+        fun NetworkCapabilities.working() =
+            hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+
+        // Asked once, before any callback: with no network at all the system
+        // sends none, and the verdict has to learn "offline" from somewhere.
         val actuallyUp = {
             runCatching {
                 val network = manager.activeNetwork ?: return@runCatching false
-                val capabilities = manager.getNetworkCapabilities(network)
-                    ?: return@runCatching false
-                capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
-                    capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                manager.getNetworkCapabilities(network)?.working() == true
             }.getOrDefault(false)
         }
 
-        // Believed immediately when a network is there; believed gone only after
-        // the grace period, and only if it is *still* gone by then. `activeNetwork`
-        // is null for a moment on every handover, and the player reads this to
-        // choose between a downloaded file and a stream — a verdict that
-        // flickers for 200ms mid-handover is how one queue came out as files and
-        // the next as streams.
-        //
-        // The wait has to be *scheduled*, not read from the clock inside the
-        // callback. Reading it there meant the verdict was only ever computed at
-        // the instant the callback ran, which is always inside the grace: with
-        // no network at all the only callback is the initial one, so the app
-        // believed it could stream forever and no downloaded file ever played.
-        val markStreaming = {
-            pendingCheck?.cancel()
-            pendingCheck = null
-            streamingAvailableFlow.value = true
+        // The verdict itself follows the callbacks, not the system's answer —
+        // which lags them. See [ConnectionWatch] for the grace period and why.
+        val watch = ConnectionWatch(networkScope, NETWORK_LOST_GRACE_MS, actuallyUp) { up ->
+            streamingAvailableFlow.value = up
         }
 
-        val refresh = {
-            if (actuallyUp()) {
-                markStreaming()
-            } else {
-                pendingCheck?.cancel()
-                pendingCheck = networkScope.launch {
-                    delay(NETWORK_LOST_GRACE_MS)
-                    if (!actuallyUp()) streamingAvailableFlow.value = false
-                    pendingCheck = null
-                }
-            }
+        val refreshMetered = {
             meteredConnection.value = runCatching {
                 if (manager.activeNetwork == null) null else manager.isActiveNetworkMetered
             }.getOrNull()
         }
-        refresh()
+        watch.start()
+        refreshMetered()
         runCatching {
             manager.registerDefaultNetworkCallback(
                 object : ConnectivityManager.NetworkCallback() {
-                    override fun onAvailable(network: Network) = refresh()
-                    override fun onLost(network: Network) = refresh()
+                    override fun onAvailable(network: Network) {
+                        watch.onAvailable(network)
+                        refreshMetered()
+                    }
+
+                    override fun onLost(network: Network) {
+                        watch.onLost(network)
+                        refreshMetered()
+                    }
+
                     override fun onCapabilitiesChanged(
                         network: Network,
                         capabilities: NetworkCapabilities,
-                    ) = refresh()
+                    ) {
+                        watch.onCapabilities(network, capabilities.working())
+                        refreshMetered()
+                    }
                 },
             )
         }
@@ -2145,19 +2214,32 @@ object AppSettings {
         prefs.edit().putBoolean(KEY_WIFI_ONLY_DOWNLOADS, value).apply()
     }
 
-    fun setCrossfadeSeconds(value: Int) {
-        crossfadeSeconds.value = value
-        prefs.edit().putInt(KEY_CROSSFADE, value).apply()
-    }
-
     fun setSmartFadeEnabled(value: Boolean) {
         smartFadeEnabled.value = value
         prefs.edit().putBoolean(KEY_SMART_FADE, value).apply()
     }
 
+    fun setCrossfadeSeconds(value: Int) {
+        crossfadeSeconds.value = value
+        prefs.edit().putInt(KEY_CROSSFADE, value).apply()
+    }
+
+
+    fun setSleepTimerFadeOut(value: Boolean) {
+        sleepTimerFadeOut.value = value
+        prefs.edit().putBoolean(KEY_SLEEP_TIMER_FADE_OUT, value).apply()
+    }
+
     fun setSeamlessQualityUpgrade(value: Boolean) {
         seamlessQualityUpgrade.value = value
         prefs.edit().putBoolean(KEY_SEAMLESS_QUALITY_UPGRADE, value).apply()
+    }
+
+    fun setYoutubePremiumAudio(value: Boolean) {
+        youtubePremiumAudio.value = value
+        prefs.edit().putBoolean(KEY_YOUTUBE_PREMIUM_AUDIO, value).apply()
+        // Remembered URLs were picked under the old route; the next play asks again.
+        StreamResolver.forgetResolved()
     }
 
     /**
@@ -2184,15 +2266,6 @@ object AppSettings {
      * [com.music.bitchord.util.AppRelaunch] — because a settings write has no
      * business killing the process behind the screen that called it.
      */
-    fun setHomeProvider(value: HomeProvider) {
-        homeProvider.value = value
-        // Committed, not applied: the caller restarts the process as soon as
-        // this returns, and an async write that has not reached disk when the
-        // process dies is a switch that reports success and comes back on the
-        // old provider — which is exactly what it did.
-        prefs.edit().putString(KEY_HOME_PROVIDER, value.name).commit()
-    }
-
     /**
      * Records the engine in the preferences.
      *
@@ -2202,6 +2275,15 @@ object AppSettings {
     fun setAutomixEngine(value: AutomixEngine) {
         automixEngine.value = value
         prefs.edit().putString(KEY_AUTOMIX_ENGINE, value.name).apply()
+    }
+
+    fun setHomeProvider(value: HomeProvider) {
+        homeProvider.value = value
+        // Committed, not applied: the caller restarts the process as soon as
+        // this returns, and an async write that has not reached disk when the
+        // process dies is a switch that reports success and comes back on the
+        // old provider — which is exactly what it did.
+        prefs.edit().putString(KEY_HOME_PROVIDER, value.name).commit()
     }
 
     fun setSkipSilence(value: Boolean) {
@@ -2243,46 +2325,6 @@ object AppSettings {
     fun setEqualizerEnabled(value: Boolean) {
         equalizerEnabled.value = value
         prefs.edit().putBoolean(KEY_EQ_ENABLED, value).apply()
-    }
-
-    fun setJamesDspEnabled(value: Boolean) {
-        jamesDspEnabled.value = value
-        prefs.edit().putBoolean(KEY_JAMESDSP_ENABLED, value).apply()
-    }
-
-    fun setJamesDspBassGain(value: Float) {
-        val clamped = value.coerceIn(0f, 15f)
-        jamesDspBassGainDb.value = clamped
-        prefs.edit().putFloat(KEY_JAMESDSP_BASS_DB, clamped).apply()
-    }
-
-    fun setJamesDspStereoLevel(value: Float) {
-        val clamped = JamesDspConfig.safeStereoLevel(value)
-        jamesDspStereoLevel.value = clamped
-        prefs.edit().putFloat(KEY_JAMESDSP_STEREO, clamped).apply()
-    }
-
-    fun setJamesDspTubeLevel(value: Float) {
-        val clamped = value.coerceIn(0f, 100f)
-        jamesDspTubeLevel.value = clamped
-        prefs.edit().putFloat(KEY_JAMESDSP_TUBE, clamped).apply()
-    }
-
-    fun setJamesDspReverbPreset(value: Int) {
-        val clamped = value.coerceIn(-1, 18)
-        jamesDspReverbPreset.value = clamped
-        prefs.edit().putInt(KEY_JAMESDSP_REVERB, clamped).apply()
-    }
-
-    fun setJamesDspPreGain(value: Float) {
-        val clamped = value.coerceIn(-15f, 15f)
-        jamesDspPreGainDb.value = clamped
-        prefs.edit().putFloat(KEY_JAMESDSP_PREGAIN_DB, clamped).apply()
-    }
-
-    fun setJamesDspLimiter(value: Boolean) {
-        jamesDspLimiter.value = value
-        prefs.edit().putBoolean(KEY_JAMESDSP_LIMITER, value).apply()
     }
 
     fun setEqualizerMode(value: EqualizerMode) {
@@ -2347,6 +2389,11 @@ object AppSettings {
     fun setPlaybackSpeed(value: Float) {
         playbackSpeed.value = value
         prefs.edit().putFloat(KEY_SPEED, value).apply()
+    }
+
+    fun setShowBestPart(value: Boolean) {
+        showBestPart.value = value
+        prefs.edit().putBoolean(KEY_BEST_PART, value).apply()
     }
 
     fun setShowNerdStats(value: Boolean) {
@@ -2426,6 +2473,41 @@ object AppSettings {
     fun setPreferMusicOnly(value: Boolean) {
         preferMusicOnly.value = value
         prefs.edit().putBoolean(KEY_PREFER_MUSIC_ONLY, value).apply()
+    }
+
+    fun setVideoConversionPromptEnabled(value: Boolean) {
+        videoConversionPromptEnabled.value = value
+        prefs.edit().putBoolean(KEY_VIDEO_CONVERSION_PROMPT_ENABLED, value).apply()
+    }
+
+    /**
+     * Stores (or clears) the listener's pasted Apple `Music-User-Token`.
+     *
+     * A blank value removes the key rather than storing an empty one: "no
+     * token" and "an empty token" are the same state, and the resolver should
+     * fall through to the addon on either.
+     */
+    fun setAppleUserToken(token: String?) {
+        val clean = token?.trim()?.takeIf { it.isNotEmpty() }
+        appleUserToken.value = clean
+        appleSecrets?.let { store ->
+            store.edit().apply {
+                if (clean == null) remove(KEY_APPLE_USER_TOKEN) else putString(KEY_APPLE_USER_TOKEN, clean)
+            }.apply()
+        }
+    }
+
+    internal fun refreshVideoConversionPromptHistory() {
+        videoConversionPromptHistory.value = prefs.getStringSet(KEY_VIDEO_CONVERSION_PROMPTS, emptySet())
+            .orEmpty()
+            .toSet()
+    }
+
+    fun markVideoConversionPromptShown(trackId: String) {
+        if (trackId.isBlank() || trackId in videoConversionPromptHistory.value) return
+        val updated = videoConversionPromptHistory.value + trackId
+        videoConversionPromptHistory.value = updated
+        prefs.edit().putStringSet(KEY_VIDEO_CONVERSION_PROMPTS, updated).apply()
     }
 
     fun setSmartVersionAlignment(value: Boolean) {
@@ -2548,6 +2630,21 @@ object AppSettings {
     fun setSyncedLyrics(value: Boolean) {
         syncedLyrics.value = value
         prefs.edit().putBoolean(KEY_SYNCED_LYRICS, value).apply()
+    }
+
+    fun setLyricsCardLogo(value: Boolean) {
+        lyricsCardLogo.value = value
+        prefs.edit().putBoolean(KEY_LYRICS_CARD_LOGO, value).apply()
+    }
+
+    fun setLyricsCardInstrumentals(value: Boolean) {
+        lyricsCardInstrumentals.value = value
+        prefs.edit().putBoolean(KEY_LYRICS_CARD_INSTRUMENTALS, value).apply()
+    }
+
+    fun setModernRadioIcon(value: Boolean) {
+        modernRadioIcon.value = value
+        prefs.edit().putBoolean(KEY_MODERN_RADIO_ICON, value).apply()
     }
 
     fun setLyricsSources(value: Set<LyricsSource>) {
@@ -2690,9 +2787,25 @@ object AppSettings {
         prefs.edit().putBoolean(KEY_ZOOM_OUT_ALBUM_ART, value).apply()
     }
 
+    fun setShowTotalDuration(value: Boolean) {
+        showTotalDuration.value = value
+        prefs.edit().putBoolean(KEY_SHOW_TOTAL_DURATION, value).apply()
+    }
+
+    fun setReplayPeriod(value: ReplayPeriod) {
+        if (replayPeriod.value == value) return
+        replayPeriod.value = value
+        prefs.edit().putString(KEY_REPLAY_PERIOD, value.name).apply()
+    }
+
     fun setLegacyMeshGradient(value: Boolean) {
         legacyMeshGradient.value = value
         prefs.edit().putBoolean(KEY_LEGACY_MESH_GRADIENT, value).apply()
+    }
+
+    fun setBackdropOverlay(value: Boolean) {
+        backdropOverlay.value = value
+        prefs.edit().putBoolean(KEY_BACKDROP_OVERLAY, value).apply()
     }
 
     fun setLastPlayerScreen(value: LastPlayerScreen) {
@@ -2720,55 +2833,10 @@ object AppSettings {
         prefs.edit().putBoolean(KEY_SHOW_CACHE_FOLDER, value).apply()
     }
 
-    fun setLastfmEnabled(value: Boolean) {
-        lastfmEnabled.value = value
-        prefs.edit().putBoolean(KEY_LASTFM_ENABLED, value).apply()
-    }
-
-    fun setLastfmUsername(value: String) {
-        lastfmUsername.value = value
-        prefs.edit().putString(KEY_LASTFM_USERNAME, value).apply()
-    }
-
-    fun setLastfmSessionKey(value: String) {
-        lastfmSessionKey.value = value
-        prefs.edit().putString(KEY_LASTFM_SESSION_KEY, value).apply()
-    }
-
-    fun setLastfmApiKey(value: String) {
-        lastfmApiKey.value = value
-        prefs.edit().putString(KEY_LASTFM_API_KEY, value).apply()
-    }
-
-    fun setLastfmSecret(value: String) {
-        lastfmSecret.value = value
-        prefs.edit().putString(KEY_LASTFM_SECRET, value).apply()
-    }
-
-    fun setLastfmEndpoint(value: String) {
-        lastfmEndpoint.value = value
-        prefs.edit().putString(KEY_LASTFM_ENDPOINT, value).apply()
-    }
-
     fun setSpotifySpdcToken(value: String) {
         spotifySpdcToken.value = value
         prefs.edit().putString(KEY_SPOTIFY_SPDC_TOKEN, value).apply()
         SpotifyToken.invalidate()
-    }
-
-    fun setLastfmScrobbleEnabled(value: Boolean) {
-        lastfmScrobbleEnabled.value = value
-        if (!value) lastfmNowPlaying.value = false
-        prefs.edit()
-            .putBoolean(KEY_LASTFM_SCROBBLE_ENABLED, value)
-            .putBoolean(KEY_LASTFM_NOW_PLAYING, if (value) lastfmNowPlaying.value else false)
-            .apply()
-    }
-
-    fun setLastfmNowPlaying(value: Boolean) {
-        if (!lastfmScrobbleEnabled.value && value) return
-        lastfmNowPlaying.value = value
-        prefs.edit().putBoolean(KEY_LASTFM_NOW_PLAYING, value).apply()
     }
 
     fun setOutputPcmMode(value: OutputPcmMode) {
@@ -2836,25 +2904,11 @@ object AppSettings {
         prefs.edit().putBoolean(KEY_EXPORT_DOWNLOADS, value).apply()
     }
 
-    fun setLastfmPrimaryArtistOnly(value: Boolean) {
-        lastfmPrimaryArtistOnly.value = value
-        prefs.edit().putBoolean(KEY_LASTFM_PRIMARY_ARTIST_ONLY, value).apply()
+    fun setDownloadLikedSongs(value: Boolean) {
+        downloadLikedSongs.value = value
+        prefs.edit().putBoolean(KEY_DOWNLOAD_LIKED_SONGS, value).apply()
     }
 
-    fun setScrobbleMinDuration(value: Int) {
-        scrobbleMinDuration.value = value
-        prefs.edit().putInt(KEY_SCROBBLE_MIN_DURATION, value).apply()
-    }
-
-    fun setScrobbleDelayPercent(value: Float) {
-        scrobbleDelayPercent.value = value
-        prefs.edit().putFloat(KEY_SCROBBLE_DELAY_PERCENT, value).apply()
-    }
-
-    fun setScrobbleDelaySeconds(value: Int) {
-        scrobbleDelaySeconds.value = value
-        prefs.edit().putInt(KEY_SCROBBLE_DELAY_SECONDS, value).apply()
-    }
 
     fun setListenBrainzEnabled(value: Boolean) {
         listenBrainzEnabled.value = value
@@ -2864,6 +2918,7 @@ object AppSettings {
     fun setListenBrainzToken(value: String) {
         listenBrainzToken.value = value
         prefs.edit().putString(KEY_LISTENBRAINZ_TOKEN, value).apply()
+        if (value.isBlank()) ScrobbleRetry.clearListenBrainz()
     }
 
     fun setListenBrainzPrimaryArtistOnly(value: Boolean) {
@@ -2956,11 +3011,6 @@ object AppSettings {
     fun setDiscordInfoDismissed(value: Boolean) {
         discordInfoDismissed.value = value
         prefs.edit().putBoolean(KEY_DISCORD_INFO_DISMISSED, value).apply()
-    }
-
-    fun setReplayGenres(value: Boolean) {
-        replayGenres.value = value
-        prefs.edit().putBoolean(KEY_REPLAY_GENRES, value).apply()
     }
 
     fun setFilterNonMusicAudio(value: Boolean) {
@@ -3232,9 +3282,6 @@ object AppSettings {
      * See [exportPrefs].
      */
     private val SECRETS = setOf(
-        KEY_LASTFM_SESSION_KEY,
-        KEY_LASTFM_API_KEY,
-        KEY_LASTFM_SECRET,
         KEY_LISTENBRAINZ_TOKEN,
         KEY_SPOTIFY_SPDC_TOKEN,
         KEY_PAXSENIX_API_KEY,
@@ -3257,6 +3304,8 @@ object AppSettings {
         "downloaded_collections",
         KEY_LOCAL_MUSIC_FOLDER_URI,
         KEY_LAST_VERSION_CODE,
+        // Which stretch of this phone's listening the Replay was left on.
+        KEY_REPLAY_PERIOD,
     )
 
     const val DEFAULT_CACHE_LIMIT_BYTES = 512L * 1024 * 1024
@@ -3293,10 +3342,15 @@ object AppSettings {
     private const val KEY_QUALITY_DOWNLOAD = "audio_quality_download"
     private const val KEY_WIFI_ONLY_DOWNLOADS = "wifi_only_downloads"
     private const val KEY_EXPORT_DOWNLOADS = "export_downloads"
+    private const val KEY_DOWNLOAD_LIKED_SONGS = "download_liked_songs"
     private const val KEY_LOSSLESS = "lossless_audio"
     private const val KEY_CROSSFADE = "crossfade_seconds"
     private const val KEY_SMART_FADE = "smart_fade_enabled"
+    private const val KEY_AUTOMIX_ART_TRANSITION = "automix_art_transition"
+    private const val KEY_AUTOMIX_MINI_ART_TRANSITION = "automix_mini_art_transition"
+    private const val KEY_SLEEP_TIMER_FADE_OUT = "sleep_timer_fade_out"
     private const val KEY_SEAMLESS_QUALITY_UPGRADE = "seamless_quality_upgrade"
+    private const val KEY_YOUTUBE_PREMIUM_AUDIO = "youtube_premium_audio"
     private const val KEY_AUTO_UPGRADE_LOCAL_STORAGE = "auto_upgrade_local_storage"
     private const val KEY_AUTOMIX_PERFORMANCE_MODE = "automix_performance_mode"
     private const val KEY_HOME_PROVIDER = "home_provider"
@@ -3327,13 +3381,6 @@ object AppSettings {
     private const val KEY_EQ_FOCUSED = "equalizer_focused"
     private const val KEY_EQ_BALANCE = "equalizer_balance"
     private const val KEY_EQ_BANDS = "equalizer_bands"
-    private const val KEY_JAMESDSP_ENABLED = "jamesdsp_enabled"
-    private const val KEY_JAMESDSP_BASS_DB = "jamesdsp_bass_db"
-    private const val KEY_JAMESDSP_STEREO = "jamesdsp_stereo_level"
-    private const val KEY_JAMESDSP_TUBE = "jamesdsp_tube_level"
-    private const val KEY_JAMESDSP_REVERB = "jamesdsp_reverb_preset"
-    private const val KEY_JAMESDSP_PREGAIN_DB = "jamesdsp_pregain_db"
-    private const val KEY_JAMESDSP_LIMITER = "jamesdsp_limiter"
     private const val KEY_SPEED = "playback_speed"
     private const val KEY_THEME = "theme_mode"
     private const val KEY_APP_UI = "app_ui"
@@ -3360,6 +3407,7 @@ object AppSettings {
     private const val KEY_SHUFFLE_ENABLED = "shuffle_enabled"
     private const val KEY_REPEAT_MODE = "repeat_mode"
     private const val KEY_NERD_STATS = "show_nerd_stats"
+    private const val KEY_BEST_PART = "show_best_part"
     private const val KEY_CACHE_LIMIT = "audio_cache_limit_bytes"
 
     private const val KEY_CONCURRENT_DOWNLOADS = "concurrent_downloads"
@@ -3386,6 +3434,9 @@ object AppSettings {
     private const val KEY_SWIPE_TO_PLAY_NEXT = "swipe_to_play_next"
     private const val KEY_DONT_REPEAT_SUGGESTIONS = "dont_repeat_suggestions"
     private const val KEY_PREFER_MUSIC_ONLY = "prefer_music_only"
+    private const val KEY_VIDEO_CONVERSION_PROMPTS = "video_conversion_prompts_shown"
+    private const val KEY_VIDEO_CONVERSION_PROMPT_ENABLED = "video_conversion_prompt_enabled"
+    private const val KEY_APPLE_USER_TOKEN = "apple_user_token"
     private const val KEY_SMART_VERSION_ALIGNMENT = "smart_version_alignment"
     private const val KEY_REDUCE_BLUR = "reduce_dynamic_blur"
     private const val KEY_LIQUID_GLASS = "liquid_glass"
@@ -3411,15 +3462,20 @@ object AppSettings {
     private const val KEY_SPOTIFY_CANVAS_ENABLED = "spotify_canvas_enabled"
     private const val KEY_FULL_BLEED_ARTWORK = "full_bleed_artwork"
     private const val KEY_ZOOM_OUT_ALBUM_ART = "zoom_out_album_art"
+    private const val KEY_SHOW_TOTAL_DURATION = "show_total_duration"
+    private const val KEY_REPLAY_PERIOD = "replay_period"
     private const val KEY_LEGACY_MESH_GRADIENT = "legacy_mesh_gradient"
+    private const val KEY_BACKDROP_OVERLAY = "backdrop_overlay"
     private const val KEY_LAST_PLAYER_SCREEN = "last_player_screen"
     private const val KEY_SYNCED_LYRICS = "synced_lyrics"
+    private const val KEY_LYRICS_CARD_LOGO = "lyrics_card_logo"
+    private const val KEY_LYRICS_CARD_INSTRUMENTALS = "lyrics_card_instrumentals"
+    private const val KEY_MODERN_RADIO_ICON = "modern_radio_icon"
     private const val KEY_LYRICS_SOURCES = "lyrics_sources"
     private const val KEY_LYRICS_SOURCES_SEEN = "lyrics_sources_seen"
     private const val KEY_LYRICS_SOURCE_ORDER = "lyrics_source_order"
     private const val KEY_PRIORITIZE_SYLLABLE_SYNC = "prioritize_syllable_sync"
     private const val KEY_PAXSENIX_API_KEY = "paxsenix_api_key"
-    private const val KEY_REPLAY_GENRES = "replay_genres"
     private const val KEY_FILTER_NON_MUSIC_AUDIO = "filter_non_music_audio"
     private const val KEY_SHOW_CACHE_FOLDER = "show_cache_folder"
     private const val KEY_LOCAL_MUSIC_SORT = "local_music_sort"
@@ -3443,18 +3499,6 @@ object AppSettings {
     private const val KEY_SMB_USERNAME = "smb_username"
     private const val KEY_PINNED_PLAYLISTS = "pinned_playlists"
 
-    private const val KEY_LASTFM_ENABLED = "lastfm_enabled"
-    private const val KEY_LASTFM_USERNAME = "lastfm_username"
-    private const val KEY_LASTFM_SESSION_KEY = "lastfm_session_key"
-    private const val KEY_LASTFM_API_KEY = "lastfm_api_key"
-    private const val KEY_LASTFM_SECRET = "lastfm_secret"
-    private const val KEY_LASTFM_ENDPOINT = "lastfm_endpoint"
-    private const val KEY_LASTFM_SCROBBLE_ENABLED = "lastfm_scrobble_enabled"
-    private const val KEY_LASTFM_NOW_PLAYING = "lastfm_now_playing"
-    private const val KEY_LASTFM_PRIMARY_ARTIST_ONLY = "lastfm_primary_artist_only"
-    private const val KEY_SCROBBLE_MIN_DURATION = "scrobble_min_duration"
-    private const val KEY_SCROBBLE_DELAY_PERCENT = "scrobble_delay_percent"
-    private const val KEY_SCROBBLE_DELAY_SECONDS = "scrobble_delay_seconds"
     private const val KEY_LISTENBRAINZ_ENABLED = "listenbrainz_enabled"
     private const val KEY_LISTENBRAINZ_TOKEN = "listenbrainz_token"
     private const val KEY_LISTENBRAINZ_PRIMARY_ARTIST_ONLY = "listenbrainz_primary_artist_only"

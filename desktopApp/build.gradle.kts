@@ -55,11 +55,7 @@ val desktopModuleIndexUrl = localProperty("MODULE_INDEX_URL")
  */
 val requireNative = providers.gradleProperty("bitchord.requireNative").orNull?.toBoolean() ?: false
 
-// Last.fm signs every request with these, so signing in from inside the app
-// needs them at hand. Supplied locally and never committed, as on Android.
 val listenTogetherServer = localProperty("LISTEN_TOGETHER_SERVER")
-val lastfmApiKey = localProperty("LASTFM_API_KEY")
-val lastfmSecret = localProperty("LASTFM_SECRET")
 
 plugins {
     id("org.jetbrains.kotlin.jvm")
@@ -462,15 +458,12 @@ val windowsPortableAssemble by tasks.registering {
     val runtime = configurations.named("runtimeClasspath")
     val version = appVersion
     val moduleIndex = desktopModuleIndexUrl
-    val lastfmKey = lastfmApiKey
-    val lastfmSharedSecret = lastfmSecret
     val mainClass = composeMainClass
     // Declared, not implied.
     inputs.file(appJar)
     inputs.files(runtime)
     inputs.property("version", version)
     inputs.property("moduleIndex", moduleIndex)
-    inputs.property("lastfm", lastfmKey.isNotBlank())
     inputs.property("mainClass", mainClass)
     outputs.dir(stage)
     doLast {
@@ -500,9 +493,6 @@ val windowsPortableAssemble by tasks.registering {
                 appendLine("if defined JAVA_HOME set \"RUNNER=%JAVA_HOME%\\bin\\java\"")
                 append("\"%RUNNER%\" -Dbitchord.version=$version")
                 if (moduleIndex.isNotBlank()) append(" -Dbitchord.module.index=$moduleIndex")
-                if (lastfmKey.isNotBlank() && lastfmSharedSecret.isNotBlank()) {
-                    append(" -Dbitchord.lastfm.key=$lastfmKey -Dbitchord.lastfm.secret=$lastfmSharedSecret")
-                }
                 appendLine(" -cp \"%HERE%lib\\*\" $mainClass %*")
                 appendLine("endlocal")
             },
@@ -567,9 +557,6 @@ compose.desktop {
         jvmArgs("-Dbitchord.version=$appVersion")
         if (desktopModuleIndexUrl.isNotBlank()) {
             jvmArgs("-Dbitchord.module.index=$desktopModuleIndexUrl")
-        }
-        if (lastfmApiKey.isNotBlank() && lastfmSecret.isNotBlank()) {
-            jvmArgs("-Dbitchord.lastfm.key=$lastfmApiKey", "-Dbitchord.lastfm.secret=$lastfmSecret")
         }
         if (listenTogetherServer.isNotBlank()) {
             jvmArgs("-Dbitchord.listentogether.server=$listenTogetherServer")

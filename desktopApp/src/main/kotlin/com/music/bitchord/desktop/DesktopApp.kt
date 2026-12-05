@@ -1602,8 +1602,10 @@ fun BitChordDesktopApp(onRequestExit: () -> Unit = {}) {
         playbackEngine.state.collect {
             // The audio thread's own timestamp, not this collector's: it runs on the UI thread and
             // gets to a reading as late as the UI is busy.
-            playerPosition.report(it.positionMs, it.positionSampledAtNanos)
+            // The seek count first: report() publishes it with the reading, so a
+            // seek's landing position must not go out under the count before it.
             playerPosition.seeks = it.seeks
+            playerPosition.report(it.positionMs, it.positionSampledAtNanos, it.isPlaying)
             playerPosition.advancing = !it.awaitingAudio
         }
     }
@@ -1958,10 +1960,15 @@ fun BitChordDesktopApp(onRequestExit: () -> Unit = {}) {
         searchState.scrollReset++
         searchState.loading = true
         searchState.error = null
+        val query = searchState.query
+        val filter = searchState.filter
+        // A Library answer is the account's; one asked as an account since left must not land.
+        val ticket = searchState.begin(filter)
         scope.launch {
             try {
-                DesktopMusicSources.search(searchState.query, searchState.filter).fold(
+                DesktopMusicSources.search(query, filter).fold(
                     onSuccess = { rows ->
+                        if (!searchState.owns(ticket)) return@fold
                         searchState.rows = rows
                         if (typedHit == null) {
                             rows.firstNotNullOfOrNull { row ->
@@ -1973,15 +1980,16 @@ fun BitChordDesktopApp(onRequestExit: () -> Unit = {}) {
                             }?.let(::recordSongSearch)
                         }
                     },
-                    onFailure = { searchState.error = it.message ?: "Search failed" },
+                    onFailure = { if (searchState.owns(ticket)) searchState.error = it.message ?: "Search failed" },
                 )
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Throwable) {
-                searchState.error = failure.message ?: "Search failed"
+                if (searchState.owns(ticket)) searchState.error = failure.message ?: "Search failed"
             } finally {
                 // OBS and other desktop capture tools can briefly interrupt focus/coroutines.
-                searchState.loading = false
+                // A superseded search leaves the flag to the one that replaced it.
+                if (searchState.owns(ticket)) searchState.loading = false
             }
         }
     }
@@ -2287,6 +2295,18 @@ fun BitChordDesktopApp(onRequestExit: () -> Unit = {}) {
     LaunchedEffect(account.youtubeSignedIn, account.activeAccountId) {
         val identity = "${DesktopYouTubeAuth.isSignedIn}/${DesktopAccounts.activeAccountId()}"
         if (homeIdentity != null && identity != homeIdentity) loadHome()
+    }
+
+    // A Library search is the account's own songs: signing out or switching account or channel
+    // drops it, in flight or on screen. Keyed on the identity alone, so a library reload (which
+    // bumps the session revision) leaves it be; the first run is the identity it was asked as.
+    var searchIdentity by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(account.youtubeSignedIn, account.activeAccountId, account.activeProfileId) {
+        val identity = "${account.youtubeSignedIn}/${account.activeAccountId}/${account.activeProfileId}"
+        if (searchIdentity != null && identity != searchIdentity) {
+            searchState.onListenerChanged(signedIn = account.youtubeSignedIn)
+        }
+        searchIdentity = identity
     }
 
     // The mark on a downloaded row, for the shared pages.
@@ -2930,7 +2950,7 @@ fun BitChordDesktopApp(onRequestExit: () -> Unit = {}) {
                             // A page of Settings steps back the way the back button does, unless
                             // one of its prompts is up over it.
                             overlays.settingsPage != null &&
-                                !overlays.lastfmLogin && !overlays.listenBrainzToken && !overlays.discordToken -> {
+                                !overlays.listenBrainzToken && !overlays.discordToken -> {
                                 goBack()
                                 true
                             }
@@ -3642,7 +3662,7 @@ private fun DesktopSidebar(
             DesktopSidebarItem(Icons.Rounded.Podcasts, "Podcasts", destination == DesktopDestination.PODCASTS) {
                 onDestinationSelected(DesktopDestination.PODCASTS)
             }
-            DesktopSidebarItem(BitChordIcons.Library, "Library", destination == DesktopDestination.LIBRARY) {
+            DesktopSidebarItem(BitChordIcons.TabLibrary, "Library", destination == DesktopDestination.LIBRARY) {
                 onDestinationSelected(DesktopDestination.LIBRARY)
             }
             DesktopSidebarItem(BitChordIcons.Search, "Search", destination == DesktopDestination.SEARCH) {
@@ -3781,7 +3801,7 @@ private fun DesktopFloatingNavigation(
     val tabs = listOf(
         DesktopDestination.LISTEN_NOW to (BitChordIcons.Play to "Play"),
         DesktopDestination.EXPLORE to (BitChordIcons.Explore to "Explore"),
-        DesktopDestination.LIBRARY to (BitChordIcons.Library to "Library"),
+        DesktopDestination.LIBRARY to (BitChordIcons.TabLibrary to "Library"),
         DesktopDestination.SEARCH to (BitChordIcons.Search to "Search"),
     )
     val selected = tabs.firstOrNull { it.first == destination }?.first ?: DesktopDestination.LIBRARY
@@ -5291,7 +5311,7 @@ internal fun DesktopSettingsScreen(
                     SettingsRow(
                         Icons.Rounded.Share,
                         DesktopStrings["account_integrations", "Account & integrations"],
-                        DesktopStrings["d_discord_rich_presence_last_fm_and_listenbrainz", "Discord rich presence, Last.fm and ListenBrainz"],
+                        DesktopStrings["d_discord_rich_presence_and_listenbrainz", "Discord rich presence and ListenBrainz"],
                         onOpenIntegrations,
                     )
                 }

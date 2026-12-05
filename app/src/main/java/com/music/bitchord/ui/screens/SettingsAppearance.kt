@@ -9,6 +9,7 @@ import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.MotionPhotosOff
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material.icons.rounded.TextFields
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Vibration
@@ -41,6 +42,7 @@ internal fun AppearanceSettings(
     val liquidGlassIntensity by AppSettings.liquidGlassIntensity.collectAsStateWithLifecycle()
     val glassPerformance by AppSettings.glassPerformance.collectAsStateWithLifecycle()
     val foldingNavBar by AppSettings.foldingNavBar.collectAsStateWithLifecycle()
+    val modernRadioIcon by AppSettings.modernRadioIcon.collectAsStateWithLifecycle()
     val liquidGlassSupported = isGlassSupported()
     val theme by AppSettings.themeMode.collectAsStateWithLifecycle()
     val appUi by AppSettings.appUi.collectAsStateWithLifecycle()
@@ -232,6 +234,23 @@ internal fun AppearanceSettings(
                     )
                 },
                 onClick = { AppSettings.setScriptFonts(!scriptFonts) },
+            )
+        }
+        // The mark rather than the glyph: the waves are this app's own drawing,
+        // and someone who prefers the stock dial is not wrong to want it back.
+        val modernRadioIconTitle = stringResource(R.string.radio_waves_icon)
+        row(modernRadioIconTitle, "radio", "tab", "icon", "nav", "symbol") {
+            SettingsRow(
+                icon = Icons.Rounded.Radio,
+                title = modernRadioIconTitle,
+                subtitle = stringResource(R.string.radio_waves_icon_subtitle),
+                trailing = {
+                    SettingsSwitch(
+                        checked = modernRadioIcon,
+                        onCheckedChange = AppSettings::setModernRadioIcon,
+                    )
+                },
+                onClick = { AppSettings.setModernRadioIcon(!modernRadioIcon) },
             )
         }
     }

@@ -20,6 +20,8 @@
     <string name="automix_eq_flat">平直</string>
     <string name="automix_eq_warm">温暖</string>
     <string name="automix_filter_bass_handoff">低音交接</string>
+    <string name="automix_filter_full_range">不切换低音</string>
+    <string name="automix_filter_hard_swap">硬切换低音</string>
     <string name="automix_filter_sweep">扫频</string>
     <string name="automix_handoff_at">在 %1$s 交接</string>
     <string name="automix_key">调性 %1$s</string>
@@ -303,4 +305,20 @@
     <string name="library_search_hint">Search this</string>
     <string name="library_empty_segment">Nothing here yet</string>
     <string name="home_chip_all">All</string>
+    <string name="best_part">Best Part</string>
+    <string name="best_part_description">Skip to the best part</string>
+    <string name="queue_select">选择</string>
+    <string name="queue_select_all">全选</string>
+    <string name="queue_selected_count">已选择 %1$d 项</string>
+    <string name="queue_close_selection">关闭选择模式</string>
+    <string name="queue_selection_remove">移除</string>
+    <string name="queue_selection_add_to_playlist">添加到播放列表</string>
+    <string name="queue_download">下载</string>
+    <string name="queue_removed_song">已移除 %1$s</string>
+    <string name="queue_removed_songs">已移除 %1$d 首歌曲</string>
+    <string name="queue_undo_action">撤销</string>
+    <string name="queue_cleared">已清空“队列中的下一首”</string>
+    <string name="mixes_yours">你的混音</string>
+    <string name="video_quality">Video quality</string>
+    <string name="video_quality_auto">Auto</string>
 </resources>

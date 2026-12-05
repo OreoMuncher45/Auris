@@ -1,8 +1,10 @@
 package com.music.bitchord
 
+import com.music.bitchord.ui.components.YouTubeThumbnailFallback
 import android.app.Application
 import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
+import androidx.work.Configuration
 import coil3.ImageLoader
 import coil3.PlatformContext
 import coil3.SingletonImageLoader
@@ -35,13 +37,14 @@ import com.music.bitchord.playback.OriginalVersion
 import com.music.bitchord.data.innertube.Innertube
 import com.music.bitchord.data.innertube.AndroidStreamHooks
 import com.music.bitchord.data.listentogether.ListenTogether
-import com.music.bitchord.data.scrobbling.LastFM
+import com.music.bitchord.data.scrobbling.ScrobbleRetry
 import com.music.bitchord.data.settings.AppSettings
 import com.music.bitchord.data.settings.SearchHistory
 import com.music.bitchord.data.sources.SourceRegistry
 import com.music.bitchord.data.stats.ArtistFacts
 import com.music.bitchord.data.stats.ListeningStats
 import com.music.bitchord.download.Downloads
+import com.music.bitchord.util.AppRelaunch
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -51,12 +54,22 @@ import java.util.concurrent.ExecutionException
 import java.util.concurrent.FutureTask
 import kotlin.concurrent.thread
 
-class BitChordApplication : Application(), SingletonImageLoader.Factory {
+class BitChordApplication : Application(), SingletonImageLoader.Factory, Configuration.Provider {
+
+    init {
+        // SLF4J (through Ktor) has no provider here and says so on System.err, which
+        // R8's Log stripping cannot reach. Only errors from its own setup in a release
+        // build. In the constructor, ahead of the content providers that can reach it first.
+        if (!BuildConfig.DEBUG) System.setProperty("slf4j.internal.verbosity", "ERROR")
+    }
 
     @OptIn(UnstableApi::class)
     @kotlin.OptIn(ExperimentalComposeUiApi::class)
     override fun onCreate() {
         super.onCreate()
+        // The `:relaunch` process only kills the main pid and starts the
+        // launcher; none of the start-up below belongs in it. See [AppRelaunch].
+        if (AppRelaunch.isRelaunchProcess(this)) return
         // First, so anything that fails below is recorded rather than lost. A
         // crash report with a stack in it is the difference between a bug that
         // can be fixed and one that can only be guessed at; see [CrashLog].
@@ -248,6 +261,12 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory {
             backgroundScope().launch { Innertube.ensureSessionScope() }
         }
         AppSettings.init(this, authStore)
+        // The Apple account token's own encrypted store; see the call's own
+        // note for why it is not inside AppSettings.init.
+        AppSettings.initAppleAccount(this)
+        // The durable scrobble queue: it has to be open before the first listen
+        // can be accepted, and delivery starts from the flush below.
+        ScrobbleRetry.install(this)
         com.music.bitchord.data.settings.MediaProgress.init(this)
         com.music.bitchord.data.settings.PodcastLibrary.init(this)
         // Before anything resolves a track: an addon with `checkValidLossless`
@@ -315,8 +334,10 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory {
                 }
             }
         }
-        // Initialize LastFM with saved settings if available
-        initLastfm()
+        // Listens queued before the app was killed go out now rather than
+        // waiting for the next play to trigger a flush, off the way to a first
+        // frame: a service that is slow to answer must not delay it.
+        ScrobbleRetry.flushAsync()
         // The public "apps open right now" count; see Presence.
         com.music.bitchord.data.presence.AndroidPresence.install(this)
         // The app's own caches let go when the system asks; see MemoryPressure.
@@ -378,6 +399,9 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory {
                 // Covers filed on the SMB share; anything else falls
                 // through to Coil's own fetchers. See SmbCoverFetcher.
                 add(SmbCoverFetcher.Factory())
+                // A larger YouTube cover than the video has 404s; this
+                // falls back to the size every video has. See the class.
+                add(YouTubeThumbnailFallback())
             }
             .memoryCache {
                 // A fifth of the heap, as before, except on a phone that calls
@@ -403,20 +427,14 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory {
             .crossfade(200)
             .build()
 
-    private fun initLastfm() {
-        val sessionKey = AppSettings.lastfmSessionKey.value
-        if (sessionKey.isBlank()) return
-        val endpoint = AppSettings.lastfmEndpoint.value.ifBlank { LastFM.DEFAULT_API_ENDPOINT }
-        val apiKey = AppSettings.lastfmApiKey.value.trim()
-        val secret = AppSettings.lastfmSecret.value.trim()
-        if (apiKey.isBlank() || secret.isBlank()) return
-        LastFM.configure(
-            endpoint = endpoint,
-            apiKey = apiKey,
-            secret = secret,
-            sessionKey = sessionKey,
-        )
-    }
+    /**
+     * WorkManager comes up on first use instead of at every launch; see the
+     * removal of its androidx.startup initializer in the manifest. The only
+     * thing using it is the scrobble outbox, behind a setting that is off by
+     * default.
+     */
+    override val workManagerConfiguration: Configuration
+        get() = Configuration.Builder().build()
 
     companion object {
         lateinit var authStore: AuthStore
@@ -425,9 +443,11 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory {
         /** The preference files read on the way to the first frame; see [prefetchPreferences]. */
         private val STARTUP_PREFERENCE_FILES = listOf(
             "bitchord_settings", // AppSettings, SearchHistory, Downloads' legacy blobs
+            "bitchord_scrobble_outbox", // ScrobbleRetry, opened next to AppSettings
             "bitchord_media_progress", // MediaProgress
             "bitchord_podcast_library", // PodcastLibrary
             "bitchord_local_playlists", // LocalPlaylistStore, from AppSettings.init
+            "bitchord_saved_releases", // SavedReleaseStore, from AppSettings.init
             "bitchord_listen_together", // ListenTogether
             "bitchord_last_played", // LastPlayed
             "bitchord_party_queue_stash", // PartyPersonalQueueStash

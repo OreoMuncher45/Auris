@@ -19,7 +19,7 @@
     <string name="d_closing_the_window_leaves_bitchord_in_the_tray_instead_o">Zamknięcie okna zostawia BitChord w zasobniku zamiast go zamykać</string>
     <string name="d_continue_playing">Słuchaj dalej</string>
     <string name="d_custom_module">Własny moduł</string>
-    <string name="d_discord_rich_presence_last_fm_and_listenbrainz">Rich Presence Discorda, Last.fm i ListenBrainz</string>
+    <string name="d_discord_rich_presence_and_listenbrainz">Rich Presence Discorda i ListenBrainz</string>
     <string name="d_dont_repeat_songs_in_current_session">Nie powtarzaj utworów w tej sesji</string>
     <string name="d_downloaded_songs_will_appear_here">Pobrane utwory pojawią się tutaj.</string>
     <string name="d_end_of_this_track">Koniec tego utworu</string>
@@ -62,7 +62,6 @@
     <string name="d_shorten_long_gaps_rather_than_playing_them_out">Skracaj długie przerwy zamiast odtwarzać je w całości</string>
     <string name="d_show_bitchord_in_the_system_tray_with_playback_controls">Pokaż BitChord w zasobniku systemowym, ze sterowaniem odtwarzaniem</string>
     <string name="d_show_motion_artwork_when_it_is_available">Pokazuj ruchomą okładkę, gdy jest dostępna</string>
-    <string name="d_sign_in_to_last_fm">Zaloguj się do Last.fm</string>
     <string name="d_song">UTWÓR</string>
     <string name="d_sort_library">Sortuj bibliotekę</string>
     <string name="d_sources_are_tried_in_this_order">Źródła są sprawdzane w tej kolejności. Przeciągnij, aby ją zmienić. Pierwsze źródło z tekstem wygrywa, chyba że priorytet mają teksty sylabowe.</string>

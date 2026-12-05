@@ -527,19 +527,9 @@ object ListeningStats {
                 .sortedWith(compareByDescending<NameEntry> { it.ms }.thenByDescending { it.plays })
                 .map { RankedEntry(it.name, it.sub, it.art, it.id, it.ms, it.plays) }
 
-            // Genres are derived rather than stored — see [ArtistFacts]. An
-            // artist with no tag yet simply doesn't vote, which is why this can
-            // be an empty list on a page whose other charts are full.
             val genreMs = LinkedHashMap<String, Long>()
             val genrePlays = LinkedHashMap<String, Int>()
             val genreArt = LinkedHashMap<String, String?>()
-            rankedArtists.forEach { artist ->
-                ArtistFacts.genresFor(artist.title).forEach { genre ->
-                    genreMs[genre] = (genreMs[genre] ?: 0L) + artist.ms
-                    genrePlays[genre] = (genrePlays[genre] ?: 0) + artist.plays
-                    if (genreArt[genre] == null) genreArt[genre] = artist.artworkUrl
-                }
-            }
             // Anything still missing a picture is asked about now, so opening
             // the page is a second way for these to fill in — the first being
             // playing the music, which is no help to someone who has just
@@ -762,6 +752,24 @@ enum class ReplayPeriod(val chip: String) {
             .replaceFirstChar { it.uppercase(Locale.ROOT) } + " ${today.year}"
         THIS_YEAR -> today.year.toString()
         ALL_TIME -> "All time"
+    }
+
+    companion object {
+        /**
+         * The period the Library cards always show, and the one the Replay page
+         * opens on until another has been picked there.
+         */
+        val DEFAULT = THIS_YEAR
+
+        /** The period stored under [name], or [DEFAULT] for none or one this build doesn't know. */
+        fun named(name: String?): ReplayPeriod = entries.firstOrNull { it.name == name } ?: DEFAULT
+
+        /**
+         * The period to read: the one last picked on the page while it is open,
+         * and [DEFAULT] everywhere else — the Library cards above all, which
+         * must not take on whatever the page was left on.
+         */
+        fun shown(pageOpen: Boolean, picked: ReplayPeriod): ReplayPeriod = if (pageOpen) picked else DEFAULT
     }
 }
 
