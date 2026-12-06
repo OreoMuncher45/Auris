@@ -45,6 +45,19 @@ internal class DacLevelState(
     /** The listener level the DAC last refused; a different one is written at once. */
     @Volatile private var refusedLevel = Float.NaN
 
+    /** Refusals in a row since the DAC last took a write. */
+    @Volatile private var refusals = 0
+
+    /**
+     * Whether the DAC has refused [DacLevelFallback.MAX_REFUSALS] writes in a
+     * row. Each refused write can hold the writer for both channels' control
+     * timeouts, longer than the URB ring lasts, so from here no more are sent:
+     * the level is held on the samples instead ([holdAt]), which covers PCM
+     * already queued because the writer scales each chunk as it sends it.
+     * Cleared for the next session by [reset].
+     */
+    val gaveUp: Boolean get() = refusals >= DacLevelFallback.MAX_REFUSALS
+
     /**
      * Writes [targetDb] for listener [level]. True when the DAC took it; false
      * when refused, leaving the level pending and the attenuation set from the
@@ -52,9 +65,11 @@ internal class DacLevelState(
      */
     fun write(level: Float, targetDb: Double, dacAtDb: Double?): Boolean {
         if (setDb(targetDb)) {
+            refusals = 0
             settled()
             return true
         }
+        refusals++
         pendingAttenuation = DacLevelFallback.pendingAttenuation(targetDb, dacAtDb)
         refusedLevel = level
         retryAtMs = DacLevelFallback.retryAt(nowMs())
@@ -64,6 +79,22 @@ internal class DacLevelState(
     /** Whether a pending write for listener [level] may go now. */
     fun mayWrite(level: Float): Boolean =
         DacLevelFallback.mayRetry(retryAtMs, nowMs(), levelChanged = level != refusedLevel)
+
+    /**
+     * After [gaveUp]: no write is sent; the writer keeps the output at
+     * [targetDb] by attenuating each chunk against the DAC's own level [dacAtDb].
+     * A raise the DAC never took leaves the output quieter than asked.
+     */
+    fun holdAt(targetDb: Double, dacAtDb: Double?) {
+        pendingAttenuation = DacLevelFallback.pendingAttenuation(targetDb, dacAtDb)
+    }
+
+    /** A new session: whatever the last DAC refused, this one is asked afresh. */
+    fun reset() {
+        refusals = 0
+        retryAtMs = 0L
+        settled()
+    }
 
     /** Nothing pending any more: written, already there, or off the hardware path. */
     fun settled() {

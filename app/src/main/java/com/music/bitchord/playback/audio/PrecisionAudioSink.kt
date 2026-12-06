@@ -138,6 +138,9 @@ class PrecisionAudioSink(
      */
     @Volatile private var exclusiveActive = false
 
+    /** The sleep fade last handed to the exclusive session, so it is only sent when it changes. */
+    @Volatile private var exclusiveFadeApplied: Float = Float.NaN
+
     /** Set by [playToEndOfStream] once the exclusive stream has all its PCM. */
     private var exclusiveEnded = false
 
@@ -252,6 +255,7 @@ class PrecisionAudioSink(
         // the session may have been torn down and opened afresh, and its own
         // level starts from the app's.
         exclusiveLevelApplied = Float.NaN
+        exclusiveFadeApplied = Float.NaN
         activeFormat = format
 
         if (shouldActivatePrecision(format)) {
@@ -586,12 +590,18 @@ class PrecisionAudioSink(
         // sound still gets quieter.
         val exclusiveLevel = AppSettings.playerVolume.value.coerceIn(0f, 1f)
         if (AppSettings.bitPerfect.value) {
-            // The sleep timer's fade rides on the session's level, as the
-            // listener's does; the saved level is never written.
-            val sessionLevel = exclusiveLevel * SleepFadeLevel.sampleGain(true, sleepFade())
-            if (sessionLevel != exclusiveLevelApplied) {
-                exclusiveLevelApplied = sessionLevel
-                runCatching { session.setListenerLevel(sessionLevel) }
+            if (exclusiveLevel != exclusiveLevelApplied) {
+                exclusiveLevelApplied = exclusiveLevel
+                runCatching { session.setListenerLevel(exclusiveLevel) }
+            }
+            // The sleep timer's fade goes to the session apart from the
+            // listener's level, as a linear gain: through the listener's curve
+            // it would cut far deeper here than on the PCM route. The saved
+            // level is never written.
+            val fade = SleepFadeLevel.sampleGain(true, sleepFade())
+            if (fade != exclusiveFadeApplied) {
+                exclusiveFadeApplied = fade
+                runCatching { session.setSleepFade(fade) }
             }
         }
         // The session applies the level either in the DAC's own control or

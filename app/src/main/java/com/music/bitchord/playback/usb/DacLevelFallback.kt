@@ -38,6 +38,12 @@ internal object DacLevelFallback {
     const val RETRY_MS = 1_000L
 
     /**
+     * Refusals in a row after which no more level writes are sent this
+     * session; see [DacLevelState.gaveUp].
+     */
+    const val MAX_REFUSALS = 3
+
+    /**
      * The gain the writer applies to every chunk it sends while a refused
      * level is pending: the DAC is still at [dacAtDb] (its last accepted
      * level, or its own read level), and the listener asked for [targetDb].

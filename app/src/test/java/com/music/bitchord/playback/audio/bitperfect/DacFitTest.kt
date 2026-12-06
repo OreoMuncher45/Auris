@@ -86,6 +86,7 @@ class DacFitTest {
         override fun isPaused() = false
         override fun setPaused(value: Boolean) = Unit
         override fun setListenerLevel(level: Float) = Unit
+        override fun setSleepFade(fade: Float) = Unit
         override fun usesHardwareVolume() = false
         override fun softwareGain() = 1f
         override fun hardwareOutputLevelDb(): Double? = null

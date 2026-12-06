@@ -71,4 +71,37 @@ class DacLevelStateTest {
         state.attenuate(queuedNext, queuedNext.size)
         assertEquals(0.0631f, queuedNext[0], 1e-3f)
     }
+
+    @Test
+    fun aDacThatKeepsRefusingIsNotAskedAgainAndTheLevelIsHeldOnTheSamples() {
+        repeat(DacLevelFallback.MAX_REFUSALS) {
+            assertFalse(state.gaveUp)
+            assertFalse(state.write(level = 0.5f, targetDb = -18.0, dacAtDb = -6.0))
+            now += DacLevelFallback.RETRY_MS
+        }
+        assertTrue(state.gaveUp)
+        assertEquals(DacLevelFallback.MAX_REFUSALS, writes.size)
+
+        // The listener goes lower: held on the samples, with no further write.
+        state.holdAt(targetDb = -30.0, dacAtDb = -6.0)
+        assertEquals(DacLevelFallback.MAX_REFUSALS, writes.size)
+        assertEquals("24 dB down against the DAC's own level", 0.0631f, sendChunk(), 1e-3f)
+    }
+
+    @Test
+    fun aWriteThatLandsClearsTheRefusalsAndANewSessionStartsAfresh() {
+        assertFalse(state.write(level = 0.5f, targetDb = -18.0, dacAtDb = -6.0))
+        assertFalse(state.write(level = 0.4f, targetDb = -20.0, dacAtDb = -6.0))
+        accepts = true
+        assertTrue(state.write(level = 0.3f, targetDb = -30.0, dacAtDb = -6.0))
+        accepts = false
+        assertFalse(state.write(level = 0.2f, targetDb = -36.0, dacAtDb = -30.0))
+        assertFalse("one refusal since the last write that landed", state.gaveUp)
+
+        repeat(DacLevelFallback.MAX_REFUSALS) { state.write(level = 0.1f, targetDb = -40.0, dacAtDb = -30.0) }
+        assertTrue(state.gaveUp)
+        state.reset()
+        assertFalse(state.gaveUp)
+        assertEquals(1f, sendChunk(), 0f)
+    }
 }
