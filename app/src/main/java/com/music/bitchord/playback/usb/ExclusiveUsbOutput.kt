@@ -116,9 +116,10 @@ class ExclusiveUsbOutput(
     @Volatile private var lastWrittenDb: Double? = null
 
     /**
-     * The DAC's own level when it refused the app's write, while no write has
-     * landed since: what a knob move is read against when there is no
-     * [lastWrittenDb] to compare with. See [dacBaseDbLocked].
+     * The level last read as the DAC's own while no write of the app's has
+     * landed since: where it refused a write, or where a knob turn left it.
+     * What the next knob turn is read against when there is no
+     * [lastWrittenDb]; see [dacBaseDbLocked].
      */
     @Volatile private var refusedAtDb: Double? = null
 
@@ -977,14 +978,15 @@ class ExclusiveUsbOutput(
             val base = if (control != null) dacBaseDbLocked(control) else null
             if (base != null && control != null) {
                 val low = control.minDb().coerceAtMost(control.maxDb())
-                val target = (
-                    ListenerVolumePolicy.dacTargetDb(
-                        baseDb = base,
-                        level = level,
-                        minDb = control.minDb(),
-                        maxDb = control.maxDb(),
-                    ) + fadeDb(fade)
-                    ).coerceAtLeast(low)
+                val desired = ListenerVolumePolicy.dacTargetDb(
+                    baseDb = base,
+                    level = level,
+                    minDb = control.minDb(),
+                    maxDb = control.maxDb(),
+                ) + fadeDb(fade)
+                val target = desired.coerceAtLeast(low)
+                // Below the DAC's floor the rest of the fade goes on the samples.
+                dacLevel.floorGain = DacLevelFallback.floorGain(desired, low)
                 val current = dacCurrentDb
                 val alreadyThere = current != null && kotlin.math.abs(target - current) <= 0.05
                 val written = lastWrittenDb
@@ -1043,12 +1045,17 @@ class ExclusiveUsbOutput(
             }
         }
         softwareGainValue = ListenerVolumePolicy.perceptualGain(level) * fade
+        dacLevel.floorGain = 1f
         dacLevel.settled()
     }
 
     /** [fade] as dB to add to the DAC's target; the floor clamps a full fade. */
     private fun fadeDb(fade: Float): Double =
-        if (fade >= 1f) 0.0 else 20.0 * kotlin.math.log10(fade.toDouble().coerceAtLeast(1e-6))
+        when {
+            fade >= 1f -> 0.0
+            fade <= 0f -> Double.NEGATIVE_INFINITY
+            else -> 20.0 * kotlin.math.log10(fade.toDouble())
+        }
 
     /**
      * The DAC's own level, which the phone's slider offsets from.
@@ -1062,21 +1069,21 @@ class ExclusiveUsbOutput(
         val current = control.currentDb()
         dacCurrentDb = current
         if (current == null) return null
-        // The level the DAC should be at as far as the app knows: its last
-        // accepted write, or, with every write refused so far, the level it
-        // refused at. A knob turned in either case is the new base.
-        val written = lastWrittenDb ?: refusedAtDb
-        val epsilon = control.resolutionDb() + 0.5
-        if (written != null && kotlin.math.abs(current - written) > epsilon) {
-            dacBaseDb = current
-            lastWrittenDb = null
-            refusedAtDb = null
-            Log.i(TAG, "DAC level moved to ${current}dB; the phone's slider offsets from there")
-        }
-        if (!dacBaseKnown) {
-            dacBaseDb = current
-            dacBaseKnown = true
-        }
+        // Its last accepted write, or with nothing written, the level last read
+        // as its own: a knob turned in either case is the new base, and the new
+        // reference for the next turn. See [DacLevelFallback.baseAfterReadback].
+        val reading = DacLevelFallback.baseAfterReadback(
+            base = if (dacBaseKnown) dacBaseDb else null,
+            written = lastWrittenDb,
+            reference = refusedAtDb,
+            currentDb = current,
+            epsilonDb = control.resolutionDb() + 0.5,
+        )
+        dacBaseDb = reading.base
+        dacBaseKnown = true
+        lastWrittenDb = reading.written
+        refusedAtDb = reading.reference
+        if (reading.knobMoved) Log.i(TAG, "DAC level moved to ${current}dB; the phone's slider offsets from there")
         return dacBaseDb
     }
 
@@ -1155,7 +1162,7 @@ class ExclusiveUsbOutput(
                 if (floats != null && next.encoding == 0) {
                     dacLevel.attenuate(floats, next.count)
                 } else if (raw != null) {
-                    val attenuation = dacLevel.pendingAttenuation
+                    val attenuation = dacLevel.sendGain
                     if (attenuation < 1f - 1e-6f) scalePcmBytes(raw, next.encoding, attenuation, next.byteSize)
                 }
                 if (floats != null && next.encoding == 0) target.write(floats, next.count)

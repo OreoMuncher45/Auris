@@ -42,6 +42,16 @@ internal class DacLevelState(
 
     @Volatile private var retryAtMs = 0L
 
+    /**
+     * The rest of the sleep fade the DAC's floor couldn't take, applied on top
+     * of [pendingAttenuation]: see [DacLevelFallback.floorGain]. Set by the
+     * output with each level it works out; 1 off the hardware path.
+     */
+    @Volatile var floorGain = 1f
+
+    /** What the writer scales each chunk by as it sends it. */
+    val sendGain: Float get() = pendingAttenuation * floorGain
+
     /** The listener level the DAC last refused; a different one is written at once. */
     @Volatile private var refusedLevel = Float.NaN
 
@@ -92,6 +102,7 @@ internal class DacLevelState(
     /** A new session: whatever the last DAC refused, this one is asked afresh. */
     fun reset() {
         refusals = 0
+        floorGain = 1f
         retryAtMs = 0L
         settled()
     }
@@ -104,7 +115,7 @@ internal class DacLevelState(
 
     /** Scales one float chunk the writer is about to send; a no-op unless a lower level is refused. */
     fun attenuate(samples: FloatArray, count: Int) {
-        val gain = pendingAttenuation
+        val gain = sendGain
         if (gain < 1f - 1e-6f) ExclusivePcmGain.apply(samples, gain, count)
     }
 }

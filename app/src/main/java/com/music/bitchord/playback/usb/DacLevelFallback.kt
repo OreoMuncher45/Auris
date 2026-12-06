@@ -56,6 +56,45 @@ internal object DacLevelFallback {
         return Math.pow(10.0, (targetDb - dacAtDb) / 20.0).toFloat().coerceIn(0f, 1f)
     }
 
+    /**
+     * What the samples carry of a level the DAC can't reach: [desiredDb] (the
+     * listener's target with the sleep fade added) below the DAC's floor
+     * [floorDb] is clamped there, and the rest of the way down goes on the
+     * samples, so a fade step is the same amount quieter at the floor as above
+     * it. 1 when the DAC reaches it.
+     */
+    fun floorGain(desiredDb: Double, floorDb: Double): Float {
+        if (!desiredDb.isFinite() || !floorDb.isFinite() || desiredDb >= floorDb) {
+            return if (desiredDb == Double.NEGATIVE_INFINITY) 0f else 1f
+        }
+        return Math.pow(10.0, (desiredDb - floorDb) / 20.0).toFloat().coerceIn(0f, 1f)
+    }
+
+    /**
+     * The DAC's base level after reading it back as [currentDb]. The reading is
+     * compared with what the DAC should be at as far as the app knows: its last
+     * accepted write, or with nothing written, the last level read as its own
+     * ([reference]: where it refused a write, or where a knob turn left it). A
+     * difference beyond [epsilonDb] is the listener's knob, and is the new base
+     * and the new reference, so every later turn is caught too.
+     */
+    fun baseAfterReadback(
+        base: Double?,
+        written: Double?,
+        reference: Double?,
+        currentDb: Double,
+        epsilonDb: Double,
+    ): BaseReading {
+        val expected = written ?: reference
+        if (expected != null && kotlin.math.abs(currentDb - expected) > epsilonDb) {
+            return BaseReading(base = currentDb, written = null, reference = currentDb, knobMoved = true)
+        }
+        return BaseReading(base = base ?: currentDb, written = written, reference = reference, knobMoved = false)
+    }
+
+    /** See [baseAfterReadback]. */
+    data class BaseReading(val base: Double, val written: Double?, val reference: Double?, val knobMoved: Boolean)
+
     /** When to write the level again after a write the DAC refused at [nowMs]. */
     fun retryAt(nowMs: Long): Long = nowMs + RETRY_MS
 
