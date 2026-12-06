@@ -9,8 +9,9 @@ package com.music.bitchord.playback
  * encoding) is not the stream failing. The track is reopened at the same
  * position under the key the settings name now, and nothing a failure does
  * happens: no attempt is counted, the substitute and upgrades playing it are
- * not refused, it is not moved to YouTube, its pin is kept, and the frozen
- * entry, which holds good bytes of the other rendition, is not discarded.
+ * not refused, it is not moved to YouTube or to a downloaded file, its pin
+ * and its quality upgrade are kept, and the frozen entry, which holds good
+ * bytes of the other rendition, is not discarded.
  */
 internal data class RecoveryPolicy(
     val renditionRestart: Boolean,
@@ -34,6 +35,12 @@ internal data class RecoveryPolicy(
      * see StreamChoice), and a fresh race could hand the track to YouTube.
      */
     val forgetsPin: Boolean get() = !renditionRestart
+
+    /** Whether the track's quality upgrade (in flight, or asked for) is dropped with its entry. */
+    val forgetsUpgrade: Boolean get() = !renditionRestart
+
+    /** Whether a downloaded copy may replace the stream that failed. */
+    val mayUseDownloadedFile: Boolean get() = !renditionRestart
 
     companion object {
         fun forError(error: Throwable): RecoveryPolicy = RecoveryPolicy(

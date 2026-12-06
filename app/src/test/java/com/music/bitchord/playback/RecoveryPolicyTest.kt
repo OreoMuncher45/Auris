@@ -26,6 +26,8 @@ class RecoveryPolicyTest {
         assertFalse("not moved to YouTube, with YouTube on or off", policy.mayFallBackToYouTube)
         assertFalse("the frozen entry is kept", policy.discardsCache)
         assertFalse("the substitute's pin is kept, so no new race hands it to YouTube", policy.forgetsPin)
+        assertFalse("an upgrade in flight or asked for is kept", policy.forgetsUpgrade)
+        assertFalse("the working stream isn't swapped for a downloaded file", policy.mayUseDownloadedFile)
     }
 
     @Test
@@ -38,5 +40,7 @@ class RecoveryPolicyTest {
         assertTrue(policy.mayFallBackToYouTube)
         assertTrue(policy.discardsCache)
         assertTrue(policy.forgetsPin)
+        assertTrue(policy.forgetsUpgrade)
+        assertTrue(policy.mayUseDownloadedFile)
     }
 }

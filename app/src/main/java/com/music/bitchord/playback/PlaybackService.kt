@@ -5033,7 +5033,7 @@ class PlaybackService : MediaLibraryService() {
         }
         // The upgraded rendition goes with the cache entry it lived in, so the
         // marker on the URI would otherwise point at nothing.
-        QualityUpgrade.forget(mediaId)
+        if (policy.forgetsUpgrade) QualityUpgrade.forget(mediaId)
         // A track that died on an upgraded URI died on the *upgrade*, and it
         // must not be offered that same swap again the moment it recovers.
         // Left unrecorded, the second look starts over on the retry, finds the
@@ -5131,7 +5131,11 @@ class PlaybackService : MediaLibraryService() {
                 TrackLog.d("BitChord", "retrying $mediaId from ${position}ms")
                 // First failure only: a downloaded track that was playing as
                 // a stream gets its file before the same dead URL is retried.
-                if (attempts == 1 && fallbackOnlineStreamToFile(player, mediaId, position)) return@withContext
+                if (policy.mayUseDownloadedFile && attempts == 1 &&
+                    fallbackOnlineStreamToFile(player, mediaId, position)
+                ) {
+                    return@withContext
+                }
                 // Claimed before the seek, so the transition it may fire is
                 // recognised as this retry rather than read as a fresh start and
                 // handed a fresh attempt budget.
