@@ -1385,13 +1385,17 @@ object SourceResolver {
                 // Once an answer is held, the walk ends at the holder's deadline
                 // (or [settleWithinMs] from the start, if sooner) with it; until
                 // then a new hold anywhere below also wakes this wait.
-                val bound = held?.takeIf { it.best != null }
-                    ?.let { minOf(it.deadline, startedAt + settleWithinMs) }
-                    ?: Long.MAX_VALUE
+                // Read as one: the answer and the deadline it set.
+                val heldUntil = held?.heldUntil() ?: Long.MAX_VALUE
+                val bound = if (heldUntil == Long.MAX_VALUE) heldUntil else minOf(heldUntil, startedAt + settleWithinMs)
+                if (held != null) waitRegisteringHook?.invoke(held::offer)
                 val first = if (waitForAll || bound == Long.MAX_VALUE) {
+                    // The first-hold signal is always part of this wait, even if
+                    // it completed since the bound was read: then it answers at
+                    // once and the bound is worked out again.
                     select<Deferred<Pair<MusicSource, SourceStream?>>?> {
                         running.forEach { candidate -> candidate.onAwait { candidate } }
-                        held?.firstHold?.takeIf { !it.isCompleted }?.onAwait { null }
+                        held?.firstHold?.onAwait { null }
                     } ?: continue
                 } else {
                     val left = bound - MonotonicClock.nowMs()
@@ -1443,6 +1447,15 @@ object SourceResolver {
     }
 
     /**
+     * Runs in [bestAcross] after its wait's bound is read and before the wait
+     * starts, with the walk's own offer: a test lands a hold in exactly that
+     * gap with it. Null in the app.
+     */
+    @androidx.annotation.VisibleForTesting
+    @Volatile
+    internal var waitRegisteringHook: ((offer: (MusicSource, SourceStream) -> Unit) -> Unit)? = null
+
+    /**
      * The over-cap answers a capped walk has found so far, from any level of
      * it, and the one deadline they set: [REFUSED_WAIT_MS] after the first.
      * Shared down the walk so the levels' waits can't add up past a caller's
@@ -1458,6 +1471,10 @@ object SourceResolver {
 
         /** Completed by the first hold, so [bestAcross] wakes to start its deadline. */
         val firstHold = CompletableDeferred<Unit>()
+
+        /** [deadline] once something is held, else [Long.MAX_VALUE]: both read under one lock. */
+        @Synchronized
+        fun heldUntil(): Long = if (best == null) Long.MAX_VALUE else deadline
 
         @Synchronized
         fun offer(source: MusicSource, stream: SourceStream) {

@@ -1821,6 +1821,41 @@ class SourcesTest {
             assertEquals(256, found?.second?.format?.kbps)
         }
 
+    /**
+     * A hold that lands after [SourceResolver.bestAcross] has read its bound
+     * but before its wait starts (another source's coroutine, on another
+     * thread) still bounds the wait, so the held answer comes back in time.
+     */
+    @Test
+    fun `a hold landing between the bound read and the wait still bounds it`() =
+        kotlinx.coroutines.test.runTest {
+            val stuck = QueriesSource(listOf(0))
+            val held = SourceStream(url = "https://rows/held", format = StreamFormat("mp4", kbps = 256))
+            var landed = false
+            SourceResolver.waitRegisteringHook = { offer ->
+                if (!landed) {
+                    landed = true
+                    offer(stuck, held)
+                }
+            }
+            try {
+                val capped = StreamRequest.Capped(128)
+                val found = kotlinx.coroutines.withTimeoutOrNull(20_000) {
+                    SourceResolver.bestAcross(
+                        listOf(stuck),
+                        raceTarget(),
+                        capped,
+                        settleForRefused = true,
+                        settleWithinMs = 15_000,
+                        accept = { _, answer -> SourceResolver.withinCeiling(answer, capped) },
+                    )
+                }
+                assertEquals(256, found?.second?.format?.kbps)
+            } finally {
+                SourceResolver.waitRegisteringHook = null
+            }
+        }
+
     @Test
     fun `a capped request settles for the lightest over-cap row only when no row fits`() = runBlocking {
         val source = RowsSource(listOf(StreamFormat("mp4", kbps = 320), StreamFormat("mp4", kbps = 256)))
