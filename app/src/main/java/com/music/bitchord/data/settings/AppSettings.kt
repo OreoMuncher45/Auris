@@ -1659,10 +1659,9 @@ object AppSettings {
      */
     fun reload() {
         if (!this::prefs.isInitialized) return
-        val premiumAudio = youtubePremiumAudio.value
+        // A restore that flips Premium forgets the URLs picked under the old
+        // route as part of the switch: see publishYoutubePremiumAudio.
         readAll()
-        // A restore that flips it leaves URLs picked under the old route.
-        if (youtubePremiumAudio.value != premiumAudio) StreamResolver.forgetResolved()
     }
 
     private fun readAll() {
@@ -1690,7 +1689,8 @@ object AppSettings {
         smartFadeEnabled.value = prefs.getBoolean(KEY_SMART_FADE, false)
         sleepTimerFadeOut.value = prefs.getBoolean(KEY_SLEEP_TIMER_FADE_OUT, false)
         seamlessQualityUpgrade.value = prefs.getBoolean(KEY_SEAMLESS_QUALITY_UPGRADE, false)
-        youtubePremiumAudio.value = prefs.getBoolean(KEY_YOUTUBE_PREMIUM_AUDIO, false)
+        // A settings import switches the rendition too: published like the toggle.
+        publishYoutubePremiumAudio(prefs.getBoolean(KEY_YOUTUBE_PREMIUM_AUDIO, false))
         autoUpgradeLocalStorage.value = prefs.getBoolean(KEY_AUTO_UPGRADE_LOCAL_STORAGE, true)
         automixPerformanceMode.value = runCatching {
             AutomixPerformanceMode.valueOf(
@@ -2244,10 +2244,25 @@ object AppSettings {
     }
 
     fun setYoutubePremiumAudio(value: Boolean) {
-        youtubePremiumAudio.value = value
+        // Remembered URLs go with the switch itself: see publishYoutubePremiumAudio.
+        publishYoutubePremiumAudio(value)
         prefs.edit().putBoolean(KEY_YOUTUBE_PREMIUM_AUDIO, value).apply()
-        // Remembered URLs were picked under the old route; the next play asks again.
-        StreamResolver.forgetResolved()
+    }
+
+    /**
+     * Sets Premium audio and counts the rendition switch as one step, so a
+     * resolve never sees the new setting under the old count or the old
+     * setting under the new one: see [com.music.bitchord.playback.RenditionGuard].
+     */
+    @androidx.annotation.VisibleForTesting
+    internal fun publishYoutubePremiumAudio(value: Boolean) {
+        if (youtubePremiumAudio.value == value) return
+        com.music.bitchord.playback.RenditionGuard.switch {
+            youtubePremiumAudio.value = value
+            // URLs remembered under the old route go in the same step: between
+            // the two, a Premium resolve would be handed an ordinary URL.
+            StreamResolver.forgetResolved()
+        }
     }
 
     /**
@@ -3378,7 +3393,18 @@ object AppSettings {
         KEY_LAST_VERSION_CODE,
         // Which stretch of this phone's listening the Replay was left on.
         KEY_REPLAY_PERIOD,
+        // Whether this install's BitChord AutoMix leftovers are gone: a backup
+        // from another phone would otherwise skip clearing them here.
+        com.music.bitchord.playback.smart.BitChordEngineLeftovers.KEY_DONE,
     )
+
+    /**
+     * Clears what BitChord's AutoMix engine left on this install, once; see
+     * [com.music.bitchord.playback.smart.BitChordEngineLeftovers]. File work:
+     * call it off the main thread, after [init].
+     */
+    fun clearBitChordEngineLeftovers(filesDir: java.io.File): Boolean =
+        com.music.bitchord.playback.smart.BitChordEngineLeftovers.run(prefs, filesDir)
 
     const val DEFAULT_CACHE_LIMIT_BYTES = 512L * 1024 * 1024
     const val MAX_CACHE_LIMIT_BYTES = 10L * 1024 * 1024 * 1024

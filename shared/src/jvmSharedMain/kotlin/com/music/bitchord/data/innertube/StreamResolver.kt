@@ -85,6 +85,9 @@ object StreamResolver {
      */
     private val settingsGeneration = java.util.concurrent.atomic.AtomicInteger()
 
+    /** How many times [forgetResolved] has run: what a remembered URL is checked against. */
+    val resolvedGeneration: Int get() = settingsGeneration.get()
+
     /** The generation a resolve starting now is made under; see [remember]. */
     internal fun currentGeneration(): Int = settingsGeneration.get()
 

@@ -1221,7 +1221,7 @@ class PlaybackService : MediaLibraryService() {
     private val sessionSongHistory = mutableListOf<Song>()
 
     private var serviceLyricsJob: Job? = null
-    private var serviceLyrics: List<LyricLine>? = null
+    private val serviceLyrics = TrackLyrics()
     private var lastPublishedSubtitle: String? = null
     private var lyricsTickerJob: Job? = null
 
@@ -4855,7 +4855,12 @@ class PlaybackService : MediaLibraryService() {
         val mediaId = item.mediaId
         val uri = item.localConfiguration?.uri
         val position = player.currentPosition.coerceAtLeast(0L)
-        val attempts = recoveries.getOrDefault(mediaId, 0) + 1
+        // A rendition switch (Premium on or off) refusing the entry this play
+        // opened on is not the stream failing: it is reopened under the new
+        // key, without counting against the track or refusing the substitute
+        // or upgrade it was playing. See [RenditionGuard].
+        val policy = RecoveryPolicy.forError(error)
+        val attempts = recoveries.getOrDefault(mediaId, 0) + if (policy.countsAttempt) 1 else 0
         recoveries[mediaId] = attempts
         TrackLog.w(
             "BitChord",
@@ -4986,7 +4991,7 @@ class PlaybackService : MediaLibraryService() {
         // again. Rebuild it as an explicit YouTube request instead. This also
         // clears a DASH/HLS MIME left on an upgraded item, which otherwise makes
         // Media3 parse YouTube's WebM bytes as a manifest forever.
-        if (fallbackFailedAlternativeToYouTube(item, uri, position, error)) return
+        if (policy.mayFallBackToYouTube && fallbackFailedAlternativeToYouTube(item, uri, position, error)) return
         // Giving up on the *retry*, not on everything below it.
         //
         // A track that has exhausted its attempts is not finished with.
@@ -5028,7 +5033,7 @@ class PlaybackService : MediaLibraryService() {
         }
         // The upgraded rendition goes with the cache entry it lived in, so the
         // marker on the URI would otherwise point at nothing.
-        QualityUpgrade.forget(mediaId)
+        if (policy.forgetsUpgrade) QualityUpgrade.forget(mediaId)
         // A track that died on an upgraded URI died on the *upgrade*, and it
         // must not be offered that same swap again the moment it recovers.
         // Left unrecorded, the second look starts over on the retry, finds the
@@ -5049,7 +5054,7 @@ class PlaybackService : MediaLibraryService() {
         // nothing had ever told it to stop. Observed on a Tidal DASH manifest
         // that came back malformed 23 times in two minutes, once for every
         // tap of the play button.
-        val diedOnModuleStream = uri?.let(QualityUpgrade::cacheTag)
+        val diedOnModuleStream = policy.mayRefuseAlternatives && uri?.let(QualityUpgrade::cacheTag)
             ?.let { it == "hifi" || it.startsWith("hifi-") } == true
         if (diedOnModuleStream) {
             QualityUpgrade.refuseUpgrades(mediaId)
@@ -5075,7 +5080,7 @@ class PlaybackService : MediaLibraryService() {
         // on a substituted stream kept being served the same dead URL for the
         // whole of the pin's life.
         uri?.let { mediaIdIn(it) }
-            ?.takeIf { diedOnModuleStream || StreamChoice.isSubstitute(it) }
+            ?.takeIf { policy.mayRefuseAlternatives && (diedOnModuleStream || StreamChoice.isSubstitute(it)) }
             ?.let { videoId ->
                 StreamChoice.refuseSubstitutes(videoId)
                 TrackLog.w(
@@ -5088,7 +5093,7 @@ class PlaybackService : MediaLibraryService() {
                 // just recovered to land on the same refusal.
                 QualityUpgrade.refuseUpgrades(videoId)
             }
-        uri?.let { mediaIdIn(it) }?.let(StreamChoice::forget)
+        if (policy.forgetsPin) uri?.let { mediaIdIn(it) }?.let(StreamChoice::forget)
         // Read now, not after the delay: it describes the failure, and the
         // connection may be back by then.
         val networkFault = isNetworkFault(error)
@@ -5096,7 +5101,11 @@ class PlaybackService : MediaLibraryService() {
             // Long enough for the released source to let go of the cache keys
             // about to be removed, short enough to read as a stutter.
             delay(RECOVERY_DELAY_MS)
-            uri?.let { withContext(Dispatchers.IO) { AudioCache.discard(it, keepComplete = networkFault) } }
+            // Not after a rendition restart: the frozen entry holds good bytes
+            // of the other rendition and stays, read-only, for when it is back.
+            if (policy.discardsCache) {
+                uri?.let { withContext(Dispatchers.IO) { AudioCache.discard(it, keepComplete = networkFault) } }
+            }
             // The bytes go even when nothing is going to be prepared after
             // them. A half-filled entry whose owner has just been forgotten is
             // the seam this file's [StreamChoice] note is about: the next play
@@ -5122,7 +5131,11 @@ class PlaybackService : MediaLibraryService() {
                 TrackLog.d("BitChord", "retrying $mediaId from ${position}ms")
                 // First failure only: a downloaded track that was playing as
                 // a stream gets its file before the same dead URL is retried.
-                if (attempts == 1 && fallbackOnlineStreamToFile(player, mediaId, position)) return@withContext
+                if (policy.mayUseDownloadedFile && attempts == 1 &&
+                    fallbackOnlineStreamToFile(player, mediaId, position)
+                ) {
+                    return@withContext
+                }
                 // Claimed before the seek, so the transition it may fire is
                 // recognised as this retry rather than read as a fresh start and
                 // handed a fresh attempt budget.
@@ -9804,7 +9817,7 @@ class PlaybackService : MediaLibraryService() {
         lyricsTickerJob = null
         serviceLyricsJob?.cancel()
         serviceLyricsJob = null
-        serviceLyrics = null
+        serviceLyrics.clear()
         cancelPrefetch()
         trackAnalyzer.release()
         loudnessRetryJob?.cancel()
@@ -9879,16 +9892,21 @@ class PlaybackService : MediaLibraryService() {
 
     private fun loadLyricsForCurrentTrack() {
         val currentSong = player?.currentMediaItem?.toSong() ?: run {
-            serviceLyrics = null
+            serviceLyrics.clear()
             stopLyricsTicker()
             return
         }
 
         if (!AppSettings.syncedLyrics.value) {
-            serviceLyrics = null
+            serviceLyrics.clear()
             stopLyricsTicker()
             return
         }
+
+        // Another track's lines go now, not when this lookup answers: until
+        // then the ticker would read them at this track's position.
+        val trackId = currentSong.videoId
+        if (serviceLyrics.lookUp(trackId)) updateLyricSubtitle()
 
         val trackDurationMs = (player?.duration ?: 0L).takeIf { it > 0 } ?: 0L
 
@@ -9915,8 +9933,7 @@ class PlaybackService : MediaLibraryService() {
                 lines = found?.lines?.takeIf(EmbeddedLyrics::isSynced)
             }
             withContext(Dispatchers.Main) {
-                serviceLyrics = lines
-                if (player?.isPlaying == true) {
+                if (serviceLyrics.publish(trackId, lines) && player?.isPlaying == true) {
                     updateLyricSubtitle()
                 }
             }
@@ -9981,7 +9998,7 @@ class PlaybackService : MediaLibraryService() {
     private fun updateLyricSubtitle() {
         val exoPlayer = player ?: return
         val currentSong = exoPlayer.currentMediaItem?.toSong() ?: return
-        val lines = serviceLyrics
+        val lines = serviceLyrics.lines
         val pos = exoPlayer.currentPosition
         val subtitleText = if (lines != null && lines.isNotEmpty() && AppSettings.syncedLyrics.value) {
             val idx = lines.indexOfLast { it.timeMs <= pos }
@@ -10379,7 +10396,10 @@ class PlaybackService : MediaLibraryService() {
                 cast.seekTo(cast.positionMs - seekBackIncrement)
                 return
             }
-            super.seekBack()
+            // From what the listener hears: during a loop mix the decoder sits
+            // at the loop start while the mix plays on, and the player's own
+            // seekBack would measure from there.
+            super.seekTo(SeekOffset.target(currentPosition, -seekBackIncrement, duration))
         }
 
         override fun seekForward() {
@@ -10389,7 +10409,10 @@ class PlaybackService : MediaLibraryService() {
                 cast.seekTo(cast.positionMs + seekForwardIncrement)
                 return
             }
-            super.seekForward()
+            // From what the listener hears: during a loop mix the decoder sits
+            // at the loop start while the mix plays on, and the player's own
+            // seekForward would measure from there.
+            super.seekTo(SeekOffset.target(currentPosition, +seekForwardIncrement, duration))
         }
 
         override fun seekToPrevious() {

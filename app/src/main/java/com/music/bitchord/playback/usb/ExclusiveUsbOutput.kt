@@ -88,6 +88,12 @@ class ExclusiveUsbOutput(
     @Volatile private var configuredRateHz = 0
     @Volatile private var configuredChannelCount = 0
     @Volatile private var softwareGainValue = 1f
+
+    /** Hardware-level writes and the writer's attenuation while one is refused: see [DacLevelState]. */
+    private val dacLevel = DacLevelState(
+        setDb = { db -> featureVolume?.setDb(db) == true },
+        nowMs = { SystemClock.elapsedRealtime() },
+    )
     @Volatile private var lastHardwareRate = 0
 
     /**
@@ -109,6 +115,17 @@ class ExclusiveUsbOutput(
     /** The level the app last wrote to the DAC, in dB. */
     @Volatile private var lastWrittenDb: Double? = null
 
+    /**
+     * The level last read as the DAC's own while no write of the app's has
+     * landed since: where it refused a write, or where a knob turn left it.
+     * What the next knob turn is read against when there is no
+     * [lastWrittenDb]; see [dacBaseDbLocked].
+     */
+    @Volatile private var refusedAtDb: Double? = null
+
+    /** The sleep timer's fade, 0..1, applied on top of [listenerLevel]: see [setSleepFade]. */
+    @Volatile private var sleepFade = 1f
+
     /** What the DAC last read back, in dB. */
     @Volatile private var dacCurrentDb: Double? = null
 
@@ -121,6 +138,7 @@ class ExclusiveUsbOutput(
      * change.
      */
     @Volatile private var volumeDirty = false
+
 
     /** When the DAC's own level was last re-read. */
     @Volatile private var lastDacLevelCheckMs = 0L
@@ -628,6 +646,20 @@ class ExclusiveUsbOutput(
         }
     }
 
+    /**
+     * The sleep timer's fade, as a linear gain on top of the listener's level:
+     * dB added to the DAC's target on the hardware path, a factor on the
+     * samples on the software one. Written by the writer, as the level is.
+     */
+    override fun setSleepFade(fade: Float) {
+        val normalized = fade.coerceIn(0f, 1f)
+        lock.withLock {
+            if (sleepFade == normalized && !volumeDirty) return
+            sleepFade = normalized
+            volumeDirty = true
+        }
+    }
+
     private fun configureLocked(
         sampleRate: Int,
         channelCount: Int,
@@ -818,8 +850,10 @@ class ExclusiveUsbOutput(
         dacBaseDb = 0.0
         dacBaseKnown = false
         lastWrittenDb = null
+        refusedAtDb = null
         dacCurrentDb = null
         volumeDirty = false
+        dacLevel.reset()
         if (!forceSoftwareVolume) {
             val controlId = (0 until usbDevice.interfaceCount)
                 .map { usbDevice.getInterface(it) }
@@ -935,35 +969,76 @@ class ExclusiveUsbOutput(
      */
     private fun applyVolumeLocked() {
         val level = listenerLevel.coerceIn(0f, 1f)
+        val fade = sleepFade.coerceIn(0f, 1f)
         if (hardwareVolume && !forceSoftwareVolume) {
             val control = featureVolume
             val base = if (control != null) dacBaseDbLocked(control) else null
             if (base != null && control != null) {
-                val target = ListenerVolumePolicy.dacTargetDb(
+                val low = control.minDb().coerceAtMost(control.maxDb())
+                val desired = ListenerVolumePolicy.dacTargetDb(
                     baseDb = base,
                     level = level,
                     minDb = control.minDb(),
                     maxDb = control.maxDb(),
-                )
+                ) + fadeDb(fade)
+                val target = desired.coerceAtLeast(low)
+                // Below the DAC's floor the rest of the fade goes on the samples.
+                dacLevel.floorGain = DacLevelFallback.floorGain(desired, low)
                 val current = dacCurrentDb
                 val alreadyThere = current != null && kotlin.math.abs(target - current) <= 0.05
                 val written = lastWrittenDb
                 val needsWrite = !alreadyThere &&
                     (written == null || kotlin.math.abs(target - written) > 0.05)
                 if (needsWrite) {
-                    if (control.setDb(target)) {
-                        lastWrittenDb = target
+                    // A DAC that keeps refusing is not asked again: each refusal
+                    // holds the writer for both channels' control timeouts. The
+                    // level is held on the samples against the DAC's own level.
+                    if (dacLevel.gaveUp) {
+                        dacLevel.holdAt(target, current ?: written)
                         softwareGainValue = 1f
                         return
                     }
-                    Log.w(TAG, "Feature Unit SET_CUR failed; falling back to perceptual software gain")
-                    hardwareVolume = false
+                    // Every write, the periodic re-apply's too, waits out the
+                    // retry spacing after a refusal; a new level goes at once.
+                    // A refusal is remembered by the target it was for, so any
+                    // new target (listener, fade or knob) is tried at once.
+                    if (!dacLevel.mayWriteTarget(target)) {
+                        // Not written yet, but the samples follow the current
+                        // target against the DAC's present level meanwhile: a
+                        // knob or fade change since the refusal is honoured.
+                        dacLevel.holdAt(target, current ?: written)
+                        volumeDirty = true
+                        return
+                    }
+                    if (dacLevel.write(level, target, current ?: written, fade)) {
+                        lastWrittenDb = target
+                        refusedAtDb = null
+                        softwareGainValue = 1f
+                        return
+                    }
+                    // Kept on the hardware path and written again shortly, never
+                    // switched to software gain mid-stream; louder than asked
+                    // meanwhile, the writer makes up the difference on every
+                    // chunk it sends: see [DacLevelState]. With nothing written
+                    // yet, a knob move is read against the level it refused at.
+                    if (written == null) refusedAtDb = current
+                    Log.w(
+                        TAG,
+                        if (dacLevel.gaveUp) {
+                            "Feature Unit SET_CUR failed again; holding the level on the samples from here"
+                        } else {
+                            "Feature Unit SET_CUR failed; keeping the level pending"
+                        },
+                    )
+                    volumeDirty = !dacLevel.gaveUp
+                    return
                 } else {
                     // The DAC is already where it should be — at full volume
                     // with the knob where the listener left it, nothing is
                     // written to it at all.
                     lastWrittenDb = target
                     softwareGainValue = 1f
+                    dacLevel.settled()
                     return
                 }
             } else {
@@ -972,8 +1047,18 @@ class ExclusiveUsbOutput(
                 hardwareVolume = false
             }
         }
-        softwareGainValue = ListenerVolumePolicy.perceptualGain(level)
+        softwareGainValue = ListenerVolumePolicy.perceptualGain(level) * fade
+        dacLevel.floorGain = 1f
+        dacLevel.settled()
     }
+
+    /** [fade] as dB to add to the DAC's target; the floor clamps a full fade. */
+    private fun fadeDb(fade: Float): Double =
+        when {
+            fade >= 1f -> 0.0
+            fade <= 0f -> Double.NEGATIVE_INFINITY
+            else -> 20.0 * kotlin.math.log10(fade.toDouble())
+        }
 
     /**
      * The DAC's own level, which the phone's slider offsets from.
@@ -987,17 +1072,21 @@ class ExclusiveUsbOutput(
         val current = control.currentDb()
         dacCurrentDb = current
         if (current == null) return null
-        val written = lastWrittenDb
-        val epsilon = control.resolutionDb() + 0.5
-        if (written != null && kotlin.math.abs(current - written) > epsilon) {
-            dacBaseDb = current
-            lastWrittenDb = null
-            Log.i(TAG, "DAC level moved to ${current}dB; the phone's slider offsets from there")
-        }
-        if (!dacBaseKnown) {
-            dacBaseDb = current
-            dacBaseKnown = true
-        }
+        // Its last accepted write, or with nothing written, the level last read
+        // as its own: a knob turned in either case is the new base, and the new
+        // reference for the next turn. See [DacLevelFallback.baseAfterReadback].
+        val reading = DacLevelFallback.baseAfterReadback(
+            base = if (dacBaseKnown) dacBaseDb else null,
+            written = lastWrittenDb,
+            reference = refusedAtDb,
+            currentDb = current,
+            epsilonDb = control.resolutionDb() + 0.5,
+        )
+        dacBaseDb = reading.base
+        dacBaseKnown = true
+        lastWrittenDb = reading.written
+        refusedAtDb = reading.reference
+        if (reading.knobMoved) Log.i(TAG, "DAC level moved to ${current}dB; the phone's slider offsets from there")
         return dacBaseDb
     }
 
@@ -1073,6 +1162,12 @@ class ExclusiveUsbOutput(
             try {
                 val floats = next.floats
                 val raw = next.raw
+                if (floats != null && next.encoding == 0) {
+                    dacLevel.attenuate(floats, next.count)
+                } else if (raw != null) {
+                    val attenuation = dacLevel.sendGain
+                    if (attenuation < 1f - 1e-6f) scalePcmBytes(raw, next.encoding, attenuation, next.byteSize)
+                }
                 if (floats != null && next.encoding == 0) target.write(floats, next.count)
                 else if (raw != null) target.writeRaw(raw, next.encoding, next.count)
             } finally {
@@ -1108,6 +1203,7 @@ class ExclusiveUsbOutput(
 
     private fun maybeApplyVolume() {
         if (!volumeDirty) return
+        if (!dacLevel.gaveUp && !dacLevel.mayWrite(listenerLevel, sleepFade)) return
         withLockUnlessStopping {
             if (!volumeDirty) return
             volumeDirty = false
@@ -1220,9 +1316,11 @@ class ExclusiveUsbOutput(
         configuredChannelCount = 0
         active = false
         softwareGainValue = 1f
+        dacLevel.reset()
         dacBaseDb = 0.0
         dacBaseKnown = false
         lastWrittenDb = null
+        refusedAtDb = null
         dacCurrentDb = null
         volumeDirty = false
         startMediaTimeNeedsInit = true

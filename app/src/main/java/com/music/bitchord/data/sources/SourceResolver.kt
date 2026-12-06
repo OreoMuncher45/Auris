@@ -2,6 +2,7 @@ package com.music.bitchord.data.sources
 
 import android.net.Uri
 import android.util.Log
+import com.music.bitchord.data.MonotonicClock
 import com.music.bitchord.data.PerfCounters
 import com.music.bitchord.data.TrackLog
 import com.music.bitchord.data.model.Song
@@ -9,6 +10,7 @@ import com.music.bitchord.data.settings.AppSettings
 import com.music.bitchord.data.settings.AudioQuality
 import com.music.bitchord.data.settings.DownloadQuality
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -150,15 +152,17 @@ object SourceResolver {
 
     /**
      * @param uri a `bitchord://source?...` URI as built by [SourceRegistry.trackUri].
+     * @param deadlineMs when the caller gives up, on [MonotonicClock]; see the other [resolve].
      * @return the stream, or null when nothing enabled could serve the track.
      */
-    suspend fun resolve(uri: Uri): SourceStream? {
+    suspend fun resolve(uri: Uri, deadlineMs: Long = Long.MAX_VALUE): SourceStream? {
         val configId = uri.getQueryParameter("s") ?: return null
         val trackId = uri.getQueryParameter("t") ?: return null
         return resolve(
             configId = configId,
             trackId = trackId,
             target = targetIn(uri),
+            deadlineMs = deadlineMs,
         )
     }
 
@@ -183,11 +187,15 @@ object SourceResolver {
      * @param target is what a cross-source match is made on. Without it the
      *   only possible behaviour is "the pinned source or nothing", which is
      *   still a correct outcome — just a worse one.
+     * @param deadlineMs when the caller gives up on this resolve, on
+     *   [MonotonicClock]. A fallback search holding a playable answer ends in
+     *   time to return it rather than being cancelled with it.
      */
     suspend fun resolve(
         configId: String,
         trackId: String,
         target: TrackMatcher.Target,
+        deadlineMs: Long = Long.MAX_VALUE,
     ): SourceStream? {
         val request = requestForNow()
         val active = SourceRegistry.activeForPlayback()
@@ -235,9 +243,17 @@ object SourceResolver {
             }
         }
 
+        // A capped request (the analyser's light read) allows only an answer at
+        // or under its ceiling, and some sources answer above it regardless
+        // (JioSaavn's 320 kbps AAC). Such an answer is held back while the
+        // others are asked, and served only if none of them does better: a
+        // recording is still measured, at worst at the cost the cap meant to
+        // avoid.
+        var overCeiling: SourceStream? = null
         if (pinned != null) {
             attempt(pinned) { pinned.stream(trackId, request) }
-                ?.let { return it.copy(sourceConfigId = pinned.configId) }
+                ?.copy(sourceConfigId = pinned.configId)
+                ?.let { answer -> if (withinCeiling(answer, request)) return answer else overCeiling = answer }
         }
 
         // Last resort. A track whose own source is down is still a track the
@@ -248,8 +264,13 @@ object SourceResolver {
         // Sources that serve no audio are left out of the walk: a metadata
         // catalogue cannot answer a stream, and asking one spends a search
         // and a call to be told what was already known — that it cannot.
-        val (fallbackSource, stream) =
-            bestAcross(
+        // The ceiling is applied while the race picks its winner, not after:
+        // an over-cap answer that happened to finish first would otherwise beat
+        // an in-cap one still on its way. For any request without a ceiling
+        // every answer is accepted, as before. With an over-cap pinned answer
+        // held back, the search is bounded so the held answer is returned well
+        // inside the caller's own resolve timeout instead of being lost to it.
+        suspend fun search() = bestAcross(
                 active.filterNot { it.configId == configId }.filter { it.servesAudio },
                 target,
                 request,
@@ -258,9 +279,74 @@ object SourceResolver {
                 // runtime is what says so, and a row that states none cannot
                 // be checked.
                 strictLength = target.durationSec != null,
-            ) ?: return null
+                accept = { _, answer -> withinCeiling(answer, request) },
+                settleForRefused = true,
+                settleWithinMs = timeLeft(deadlineMs),
+            )
+        // The track's own source's over-cap answer beats another source's:
+        // [bestAcross] settles for an over-cap answer only when nothing fits.
+        // Held, it is returned when the search's own bound or the caller's
+        // deadline (less a margin) comes first; with no time left it is
+        // returned at once.
+        val (fallbackSource, stream) = if (overCeiling != null) {
+            val wait = fallbackWaitMs(deadlineMs)
+            if (wait <= 0L) return overCeiling
+            withTimeoutOrNull(wait) { search() }
+        } else {
+            search()
+        }
+            ?.takeIf { (_, answer) -> overCeiling == null || withinCeiling(answer, request) }
+            ?: return overCeiling
         TrackLog.d(TAG, "fallback: '${target.title}' served by ${fallbackSource.displayName}")
         return stream
+    }
+
+    /**
+     * Whether [stream] honours [request]'s ceiling: a [StreamRequest.Capped]
+     * answer is lossy and, where its rate is known, at or under `maxKbps`.
+     * Every other request has no ceiling to break.
+     */
+    /**
+     * How long a capped resolve holding an over-ceiling answer searches the
+     * other sources before returning that answer: well inside the caller's
+     * resolve timeout, so the held answer is never lost to it.
+     */
+    private const val CAPPED_FALLBACK_WAIT_MS = 20_000L
+
+    /** How long before a caller's deadline a held answer is handed back: room for the return to land. */
+    private const val DEADLINE_MARGIN_MS = 2_000L
+
+    /**
+     * How long resolve's fallback search may run while the pinned source's
+     * over-cap answer is held: [CAPPED_FALLBACK_WAIT_MS], or what is left of
+     * the caller's [deadlineMs] if less. Zero or below: return the held answer now.
+     */
+    internal fun fallbackWaitMs(deadlineMs: Long): Long = minOf(CAPPED_FALLBACK_WAIT_MS, timeLeft(deadlineMs))
+
+    /** What is left of [deadlineMs] less [DEADLINE_MARGIN_MS]; no deadline is no limit. */
+    internal fun timeLeft(deadlineMs: Long): Long =
+        if (deadlineMs == Long.MAX_VALUE) Long.MAX_VALUE else deadlineMs - DEADLINE_MARGIN_MS - MonotonicClock.nowMs()
+
+    /**
+     * How long a walk holding an over-cap answer goes on looking for one under
+     * the ceiling: across sources in [bestAcross], and across a source's own
+     * queries in [matchAndStream]. Short beside every caller's own deadline
+     * (the substitution's 20 s, playback's resolve timeout), so the held
+     * answer is returned rather than lost to it.
+     */
+    private const val REFUSED_WAIT_MS = 5_000L
+
+    /**
+     * The latest a capped substitution holding an over-cap answer returns it,
+     * from its start: well inside the 20 s its callers give it.
+     */
+    private const val SUBSTITUTE_SETTLE_MS = 15_000L
+
+    internal fun withinCeiling(stream: SourceStream, request: StreamRequest): Boolean {
+        if (request !is StreamRequest.Capped) return true
+        if (stream.format.isLossless == true || stream.format.isDolbyAtmos) return false
+        val kbps = stream.format.kbps ?: return true
+        return kbps <= request.maxKbps
     }
 
     /**
@@ -306,6 +392,16 @@ object SourceResolver {
             target,
             request,
             strictLength = target.durationSec != null,
+            // A capped request (a metered connection's ceiling) prefers an
+            // answer under its ceiling, and settles for an over-cap one only
+            // when no source has one that fits: see [withinCeiling].
+            accept = { _, answer -> withinCeiling(answer, request) },
+            // An over-cap substitute is only a fallback for when YouTube can't
+            // serve the track: with YouTube on, the race would commit it ahead
+            // of a YouTube stream that fits the cap.
+            settleForRefused = !SourceRegistry.youtubeEnabled(),
+            // Inside the callers' 20 s substitution timeout, with room to spare.
+            settleWithinMs = SUBSTITUTE_SETTLE_MS,
         ) ?: return null
         // Says what was found, not what the caller will do with it. This
         // line used to read "substituted" unconditionally, including for
@@ -1285,8 +1381,18 @@ object SourceResolver {
         waitMs: Long = Long.MAX_VALUE,
         strictLength: Boolean = false,
         requireSharedArtist: Boolean = false,
+        settleForRefused: Boolean = false,
+        settleWithinMs: Long = Long.MAX_VALUE,
         accept: (MusicSource, SourceStream) -> Boolean = { _, _ -> true },
     ): Pair<MusicSource, SourceStream>? = coroutineScope {
+        // [settleWithinMs] as a point in time; its default means no limit, and
+        // is kept as one rather than added to the clock, where it would wrap.
+        val settleBy = if (settleWithinMs == Long.MAX_VALUE) Long.MAX_VALUE else MonotonicClock.nowMs() + settleWithinMs
+        // With [settleForRefused], every level of the walk (sources, a source's
+        // queries, a query's rows) hands the over-cap answers it finds to one
+        // holder, and the first of them starts one deadline for the whole walk:
+        // see [HeldAnswer]. Without it, a refused answer is never returned.
+        val held = if (settleForRefused) HeldAnswer() else null
         // One resolution. Counted, because this is where the app's time goes
         // when it is not playing: the network calls, the extractor, the addon
         // scripts and the browser page all live inside it.
@@ -1301,28 +1407,68 @@ object SourceResolver {
                         waitForAll,
                         strictLength,
                         requireSharedArtist,
+                        accept = { stream -> accept(source, stream) },
+                        held = held?.forSource(source),
                     )
                 }
             }
             .toMutableList()
         var best: Pair<MusicSource, SourceStream>? = null
+        // Folds finished candidates in: an accepted one may become [best], a
+        // refused one goes to the holder.
+        suspend fun fold(ready: List<Deferred<Pair<MusicSource, SourceStream?>>>) {
+            running -= ready.toSet()
+            for (done in ready) {
+                val (source, stream) = done.await()
+                if (stream == null) continue
+                if (!accept(source, stream)) {
+                    held?.offer(source, stream)
+                    continue
+                }
+                if (isBetter(stream.format, best?.second?.format)) best = source to stream
+            }
+        }
         val collect: suspend () -> Unit = {
             while (running.isNotEmpty()) {
-                val first = select {
-                    running.forEach { candidate -> candidate.onAwait { candidate } }
+                // Once an answer is held, the walk ends at the holder's deadline
+                // (or [settleWithinMs] from the start, if sooner) with it; until
+                // then a new hold anywhere below also wakes this wait.
+                // Read as one: the answer and the deadline it set.
+                val heldUntil = held?.heldUntil() ?: Long.MAX_VALUE
+                val bound = minOf(heldUntil, settleBy).takeIf { heldUntil != Long.MAX_VALUE } ?: Long.MAX_VALUE
+                if (held != null) waitRegisteringHook?.invoke(held::offer)
+                val first = if (waitForAll || bound == Long.MAX_VALUE) {
+                    // The first-hold signal is always part of this wait, even if
+                    // it completed since the bound was read: then it answers at
+                    // once and the bound is worked out again.
+                    select<Deferred<Pair<MusicSource, SourceStream?>>?> {
+                        running.forEach { candidate -> candidate.onAwait { candidate } }
+                        held?.firstHold?.onAwait { null }
+                    } ?: continue
+                } else {
+                    // At the deadline, whatever finished in time is still read
+                    // first: an in-cap answer that made it beats the held one.
+                    val left = bound - MonotonicClock.nowMs()
+                    val got = if (left <= 0L) {
+                        null
+                    } else {
+                        withTimeoutOrNull(left) {
+                            select<Deferred<Pair<MusicSource, SourceStream?>>> {
+                                running.forEach { candidate -> candidate.onAwait { candidate } }
+                            }
+                        }
+                    }
+                    if (got == null) {
+                        fold(running.filter { it.isCompleted })
+                        break
+                    }
+                    got
                 }
                 // Anything that crossed the line while that one was being waited
                 // on is already sitting there. Folding those in costs no time at
                 // all and is what lets rank break a tie between two sources that
                 // both answered quickly.
-                val ready = listOf(first) + running.filter { it !== first && it.isCompleted }
-                running -= ready.toSet()
-                for (done in ready) {
-                    val (source, stream) = done.await()
-                    if (stream == null) continue
-                    if (!accept(source, stream)) continue
-                    if (isBetter(stream.format, best?.second?.format)) best = source to stream
-                }
+                fold(listOf(first) + running.filter { it !== first && it.isCompleted })
                 // Playback needs the first usable answer so sound can start.
                 // An upgrade is different: it runs while audio is already
                 // playing, and its caller explicitly requested every source's
@@ -1345,8 +1491,73 @@ object SourceResolver {
         } finally {
             running.forEach { it.cancel() }
         }
-        best
+        best ?: held?.best
     }
+
+    /**
+     * Runs in [bestAcross] after its wait's bound is read and before the wait
+     * starts, with the walk's own offer: a test lands a hold in exactly that
+     * gap with it. Null in the app.
+     */
+    @androidx.annotation.VisibleForTesting
+    @Volatile
+    internal var waitRegisteringHook: ((offer: (MusicSource, SourceStream) -> Unit) -> Unit)? = null
+
+    /**
+     * The over-cap answers a capped walk has found so far, from any level of
+     * it, and the one deadline they set: [REFUSED_WAIT_MS] after the first.
+     * Shared down the walk so the levels' waits can't add up past a caller's
+     * own timeout; each level stops at [deadline] and [bestAcross] returns
+     * [best]. A playable stream above the ceiling beats no stream at all.
+     */
+    private class HeldAnswer {
+        @Volatile var best: Pair<MusicSource, SourceStream>? = null
+            private set
+
+        @Volatile var deadline = Long.MAX_VALUE
+            private set
+
+        /** Completed by the first hold, so [bestAcross] wakes to start its deadline. */
+        val firstHold = CompletableDeferred<Unit>()
+
+        /** [deadline] once something is held, else [Long.MAX_VALUE]: both read under one lock. */
+        @Synchronized
+        fun heldUntil(): Long = if (best == null) Long.MAX_VALUE else deadline
+
+        @Synchronized
+        fun offer(source: MusicSource, stream: SourceStream) {
+            val current = best
+            if (current == null || isLighter(stream.format, current.second.format)) best = source to stream
+            if (deadline == Long.MAX_VALUE) {
+                deadline = MonotonicClock.nowMs() + REFUSED_WAIT_MS
+                firstHold.complete(Unit)
+            }
+        }
+
+        /** [offer] bound to one source, for the levels below [bestAcross]. */
+        fun forSource(source: MusicSource): SourceHold = SourceHold(this, source)
+    }
+
+    /** One source's view of a [HeldAnswer]. */
+    private class SourceHold(private val held: HeldAnswer, private val source: MusicSource) {
+        fun offer(stream: SourceStream) = held.offer(source, stream)
+        val deadline: Long get() = held.deadline
+    }
+
+    /**
+     * Runs [block] unbounded while nothing is held, else only until [deadline];
+     * null when the deadline ends it, so the caller stops with what is held.
+     */
+    private suspend fun <T : Any> untilDeadline(deadline: Long, block: suspend () -> T): T? {
+        if (deadline == Long.MAX_VALUE) return block()
+        val left = deadline - MonotonicClock.nowMs()
+        if (left <= 0L) return null
+        return withTimeoutOrNull(left) { block() }
+    }
+
+    /** Whether [candidate] costs less to stream than [current]: the lower known rate. */
+    private fun isLighter(candidate: StreamFormat, current: StreamFormat): Boolean =
+        (candidate.kbps ?: Int.MAX_VALUE) < (current.kbps ?: Int.MAX_VALUE)
 
     /**
      * Searches [source] for the recording in [target] and streams it if one of
@@ -1375,71 +1586,133 @@ object SourceResolver {
         waitForAll: Boolean = false,
         strictLength: Boolean = false,
         requireSharedArtist: Boolean = false,
+        accept: (SourceStream) -> Boolean = { true },
+        held: SourceHold? = null,
     ): SourceStream? {
+        // An answer [accept] refused (over a capped request's ceiling) does not
+        // end the walk, and neither does a query whose rows open no stream:
+        // another query can find the same recording at a rate that fits. The
+        // lightest refused answer is kept, and returned if no query does better.
+        var refused: SourceStream? = null
+        // Once an answer is held, the rest of the walk is bounded: a slow
+        // stream open on a later query must not outlast the caller's deadline
+        // and take the held answer down with it.
+        // With a [held] holder the deadline is the whole walk's, started by the
+        // first over-cap answer at any level.
+        var walkDeadline = Long.MAX_VALUE
         for (query in TrackMatcher.queries(target)) {
-            val candidates = attempt(source) {
-                source.search(
-                    query,
-                    limit = MATCH_CANDIDATES,
-                    waitForAll = waitForAll,
-                    // The search and the stream are one question here: a
-                    // catalogue that files its rows by tier should describe
-                    // them at the tier this is about to ask for.
-                    request = request,
-                    target = target,
-                )
-            } ?: return null
-            var matches = TrackMatcher.ranked(candidates, target)
-            if (requireSharedArtist) {
-                matches = matches.filter { TrackMatcher.sharesArtist(target.artist, it.artist) }
+            val deadline = minOf(walkDeadline, held?.deadline ?: Long.MAX_VALUE)
+            val outcome = untilDeadline(deadline) {
+                streamForQuery(source, query, target, request, waitForAll, strictLength, requireSharedArtist, held)
+            } ?: return refused
+            val stream = when (outcome) {
+                QueryOutcome.Failed -> return refused
+                QueryOutcome.NoStream -> continue
+                // Matched rows that open nothing end the walk as they always
+                // did, except for a capped request, which still needs a stream
+                // that fits and may find one under another query. Uncapped
+                // callers keep their own budget for the other sources' answers.
+                QueryOutcome.Unopened -> if (request is StreamRequest.Capped) continue else return refused
+                is QueryOutcome.Found -> outcome.stream
             }
-            // JioSaavn can return different audio under the same title and
-            // artist on different releases. With no album on the requested
-            // track there is no honest way to choose between those rows;
-            // duration is not enough when the wrong recording is only a
-            // second away. Treat it as this source missing and retain the
-            // known-correct fallback.
-            if (source.kind == SourceKind.JIOSAAVN &&
-                TrackMatcher.hasConflictingAlbums(matches, target)
-            ) {
-                val canonical = TrackMatcher.uniquelyMostCreditedCloseMatch(matches, target)
-                if (canonical == null) {
-                    TrackLog.w(
-                        TAG,
-                        "${source.displayName} returned conflicting albums for '${target.title}'; refusing to guess",
-                    )
-                    continue
-                }
-                TrackLog.d(
-                    TAG,
-                    "${source.displayName} resolved conflicting albums for '${target.title}' " +
-                        "using the uniquely fullest credit: '${canonical.artist}'",
-                )
-                matches = listOf(canonical)
-            }
-            // The extra bar for standing in for one specific recording: the
-            // replacement has to be the same *length*, to the second or so. A
-            // title and an artist can agree across two different edits of a
-            // song; a runtime that agrees this closely is one recording, and
-            // nothing else is worth cutting a listener's audio for — or filing
-            // on their device under the name of the track they asked for.
-            if (strictLength) {
-                matches = matches.filter { candidate ->
-                    // Unknown is not a mismatch. Amazon's showSearch rows
-                    // currently report duration_ms=0 even for the exact track,
-                    // so treating a missing runtime as a disagreement rejected
-                    // every candidate before getTrackStreamUrl was ever called.
-                    // A runtime the catalogue did state is still held to the
-                    // same two-second bar; only the absent claim is ignored.
-                    target.durationSec == null ||
-                        TrackMatcher.secondsOf(candidate.durationText) == null ||
-                        TrackMatcher.withinSeconds(candidate, target, UPGRADE_DRIFT_SEC)
-                }
-            }
-            if (matches.isEmpty()) continue
-            return streamBest(source, matches, target, request)
+            if (accept(stream)) return stream
+            held?.offer(stream)
+            val kept = refused
+            if (kept == null) walkDeadline = MonotonicClock.nowMs() + REFUSED_WAIT_MS
+            if (kept == null || isLighter(stream.format, kept.format)) refused = stream
         }
-        return null
+        return refused
+    }
+
+    /** A row whose open answered nothing, told apart from [streamBest]'s timeout. */
+    private object NoOpen
+
+    /** What one query of [matchAndStream]'s walk came to. */
+    private sealed interface QueryOutcome {
+        /** The source threw: its server has a problem, and no other query will fix it. */
+        data object Failed : QueryOutcome
+
+        /** No row of this query is the recording. */
+        data object NoStream : QueryOutcome
+
+        /** Rows matched, but none of them opened a stream. */
+        data object Unopened : QueryOutcome
+
+        data class Found(val stream: SourceStream) : QueryOutcome
+    }
+
+    /** One query of [matchAndStream]: search [source] with [query], match, and open the best row. */
+    private suspend fun streamForQuery(
+        source: MusicSource,
+        query: String,
+        target: TrackMatcher.Target,
+        request: StreamRequest,
+        waitForAll: Boolean,
+        strictLength: Boolean,
+        requireSharedArtist: Boolean,
+        held: SourceHold?,
+    ): QueryOutcome {
+        val candidates = attempt(source) {
+            source.search(
+                query,
+                limit = MATCH_CANDIDATES,
+                waitForAll = waitForAll,
+                // The search and the stream are one question here: a
+                // catalogue that files its rows by tier should describe
+                // them at the tier this is about to ask for.
+                request = request,
+                target = target,
+            )
+        } ?: return QueryOutcome.Failed
+        var matches = TrackMatcher.ranked(candidates, target)
+        if (requireSharedArtist) {
+            matches = matches.filter { TrackMatcher.sharesArtist(target.artist, it.artist) }
+        }
+        // JioSaavn can return different audio under the same title and
+        // artist on different releases. With no album on the requested
+        // track there is no honest way to choose between those rows;
+        // duration is not enough when the wrong recording is only a
+        // second away. Treat it as this source missing and retain the
+        // known-correct fallback.
+        if (source.kind == SourceKind.JIOSAAVN &&
+            TrackMatcher.hasConflictingAlbums(matches, target)
+        ) {
+            val canonical = TrackMatcher.uniquelyMostCreditedCloseMatch(matches, target)
+            if (canonical == null) {
+                TrackLog.w(
+                    TAG,
+                    "${source.displayName} returned conflicting albums for '${target.title}'; refusing to guess",
+                )
+                return QueryOutcome.NoStream
+            }
+            TrackLog.d(
+                TAG,
+                "${source.displayName} resolved conflicting albums for '${target.title}' " +
+                    "using the uniquely fullest credit: '${canonical.artist}'",
+            )
+            matches = listOf(canonical)
+        }
+        // The extra bar for standing in for one specific recording: the
+        // replacement has to be the same *length*, to the second or so. A
+        // title and an artist can agree across two different edits of a
+        // song; a runtime that agrees this closely is one recording, and
+        // nothing else is worth cutting a listener's audio for — or filing
+        // on their device under the name of the track they asked for.
+        if (strictLength) {
+            matches = matches.filter { candidate ->
+                // Unknown is not a mismatch. Amazon's showSearch rows
+                // currently report duration_ms=0 even for the exact track,
+                // so treating a missing runtime as a disagreement rejected
+                // every candidate before getTrackStreamUrl was ever called.
+                // A runtime the catalogue did state is still held to the
+                // same two-second bar; only the absent claim is ignored.
+                target.durationSec == null ||
+                    TrackMatcher.secondsOf(candidate.durationText) == null ||
+                    TrackMatcher.withinSeconds(candidate, target, UPGRADE_DRIFT_SEC)
+            }
+        }
+        if (matches.isEmpty()) return QueryOutcome.NoStream
+        return streamBest(source, matches, target, request, held)?.let { QueryOutcome.Found(it) } ?: QueryOutcome.Unopened
     }
 
     /**
@@ -1537,6 +1810,7 @@ object SourceResolver {
         matches: List<Song>,
         target: TrackMatcher.Target,
         request: StreamRequest,
+        held: SourceHold? = null,
     ): SourceStream? {
         val wantsLossless = request.wantsLossless
         // The request's own signal, not the streaming rung's: a download that
@@ -1546,9 +1820,21 @@ object SourceResolver {
         val wantsAtmos = DeviceCodecs.playsDolbyAtmos && request.wantsAtmos
         val ordered = preferred(matches, target, wantsLossless, wantsAtmos)
         var settleFor: SourceStream? = null
+        // A capped request's over-ceiling answers, held while later rows are
+        // tried: the first row's 256 kbps must not end the walk when a later
+        // row of the same source answers within the cap. The lightest of them
+        // is returned only if no row fits; see [withinCeiling].
+        var overCeiling: SourceStream? = null
+        // Once an over-cap answer is held, the later rows' opens share
+        // [REFUSED_WAIT_MS]: one that stalls must not outlast the caller's
+        // deadline and take the held answer down with it.
+        var rowDeadline = Long.MAX_VALUE
         for (match in ordered.take(STREAM_ATTEMPTS)) {
             val trackId = SourceRegistry.parseTrackKey(match.videoId)?.second ?: match.videoId
-            val opened = attempt(source) { source.stream(trackId, request) } ?: continue
+            val deadline = minOf(rowDeadline, held?.deadline ?: Long.MAX_VALUE)
+            val got = untilDeadline(deadline) { attempt(source) { source.stream(trackId, request) } ?: NoOpen }
+                ?: break
+            val opened = got as? SourceStream ?: continue
             // The row this URL came from knows how long the recording is; the
             // URL itself doesn't. Carried along so a caller swapping this into
             // a track already playing can check it — see [SourceStream.durationSec].
@@ -1567,6 +1853,19 @@ object SourceResolver {
                     "${source.displayName} offered ${served.summary} for '${match.title}'; " +
                         "over this lossy request — passing",
                 )
+                continue
+            }
+            if (!withinCeiling(stream, request)) {
+                TrackLog.d(
+                    TAG,
+                    "${source.displayName} offered ${served.summary} for '${match.title}'; over the cap — trying further",
+                )
+                held?.offer(stream)
+                val kept = overCeiling
+                if (kept == null) rowDeadline = MonotonicClock.nowMs() + REFUSED_WAIT_MS
+                if (kept == null || (served.kbps ?: Int.MAX_VALUE) < (kept.format.kbps ?: Int.MAX_VALUE)) {
+                    overCeiling = stream
+                }
                 continue
             }
             if (!wantsLossless || served.isLossless == true || served.isDolbyAtmos || served.statesNothingLossy) {
@@ -1593,7 +1892,7 @@ object SourceResolver {
             // first.
             settleFor = betterOf(settleFor, stream.copy(belowRequest = true))
         }
-        return settleFor
+        return settleFor ?: overCeiling
     }
 
     /**

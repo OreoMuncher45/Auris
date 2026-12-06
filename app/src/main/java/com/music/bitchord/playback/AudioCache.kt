@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.SystemClock
 import com.music.bitchord.R
 import com.music.bitchord.data.TrackLog
+import com.music.bitchord.data.innertube.YOUTUBE_PREMIUM_RENDITION
 import com.music.bitchord.playback.smart.ANALYSIS_HEAD_SECONDS
 import com.music.bitchord.playback.smart.ANALYSIS_TAIL_SECONDS
 import com.music.bitchord.playback.smart.AutomixAnalysisSource
@@ -38,9 +39,11 @@ import com.music.bitchord.data.spotify.SpotifyHomeSource
 import com.music.bitchord.download.Downloads
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -640,8 +643,18 @@ object AudioCache {
                     rendition != null -> "$videoId#$rendition"
                     lent != null -> lent
                     SourceResolver.canSubstituteForYouTube() ->
-                        "$videoId$ALT_SUFFIX${atmosKeySuffix()}".let { if (reopen) it else completeSibling(videoId, it) ?: it }
-                    else -> if (reopen) videoId else completeSibling(videoId, videoId) ?: videoId
+                        // Under the rendition too: the race can file YouTube's own
+                        // answer here, and Premium's rung is another encoding.
+                        altKeyOf(videoId, atmosKeySuffix()).let {
+                            if (reopen) keptOnReopen(request, videoId, it) else completeSibling(videoId, it) ?: it
+                        }
+                    // YouTube's own copy, under the rendition the resolver
+                    // serves now: Premium's higher rung is another encoding,
+                    // and filling one entry from both splices two files.
+                    // See [AutomixAnalysisSource.rendition].
+                    else -> AutomixAnalysisSource.playbackKey(videoId).let { own ->
+                        if (reopen) keptOnReopen(request, videoId, own) else completeSibling(videoId, own) ?: own
+                    }
                 }.also { key -> if (request != null && !reopen) request.pin(videoId, key) }
             }
             // A source-backed track keys on the source and its track id alone.
@@ -661,6 +674,22 @@ object AudioCache {
             }
             ?: spec.key
             ?: spec.uri.toString()
+    }
+
+    /**
+     * The key a reopen of [request] reads: the one it first opened on. When the
+     * settings now name another ([recomputed]: Premium switched on mid-play, a
+     * source ranked above YouTube), the reopen still reads the entry it opened
+     * on, whose cached bytes are the encoding its extractor is parsing, and
+     * that entry is frozen for this request: a fill there would be the other
+     * rendition's bytes, so it is refused, the open fails, and the player's
+     * recovery reopens fresh under the new key. Neither the entry nor the
+     * stream ever mixes two renditions.
+     */
+    private fun keptOnReopen(request: BorrowedEntries?, videoId: String, recomputed: String): String {
+        val opened = request?.pinnedFor(videoId) ?: return recomputed
+        if (opened != recomputed) request.freeze(opened)
+        return opened
     }
 
     /**
@@ -821,7 +850,9 @@ object AudioCache {
         if (holdsBytes(preferred)) return null
         val siblings = siblingKeysOf(videoId)
         if (offline()) return siblings.firstOrNull { it != preferred && isComplete(it) }
-        if (preferred != videoId) return null
+        // Online only for YouTube's own entry (the current rendition's), never
+        // a substitute bucket: see the paragraph above.
+        if (preferred != AutomixAnalysisSource.playbackKey(videoId)) return null
         return siblings.firstOrNull { it != preferred && isComplete(it) && isKeptOrigin(it) }
     }
 
@@ -838,11 +869,21 @@ object AudioCache {
 
     /**
      * Every key [keyFactory] can file a YouTube [videoId]'s ordinary playback
-     * under, in the order a fallback should try them: the plain entry first,
-     * then the current `#alt2` buckets.
+     * under, in the order a fallback should try them: YouTube's own entry for
+     * the current rendition first, then the current `#alt2` buckets. Another
+     * rendition's YouTube entry is never offered: each rendition reads only
+     * its own audio.
      */
     internal fun siblingKeysOf(videoId: String): List<String> =
-        listOf(videoId, "$videoId$ALT_SUFFIX", "$videoId$ALT_SUFFIX-noatmos")
+        AutomixAnalysisSource.rendition().let { rendition ->
+            // One reading of the rendition for the whole list, so a switch
+            // mid-call can't mix the two renditions' keys.
+            listOf(
+                AutomixAnalysisSource.playbackKey(videoId, rendition),
+                altKeyOf(videoId, "", rendition),
+                altKeyOf(videoId, "-noatmos", rendition),
+            )
+        }
 
     /** Whether every byte of the entry [key] is on disk, contiguously from 0. */
     private fun isComplete(key: String): Boolean = runCatching {
@@ -1505,10 +1546,24 @@ object AudioCache {
     private const val ALT_SUFFIX = "#alt2"
     private val LEGACY_ALT_SUFFIXES = listOf("#alt", "#alt-noatmos")
 
-    internal fun isAltKey(key: String): Boolean =
-        key.endsWith(ALT_SUFFIX) ||
-            key.endsWith("$ALT_SUFFIX-noatmos") ||
+    internal fun isAltKey(key: String): Boolean {
+        val bare = key.removeSuffix("-$YOUTUBE_PREMIUM_RENDITION")
+        return bare.endsWith(ALT_SUFFIX) ||
+            bare.endsWith("$ALT_SUFFIX-noatmos") ||
             LEGACY_ALT_SUFFIXES.any(key::endsWith)
+    }
+
+    /**
+     * The substitution bucket for [videoId]: `#alt2`, its no-Atmos twin, and
+     * under a YouTube rendition other than the ordinary one its own entry
+     * again. The race can file YouTube's own answer here, and Premium's rung
+     * is another encoding, so a switch never fills one entry from both.
+     */
+    internal fun altKeyOf(
+        videoId: String,
+        atmos: String,
+        rendition: String? = AutomixAnalysisSource.rendition(),
+    ): String = "$videoId$ALT_SUFFIX$atmos" + (rendition?.let { "-$it" } ?: "")
 
     /**
      * Whether treating this request as one progressive audio file would be
@@ -1600,6 +1655,12 @@ object AudioCache {
             object : DataSource by inner {
                 override fun open(dataSpec: DataSpec): Long {
                     dataSpec.key?.let { key ->
+                        // A rendition switch is not a broken stream: told apart
+                        // so recovery reopens under the new key and keeps the
+                        // substitute (see PlaybackService.recoverFrom).
+                        if (lent.isFrozen(key)) {
+                            throw RenditionGuard.RenditionChanged(mediaIdIn(dataSpec.uri) ?: key)
+                        }
                         if (!lent.mayFill(key)) {
                             throw IOException("cache entry $key was lent to this request whole; it is not refilled")
                         }
@@ -2325,24 +2386,96 @@ object AudioCache {
 
     /** @return true once every range of [videoId] is on disk. */
     private suspend fun cacheWholeOnce(videoId: String): Boolean {
+        // Read before the length: a switch during that read leaves the length
+        // describing the other rendition, and fails the pass's first check.
+        val generation = RenditionGuard.generation
         val total = runCatching { StreamResolver.contentLength(videoId) }.getOrNull()
             ?: return false
 
-        var position = 0L
-        while (position < total) {
+        // The entry this pass writes, resolved once and pinned for every
+        // write and every check: YouTube's own entry under the current
+        // rendition, or its substitution-capable bucket, as [keyFactory] files a
+        // YouTube winner. Left to the key factory, the write landed on
+        // `<id>#<rendition>` while the checks (here and in [fetch]) read the
+        // bare id, so the pass never saw its own bytes and kept re-fetching.
+        // The rendition the key was worked out under. Premium switched during
+        // the pass would resolve the other encoding for the next range and
+        // write it into this entry, so the pass is bound to it: see
+        // [cacheRangesOnce]'s rendition check, and [RenditionGuard], which
+        // refuses such a resolve outright.
+        val key = prefetchKeyOf(videoId)
+        val watch = Uri.parse("bitchord://watch?v=$videoId")
+        return cacheRangesOnce(
+            key = key,
+            total = total,
+            chunk = CHUNK_BYTES,
+            // Every switch counts, a flip that ends where it started too.
+            sameRendition = { RenditionGuard.generation == generation },
+            discard = { discardRange(key, it) },
             // Checked per chunk, not just once per pass: a track long enough
             // to need several chunks can lose the race partway through one,
             // and a queue change mid-pass is exactly the "the player has it
             // now" case the guard in [fetchWhole] exists for.
-            if (pendingQueue.firstOrNull() != videoId) return false
-            val length = minOf(CHUNK_BYTES, total - position)
-            if (cache.getCachedBytes(videoId, position, length) < length) {
-                fetch(videoId, position, length)
-                // Written nowhere means the entry is held elsewhere; the rest
-                // of this pass would be just as wasted. See [fetch] for why
-                // this can be true even though the fetch just above returned
-                // without error.
-                if (cache.getCachedBytes(videoId, position, length) < length) return false
+            stillWanted = { pendingQueue.firstOrNull() == videoId },
+            cachedAt = { position, length -> cache.getCachedBytes(key, position, length) },
+            fetchRange = { position, length -> fetch(key, watch, position, length, pinKey = true) },
+        )
+    }
+
+    /**
+     * Takes out of [key] what was written from [position] on: a range a pass
+     * fetched across a rendition switch, which may be the other encoding's
+     * bytes. Whole spans only; a span the player is reading stays, and the
+     * entry's own reader recovery handles it as for any refill it refuses.
+     */
+    private fun discardRange(key: String, position: Long) {
+        whileOpen("discard a range of $key") {
+            cache.getCachedSpans(key)
+                .filter { it.position >= position }
+                .forEach { span -> runCatching { cache.removeSpan(span) } }
+        }
+    }
+
+    /** The entry [cacheWholeOnce] fills for [videoId]; see there. */
+    internal fun prefetchKeyOf(videoId: String): String =
+        if (SourceResolver.canSubstituteForYouTube()) {
+            altKeyOf(videoId, atmosKeySuffix())
+        } else {
+            AutomixAnalysisSource.playbackKey(videoId)
+        }
+
+    /**
+     * Fills [key] a [chunk] at a time up to [total], checking and writing that
+     * one key throughout. Stops (false) once [stillWanted] says no, or when a
+     * range written nowhere shows the entry is held elsewhere: the rest of the
+     * pass would be just as wasted. See [fetch] for why that can be true even
+     * though a fetch returned without error.
+     */
+    internal suspend fun cacheRangesOnce(
+        key: String,
+        total: Long,
+        chunk: Long,
+        stillWanted: () -> Boolean,
+        cachedAt: (position: Long, length: Long) -> Long,
+        fetchRange: suspend (position: Long, length: Long) -> Unit,
+        sameRendition: () -> Boolean = { true },
+        discard: (position: Long) -> Unit = {},
+    ): Boolean {
+        var position = 0L
+        while (position < total) {
+            // The rendition [key] stands for must still be the one resolved,
+            // before each range and after it: a range fetched across a switch
+            // may be the other encoding's bytes, and is taken back out rather
+            // than left in this entry. The next pass works out its key afresh.
+            if (!stillWanted() || !sameRendition()) return false
+            val length = minOf(chunk, total - position)
+            if (cachedAt(position, length) < length) {
+                fetchRange(position, length)
+                if (!sameRendition()) {
+                    discard(position)
+                    return false
+                }
+                if (cachedAt(position, length) < length) return false
             }
             position += length
         }
@@ -4192,7 +4325,12 @@ object AudioCache {
      * from a track played earlier, or skipped back to — costs only the rest.
      */
     private suspend fun fetch(videoId: String, position: Long, length: Long) =
-        fetch(videoId, Uri.parse("bitchord://watch?v=$videoId"), position, length)
+        // Checked and written under one key, the one [cacheWholeOnce] fills:
+        // under Premium the write lands on `<id>#premium`, and checked against
+        // the bare id the preload never saw its own bytes, or took the
+        // ordinary copy's for the Premium one. The resolver still holds the
+        // fill to that key's rendition (see [RenditionGuard]).
+        fetch(prefetchKeyOf(videoId), Uri.parse("bitchord://watch?v=$videoId"), position, length, pinKey = true)
 
     /**
      * [pinKey] forces the write to land under [cacheKey] instead of wherever
@@ -4504,11 +4642,26 @@ object AudioCache {
             withContext(Dispatchers.IO) {
                 // CacheWriter blocks in a read loop and checks this flag between
                 // reads; cancelling the coroutine alone would leave it running.
-                val handle = coroutineContext.job.invokeOnCompletion { writer.cancel() }
+                // Signalled the moment cancellation starts: a completion handler
+                // only runs once the job has finished, which the blocking
+                // cache() below keeps it from doing, so a cancelled fetch used to
+                // run to its end (and [clear], which joins it, waited on that).
+                //
+                // Undispatched, so it is already parked in awaitCancellation()
+                // when cache() blocks: a default-start child cancelled before
+                // its body ran never reached the finally, and the writer was
+                // never told to stop.
+                val watcher = launch(start = CoroutineStart.UNDISPATCHED) {
+                    try {
+                        awaitCancellation()
+                    } finally {
+                        writer.cancel()
+                    }
+                }
                 try {
                     writer.cache()
                 } finally {
-                    handle.dispose()
+                    watcher.cancel()
                 }
             }
         }.onFailure {

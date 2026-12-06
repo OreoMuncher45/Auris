@@ -189,8 +189,18 @@ class AAudioExclusiveSession(context: Context) : ExclusiveSession {
     }
 
     override fun setListenerLevel(level: Float) {
-        gain = ListenerVolumePolicy.perceptualGain(level.coerceIn(0f, 1f))
+        listenerGain = ListenerVolumePolicy.perceptualGain(level.coerceIn(0f, 1f))
+        gain = listenerGain * sleepFade
     }
+
+    override fun setSleepFade(fade: Float) {
+        sleepFade = fade.coerceIn(0f, 1f)
+        gain = listenerGain * sleepFade
+    }
+
+    /** The listener's level through its curve, and the sleep fade on top: see [setSleepFade]. */
+    @Volatile private var listenerGain = 1f
+    @Volatile private var sleepFade = 1f
 
     override fun usesHardwareVolume(): Boolean = false
 

@@ -18,6 +18,19 @@ object AutomixAnalysisSource {
     const val OPUS_QUERY_PARAMETER = "automix_opus"
 
     /**
+     * Which of YouTube's renditions the resolver serves right now, as a short
+     * tag, or null for the ordinary one. A rendition is a different encoding of
+     * the recording (Premium's higher Opus rung, for one), so the player's
+     * bytes for it are kept under a key of their own: one cache entry never
+     * holds two renditions spliced together. Set by the app.
+     */
+    var rendition: () -> String? = { null }
+
+    /** The player's own cache entry for [videoId] under [rendition]. */
+    fun playbackKey(videoId: String, rendition: String? = this.rendition()): String =
+        if (rendition == null) videoId else "$videoId#$rendition"
+
+    /**
      * A private playback URI for analysis-only reads.
      *
      * A normal `watch?v=` URI is allowed to reuse the source race already

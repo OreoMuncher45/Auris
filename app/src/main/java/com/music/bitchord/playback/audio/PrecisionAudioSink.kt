@@ -88,6 +88,8 @@ class PrecisionAudioSink(
      * buffer instead of waiting for the next configure.
      */
     private val bitPerfect: () -> Boolean = { false },
+    /** The sleep timer's fade, applied to the samples under bit-perfect only: see [SleepFadeLevel]. */
+    private val sleepFade: () -> Float = { SleepFadeLevel.gain },
     /**
      * The mixer-free output the service has picked for bit-perfect playback
      * right now: the userspace usbdevfs session when the listener has granted
@@ -135,6 +137,9 @@ class PrecisionAudioSink(
      * which Media3 also calls on that thread.
      */
     @Volatile private var exclusiveActive = false
+
+    /** The sleep fade last handed to the exclusive session, so it is only sent when it changes. */
+    @Volatile private var exclusiveFadeApplied: Float = Float.NaN
 
     /** Set by [playToEndOfStream] once the exclusive stream has all its PCM. */
     private var exclusiveEnded = false
@@ -250,6 +255,7 @@ class PrecisionAudioSink(
         // the session may have been torn down and opened afresh, and its own
         // level starts from the app's.
         exclusiveLevelApplied = Float.NaN
+        exclusiveFadeApplied = Float.NaN
         activeFormat = format
 
         if (shouldActivatePrecision(format)) {
@@ -458,6 +464,11 @@ class PrecisionAudioSink(
         exclusiveActive = true
         boundSession = session
         exclusiveEnded = false
+        // A session opened here (a mid-track adoption as much as a configure)
+        // starts at its own level and no fade: both are pushed to it again on
+        // the next buffer, whatever was sent to the last one.
+        exclusiveLevelApplied = Float.NaN
+        exclusiveFadeApplied = Float.NaN
         if (isAudible()) {
             val bits = session.activeWireBits()
             val rate = session.currentRateHz()
@@ -588,6 +599,15 @@ class PrecisionAudioSink(
                 exclusiveLevelApplied = exclusiveLevel
                 runCatching { session.setListenerLevel(exclusiveLevel) }
             }
+            // The sleep timer's fade goes to the session apart from the
+            // listener's level, as a linear gain: through the listener's curve
+            // it would cut far deeper here than on the PCM route. The saved
+            // level is never written.
+            val fade = SleepFadeLevel.sampleGain(true, sleepFade())
+            if (fade != exclusiveFadeApplied) {
+                exclusiveFadeApplied = fade
+                runCatching { session.setSleepFade(fade) }
+            }
         }
         // The session applies the level either in the DAC's own control or
         // on the samples; either way the app is the one doing it.
@@ -698,11 +718,14 @@ class PrecisionAudioSink(
         // The curve is the same one the exclusive USB route and the DAC's own
         // control use, so the slider means the same thing on every path.
         val mixerOutOfPath = skipDsp && mixerBypassed()
-        val userGain = if (mixerOutOfPath) {
+        val listenerGain = if (mixerOutOfPath) {
             ListenerVolumePolicy.perceptualGain(AppSettings.playerVolume.value)
         } else {
             1f
         }
+        // The sleep timer's fade, which the player's volume can't carry here
+        // (held at unity under bit-perfect): on the samples, for that fade only.
+        val userGain = listenerGain * SleepFadeLevel.sampleGain(skipDsp, sleepFade())
         // The readout says where the level is applied: the system mixer when
         // it is in the path, and the app's own gain when it is not.
         publishVolumeApplication(
@@ -711,7 +734,7 @@ class PrecisionAudioSink(
             } else {
                 VolumeApplication.SYSTEM_MIXER
             },
-            userGain,
+            listenerGain,
             if (mixerOutOfPath) {
                 ListenerVolumePolicy.offsetDb(AppSettings.playerVolume.value)
             } else {

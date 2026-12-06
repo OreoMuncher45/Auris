@@ -52,7 +52,18 @@ import kotlinx.coroutines.flow.update
  */
 object StreamChoice {
 
-    private class Choice(val stream: SourceStream, val at: Long, val substituted: Boolean)
+    /**
+     * @param generation [RenditionGuard.generation] when the resolve behind the
+     *   pin started: Premium's higher rung is another encoding, filed under a
+     *   cache entry of its own, and a YouTube pin stands only while no switch
+     *   has happened since.
+     */
+    private class Choice(
+        val stream: SourceStream,
+        val at: Long,
+        val substituted: Boolean,
+        val generation: Long,
+    )
 
     private val chosen = ConcurrentHashMap<String, Choice>()
 
@@ -63,6 +74,16 @@ object StreamChoice {
      */
     fun of(videoId: String): SourceStream? {
         val choice = chosen[videoId] ?: return null
+        // A YouTube pin from before a rendition switch (Premium on or off since
+        // its resolve started) would fill the current rendition's entry with
+        // the other encoding's bytes. It is dropped and the track resolved
+        // afresh; a reader already open keeps its own entry (see AudioCache's
+        // keptOnReopen). A source standing in for YouTube serves the same
+        // bytes whatever the rendition.
+        if (!choice.holds(RenditionGuard.generation)) {
+            chosen.remove(videoId, choice)
+            return null
+        }
         if (SystemClock.elapsedRealtime() - choice.at > TTL_MS) {
             // By value: a fresh pin made since the read above is not this one.
             chosen.remove(videoId, choice)
@@ -101,7 +122,11 @@ object StreamChoice {
     fun remember(videoId: String, stream: SourceStream, substituted: Boolean): Boolean {
         val now = SystemClock.elapsedRealtime()
         val existing = chosen[videoId]
-        if (existing != null && now - existing.at <= TTL_MS) {
+        // The generation the resolve behind this answer started under, not
+        // now's: a switch while it ran leaves it describing the old rendition.
+        val generation = RenditionGuard.pinGeneration()
+        val nowGeneration = RenditionGuard.generation
+        if (existing != null && now - existing.at <= TTL_MS && existing.holds(nowGeneration)) {
             // Already pinned, and the promise still holds. The track is being
             // filled by that server; this answer does not get to change who
             // that is.
@@ -132,11 +157,14 @@ object StreamChoice {
         // pin that arrived in between wins, and only one caller gets true.
         var won = false
         chosen.compute(videoId) { _, current ->
-            if (current != null && now - current.at <= TTL_MS) {
+            // The live generation, read where the decision is made: a switch
+            // since the fast path above must not let an older candidate
+            // displace a pin made under the newer one.
+            if (current != null && now - current.at <= TTL_MS && current.holds(RenditionGuard.generation)) {
                 current
             } else {
                 won = true
-                Choice(stream, now, substituted)
+                Choice(stream, now, substituted, generation)
             }
         }
         if (!won) return false
@@ -153,6 +181,9 @@ object StreamChoice {
      * opposite right answers: the first should stop substituting, the second
      * has nothing better to try.
      */
+    /** Whether this pin still stands at rendition [generation]; see [of]. */
+    private fun Choice.holds(generation: Long): Boolean = substituted || this.generation == generation
+
     fun isSubstitute(videoId: String): Boolean = chosen[videoId]?.substituted == true
 
     /**

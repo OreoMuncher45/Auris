@@ -82,6 +82,13 @@ interface ExclusiveSession {
     /** The listener's level, 0..1. Applied on the DAC where it can be, else on the samples. */
     fun setListenerLevel(level: Float)
 
+    /**
+     * The sleep timer's fade, 0..1, applied on top of the listener's level as a
+     * plain linear gain: the listener's curve shapes only the listener's level,
+     * so a fade step is the same amount quieter on every output path.
+     */
+    fun setSleepFade(fade: Float)
+
     fun usesHardwareVolume(): Boolean
 
     /** The sample gain in use; 1 when the samples are untouched. */
