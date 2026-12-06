@@ -267,11 +267,14 @@ internal class PlaybackStreamResolver(
         // something Media3 doesn't expect, which is fatal and never retried.
         val stream = try {
             runBlocking(about) {
+                // The same moment the timeout below ends it, handed down so a
+                // held answer comes back before it rather than with it.
+                val deadline = com.music.bitchord.data.MonotonicClock.nowMs() + RESOLVE_TIMEOUT_MS
                 withTimeout(RESOLVE_TIMEOUT_MS) {
                     if (directYouTube) {
                         SourceResolver.youtubeFallback(SourceResolver.targetIn(dataSpec.uri))
                     } else {
-                        SourceResolver.resolve(dataSpec.uri)
+                        SourceResolver.resolve(dataSpec.uri, deadlineMs = deadline)
                     }
                 }
             }

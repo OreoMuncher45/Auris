@@ -1,9 +1,11 @@
 package com.music.bitchord
 
+import com.music.bitchord.data.MonotonicClock
 import com.music.bitchord.data.sources.SourceResolver
 import com.music.bitchord.data.sources.SourceStream
 import com.music.bitchord.data.sources.StreamFormat
 import com.music.bitchord.data.sources.StreamRequest
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -36,5 +38,24 @@ class StreamCeilingTest {
     fun anUncappedRequestHasNoCeilingToBreak() {
         assertTrue(SourceResolver.withinCeiling(stream("flac", null), StreamRequest.Lossless))
         assertTrue(SourceResolver.withinCeiling(stream("aac", 320), StreamRequest.Best))
+    }
+
+    @Test
+    fun theFallbackSearchFitsInsideTheCallersDeadline() {
+        val previous = MonotonicClock.nowMs
+        MonotonicClock.nowMs = { 1_000_000L }
+        try {
+            // Plenty of time left: the fallback's own 20 s bound.
+            assertEquals(20_000L, SourceResolver.fallbackWaitMs(1_000_000L + 120_000L))
+            // The pinned answer came 110 s into a 120 s resolve: 8 s, ending 2 s before the deadline.
+            assertEquals(8_000L, SourceResolver.fallbackWaitMs(1_000_000L + 10_000L))
+            // Inside the margin: the held answer goes back at once.
+            assertTrue(SourceResolver.fallbackWaitMs(1_000_000L + 1_000L) <= 0L)
+            // No deadline: no limit beyond the fallback's own.
+            assertEquals(20_000L, SourceResolver.fallbackWaitMs(Long.MAX_VALUE))
+            assertEquals(Long.MAX_VALUE, SourceResolver.timeLeft(Long.MAX_VALUE))
+        } finally {
+            MonotonicClock.nowMs = previous
+        }
     }
 }

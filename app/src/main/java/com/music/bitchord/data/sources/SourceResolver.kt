@@ -152,15 +152,17 @@ object SourceResolver {
 
     /**
      * @param uri a `bitchord://source?...` URI as built by [SourceRegistry.trackUri].
+     * @param deadlineMs when the caller gives up, on [MonotonicClock]; see the other [resolve].
      * @return the stream, or null when nothing enabled could serve the track.
      */
-    suspend fun resolve(uri: Uri): SourceStream? {
+    suspend fun resolve(uri: Uri, deadlineMs: Long = Long.MAX_VALUE): SourceStream? {
         val configId = uri.getQueryParameter("s") ?: return null
         val trackId = uri.getQueryParameter("t") ?: return null
         return resolve(
             configId = configId,
             trackId = trackId,
             target = targetIn(uri),
+            deadlineMs = deadlineMs,
         )
     }
 
@@ -185,11 +187,15 @@ object SourceResolver {
      * @param target is what a cross-source match is made on. Without it the
      *   only possible behaviour is "the pinned source or nothing", which is
      *   still a correct outcome — just a worse one.
+     * @param deadlineMs when the caller gives up on this resolve, on
+     *   [MonotonicClock]. A fallback search holding a playable answer ends in
+     *   time to return it rather than being cancelled with it.
      */
     suspend fun resolve(
         configId: String,
         trackId: String,
         target: TrackMatcher.Target,
+        deadlineMs: Long = Long.MAX_VALUE,
     ): SourceStream? {
         val request = requestForNow()
         val active = SourceRegistry.activeForPlayback()
@@ -275,13 +281,22 @@ object SourceResolver {
                 strictLength = target.durationSec != null,
                 accept = { _, answer -> withinCeiling(answer, request) },
                 settleForRefused = true,
+                settleWithinMs = timeLeft(deadlineMs),
             )
         // The track's own source's over-cap answer beats another source's:
         // [bestAcross] settles for an over-cap answer only when nothing fits.
-        val (fallbackSource, stream) =
-            (if (overCeiling != null) withTimeoutOrNull(CAPPED_FALLBACK_WAIT_MS) { search() } else search())
-                ?.takeIf { (_, answer) -> overCeiling == null || withinCeiling(answer, request) }
-                ?: return overCeiling
+        // Held, it is returned when the search's own bound or the caller's
+        // deadline (less a margin) comes first; with no time left it is
+        // returned at once.
+        val (fallbackSource, stream) = if (overCeiling != null) {
+            val wait = fallbackWaitMs(deadlineMs)
+            if (wait <= 0L) return overCeiling
+            withTimeoutOrNull(wait) { search() }
+        } else {
+            search()
+        }
+            ?.takeIf { (_, answer) -> overCeiling == null || withinCeiling(answer, request) }
+            ?: return overCeiling
         TrackLog.d(TAG, "fallback: '${target.title}' served by ${fallbackSource.displayName}")
         return stream
     }
@@ -297,6 +312,20 @@ object SourceResolver {
      * resolve timeout, so the held answer is never lost to it.
      */
     private const val CAPPED_FALLBACK_WAIT_MS = 20_000L
+
+    /** How long before a caller's deadline a held answer is handed back: room for the return to land. */
+    private const val DEADLINE_MARGIN_MS = 2_000L
+
+    /**
+     * How long resolve's fallback search may run while the pinned source's
+     * over-cap answer is held: [CAPPED_FALLBACK_WAIT_MS], or what is left of
+     * the caller's [deadlineMs] if less. Zero or below: return the held answer now.
+     */
+    internal fun fallbackWaitMs(deadlineMs: Long): Long = minOf(CAPPED_FALLBACK_WAIT_MS, timeLeft(deadlineMs))
+
+    /** What is left of [deadlineMs] less [DEADLINE_MARGIN_MS]; no deadline is no limit. */
+    internal fun timeLeft(deadlineMs: Long): Long =
+        if (deadlineMs == Long.MAX_VALUE) Long.MAX_VALUE else deadlineMs - DEADLINE_MARGIN_MS - MonotonicClock.nowMs()
 
     /**
      * How long a walk holding an over-cap answer goes on looking for one under
