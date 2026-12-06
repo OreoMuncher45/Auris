@@ -1659,10 +1659,9 @@ object AppSettings {
      */
     fun reload() {
         if (!this::prefs.isInitialized) return
-        val premiumAudio = youtubePremiumAudio.value
+        // A restore that flips Premium forgets the URLs picked under the old
+        // route as part of the switch: see publishYoutubePremiumAudio.
         readAll()
-        // A restore that flips it leaves URLs picked under the old route.
-        if (youtubePremiumAudio.value != premiumAudio) StreamResolver.forgetResolved()
     }
 
     private fun readAll() {
@@ -2245,10 +2244,9 @@ object AppSettings {
     }
 
     fun setYoutubePremiumAudio(value: Boolean) {
+        // Remembered URLs go with the switch itself: see publishYoutubePremiumAudio.
         publishYoutubePremiumAudio(value)
         prefs.edit().putBoolean(KEY_YOUTUBE_PREMIUM_AUDIO, value).apply()
-        // Remembered URLs were picked under the old route; the next play asks again.
-        StreamResolver.forgetResolved()
     }
 
     /**
@@ -2259,7 +2257,12 @@ object AppSettings {
     @androidx.annotation.VisibleForTesting
     internal fun publishYoutubePremiumAudio(value: Boolean) {
         if (youtubePremiumAudio.value == value) return
-        com.music.bitchord.playback.RenditionGuard.switch { youtubePremiumAudio.value = value }
+        com.music.bitchord.playback.RenditionGuard.switch {
+            youtubePremiumAudio.value = value
+            // URLs remembered under the old route go in the same step: between
+            // the two, a Premium resolve would be handed an ordinary URL.
+            StreamResolver.forgetResolved()
+        }
     }
 
     /**

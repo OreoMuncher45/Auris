@@ -6,6 +6,7 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.music.bitchord.auth.AuthStore
 import com.music.bitchord.data.innertube.AndroidStreamHooks
+import com.music.bitchord.data.innertube.StreamResolver
 import com.music.bitchord.data.settings.AppSettings
 import com.music.bitchord.playback.smart.AutomixAnalysisSource
 import java.util.concurrent.CountDownLatch
@@ -58,17 +59,22 @@ class RenditionSwitchInterleavingTest {
                 AppSettings.youtubePremiumAudio.value = true
                 inside.countDown()
                 release.await(5, TimeUnit.SECONDS)
+                StreamResolver.forgetResolved()
             }
         }
         assertTrue(inside.await(5, TimeUnit.SECONDS))
-        // A loader reads the state while the setting is changed but the count isn't yet.
+        // A loader reads the state while the setting is changed but neither the
+        // count nor the URL cache is yet.
         val loader = thread { seen.set(RenditionGuard.snapshot()) }
         loader.join(300)
         assertNull("the read waits for the switch to finish", seen.get())
         release.countDown()
         switcher.join()
         loader.join()
-        assertEquals(RenditionGuard.Snapshot(start.generation + 1, "premium"), seen.get())
+        assertEquals(
+            RenditionGuard.Snapshot(start.generation + 1, "premium", start.urlCacheGeneration + 1),
+            seen.get(),
+        )
     }
 
     @Test
@@ -88,7 +94,8 @@ class RenditionSwitchInterleavingTest {
     /**
      * Flips Premium [ROUNDS] times through [flip] while another thread keeps
      * reading snapshots: each must pair the count with the setting it belongs
-     * to (one switch per flip, starting from off).
+     * to (one switch per flip, starting from off), and with as many clears of
+     * the URL cache as switches.
      */
     private fun assertCoherentWhile(flip: (Boolean) -> Unit) {
         val base = RenditionGuard.snapshot()
@@ -98,8 +105,11 @@ class RenditionSwitchInterleavingTest {
         val reader = thread {
             while (!done.get() && bad.get() == null) {
                 val s = RenditionGuard.snapshot()
-                val premiumByCount = (s.generation - base.generation) % 2L == 1L
-                if ((s.rendition == "premium") != premiumByCount) bad.set(s)
+                val switches = s.generation - base.generation
+                val premiumByCount = switches % 2L == 1L
+                // Each switch clears the URL cache in the same step, never after.
+                val cacheInStep = (s.urlCacheGeneration - base.urlCacheGeneration).toLong() == switches
+                if ((s.rendition == "premium") != premiumByCount || !cacheInStep) bad.set(s)
             }
         }
         repeat(ROUNDS) { round -> flip(round % 2 == 0) }

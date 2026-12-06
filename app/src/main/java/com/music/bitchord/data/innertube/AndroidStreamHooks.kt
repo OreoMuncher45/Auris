@@ -58,6 +58,7 @@ object AndroidStreamHooks {
         com.music.bitchord.playback.smart.AutomixAnalysisSource.rendition = {
             if (AppSettings.youtubePremiumAudio.value) YOUTUBE_PREMIUM_RENDITION else null
         }
+        com.music.bitchord.playback.RenditionGuard.urlCacheGeneration = { StreamResolver.resolvedGeneration }
     }
 
     /** What `InnerTubeXResolver.init(context)` did when it lived in the app. */

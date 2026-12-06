@@ -52,11 +52,23 @@ object RenditionGuard {
     /** A switch with nothing else to apply; for a rendition read from elsewhere, and tests. */
     fun switched() = switch {}
 
-    /** The count and the rendition served, read together; see [switch]. */
-    fun snapshot(): Snapshot = synchronized(lock) { Snapshot(switches.get(), AutomixAnalysisSource.rendition()) }
+    /**
+     * The URL cache's own invalidation count (StreamResolver's), read with the
+     * rest in [snapshot] so a test can see the switch clear it in the same
+     * step. Set by the app.
+     */
+    @Volatile var urlCacheGeneration: () -> Int = { 0 }
+
+    /** The count, the rendition served and the URL cache's count, read together; see [switch]. */
+    fun snapshot(): Snapshot = synchronized(lock) {
+        Snapshot(switches.get(), AutomixAnalysisSource.rendition(), urlCacheGeneration())
+    }
 
     /** See [snapshot]. */
-    data class Snapshot(val generation: Long, val rendition: String?)
+    data class Snapshot(val generation: Long, val rendition: String?, val urlCacheGeneration: Int) {
+        /** Whether [other] is the same rendition state (the URL cache can be cleared for other settings). */
+        fun sameRenditionAs(other: Snapshot): Boolean = generation == other.generation && rendition == other.rendition
+    }
 
     /**
      * The rendition the player's own YouTube entry [key] for [videoId] stands
@@ -89,7 +101,7 @@ object RenditionGuard {
         } finally {
             resolveStart.set(outer)
         }
-        if (snapshot() != before) throw RenditionChanged(videoId)
+        if (!snapshot().sameRenditionAs(before)) throw RenditionChanged(videoId)
         return resolved
     }
 
