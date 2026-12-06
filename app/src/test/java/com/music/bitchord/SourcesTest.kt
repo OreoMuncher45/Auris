@@ -1615,10 +1615,12 @@ class SourcesTest {
             return listOf(Song(videoId = "k${kbps ?: "none"}", title = RACE_TITLE, artist = RACE_ARTIST, thumbnailUrl = null, durationText = "2:00"))
         }
 
-        override suspend fun stream(trackId: String, request: StreamRequest): SourceStream? =
-            trackId.removePrefix("k").toIntOrNull()?.let { kbps ->
-                SourceStream(url = "https://rows/$trackId", format = StreamFormat("mp4", kbps = kbps))
-            }
+        override suspend fun stream(trackId: String, request: StreamRequest): SourceStream? {
+            val kbps = trackId.removePrefix("k").toIntOrNull() ?: return null
+            // A rate of 0 is a stream open that never finishes.
+            if (kbps == 0) kotlinx.coroutines.awaitCancellation()
+            return SourceStream(url = "https://rows/$trackId", format = StreamFormat("mp4", kbps = kbps))
+        }
     }
 
     @Test
@@ -1646,6 +1648,7 @@ class SourcesTest {
             raceTarget(),
             capped,
             accept = { _, answer -> SourceResolver.withinCeiling(answer, capped) },
+            settleForRefused = true,
         )!!
 
         assertEquals(256, stream.format.kbps)
@@ -1677,10 +1680,57 @@ class SourcesTest {
             raceTarget(),
             capped,
             accept = { _, answer -> SourceResolver.withinCeiling(answer, capped) },
+            settleForRefused = true,
         )!!
 
         assertEquals(256, stream.format.kbps)
     }
+
+    @Test
+    fun `an answer accept refuses is not returned unless the caller settles for one`() = runBlocking {
+        // An upgrade's accept rule refuses a downgrade: nothing, not the downgrade.
+        val source = QueriesSource(listOf(128, 96))
+        assertNull(
+            SourceResolver.bestAcross(listOf(source), raceTarget(), StreamRequest.Best, accept = { _, _ -> false }),
+        )
+    }
+
+    @Test
+    fun `a held over-cap answer is returned when another source's stream never opens`() =
+        kotlinx.coroutines.test.runTest {
+            val quick = QueriesSource(listOf(256))
+            val stuck = object : MusicSource by QueriesSource(listOf(0)) {
+                override val configId = "stuck"
+            }
+            val capped = StreamRequest.Capped(128)
+
+            val (_, stream) = SourceResolver.bestAcross(
+                listOf(quick, stuck),
+                raceTarget(),
+                capped,
+                accept = { _, answer -> SourceResolver.withinCeiling(answer, capped) },
+                settleForRefused = true,
+            )!!
+
+            assertEquals(256, stream.format.kbps)
+        }
+
+    @Test
+    fun `a source's own walk returns its held over-cap answer when a later query's stream never opens`() =
+        kotlinx.coroutines.test.runTest {
+            val source = QueriesSource(listOf(256, 0))
+            val capped = StreamRequest.Capped(128)
+
+            val (_, stream) = SourceResolver.bestAcross(
+                listOf(source),
+                raceTarget(),
+                capped,
+                accept = { _, answer -> SourceResolver.withinCeiling(answer, capped) },
+                settleForRefused = true,
+            )!!
+
+            assertEquals(256, stream.format.kbps)
+        }
 
     @Test
     fun `a capped request settles for the lightest over-cap row only when no row fits`() = runBlocking {

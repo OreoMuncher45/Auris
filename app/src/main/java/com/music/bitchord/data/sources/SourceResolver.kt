@@ -2,6 +2,7 @@ package com.music.bitchord.data.sources
 
 import android.net.Uri
 import android.util.Log
+import com.music.bitchord.data.MonotonicClock
 import com.music.bitchord.data.PerfCounters
 import com.music.bitchord.data.TrackLog
 import com.music.bitchord.data.model.Song
@@ -272,6 +273,7 @@ object SourceResolver {
                 // be checked.
                 strictLength = target.durationSec != null,
                 accept = { _, answer -> withinCeiling(answer, request) },
+                settleForRefused = true,
             )
         // The track's own source's over-cap answer beats another source's:
         // [bestAcross] settles for an over-cap answer only when nothing fits.
@@ -294,6 +296,15 @@ object SourceResolver {
      * resolve timeout, so the held answer is never lost to it.
      */
     private const val CAPPED_FALLBACK_WAIT_MS = 20_000L
+
+    /**
+     * How long a walk holding an over-cap answer goes on looking for one under
+     * the ceiling: across sources in [bestAcross], and across a source's own
+     * queries in [matchAndStream]. Short beside every caller's own deadline
+     * (the substitution's 20 s, playback's resolve timeout), so the held
+     * answer is returned rather than lost to it.
+     */
+    private const val REFUSED_WAIT_MS = 5_000L
 
     internal fun withinCeiling(stream: SourceStream, request: StreamRequest): Boolean {
         if (request !is StreamRequest.Capped) return true
@@ -349,6 +360,7 @@ object SourceResolver {
             // answer under its ceiling, and settles for an over-cap one only
             // when no source has one that fits: see [withinCeiling].
             accept = { _, answer -> withinCeiling(answer, request) },
+            settleForRefused = true,
         ) ?: return null
         // Says what was found, not what the caller will do with it. This
         // line used to read "substituted" unconditionally, including for
@@ -1328,6 +1340,7 @@ object SourceResolver {
         waitMs: Long = Long.MAX_VALUE,
         strictLength: Boolean = false,
         requireSharedArtist: Boolean = false,
+        settleForRefused: Boolean = false,
         accept: (MusicSource, SourceStream) -> Boolean = { _, _ -> true },
     ): Pair<MusicSource, SourceStream>? = coroutineScope {
         // One resolution. Counted, because this is where the app's time goes
@@ -1350,14 +1363,28 @@ object SourceResolver {
             }
             .toMutableList()
         var best: Pair<MusicSource, SourceStream>? = null
-        // The best answer [accept] refused (an over-cap stream for a capped
-        // request), returned only when no source has an accepted one: a
-        // playable stream above the ceiling beats no stream at all.
+        // With [settleForRefused], the lightest answer [accept] refused (an
+        // over-cap stream for a capped request), returned only when no source
+        // has an accepted one: a playable stream above the ceiling beats no
+        // stream at all. Once one is held, the others get [REFUSED_WAIT_MS] to
+        // do better rather than as long as the slowest stream open takes, so
+        // the held answer is returned well inside the caller's own deadline.
         var refused: Pair<MusicSource, SourceStream>? = null
+        var refusedDeadline = Long.MAX_VALUE
         val collect: suspend () -> Unit = {
             while (running.isNotEmpty()) {
-                val first = select {
-                    running.forEach { candidate -> candidate.onAwait { candidate } }
+                val first = if (refused == null || waitForAll) {
+                    select<Deferred<Pair<MusicSource, SourceStream?>>> {
+                        running.forEach { candidate -> candidate.onAwait { candidate } }
+                    }
+                } else {
+                    val left = refusedDeadline - MonotonicClock.nowMs()
+                    if (left <= 0L) break
+                    withTimeoutOrNull(left) {
+                        select<Deferred<Pair<MusicSource, SourceStream?>>> {
+                            running.forEach { candidate -> candidate.onAwait { candidate } }
+                        }
+                    } ?: break
                 }
                 // Anything that crossed the line while that one was being waited
                 // on is already sitting there. Folding those in costs no time at
@@ -1369,7 +1396,10 @@ object SourceResolver {
                     val (source, stream) = done.await()
                     if (stream == null) continue
                     if (!accept(source, stream)) {
-                        if (refused == null || isLighter(stream.format, refused!!.second.format)) refused = source to stream
+                        if (!settleForRefused) continue
+                        val held = refused
+                        if (held == null) refusedDeadline = MonotonicClock.nowMs() + REFUSED_WAIT_MS
+                        if (held == null || isLighter(stream.format, held.second.format)) refused = source to stream
                         continue
                     }
                     if (isBetter(stream.format, best?.second?.format)) best = source to stream
@@ -1437,73 +1467,115 @@ object SourceResolver {
         // another query can find the same recording at a rate that fits. The
         // lightest refused answer is kept, and returned if no query does better.
         var refused: SourceStream? = null
+        // Once an answer is held, the rest of the walk is bounded: a slow
+        // stream open on a later query must not outlast the caller's deadline
+        // and take the held answer down with it.
+        var walkDeadline = Long.MAX_VALUE
         for (query in TrackMatcher.queries(target)) {
-            val candidates = attempt(source) {
-                source.search(
-                    query,
-                    limit = MATCH_CANDIDATES,
-                    waitForAll = waitForAll,
-                    // The search and the stream are one question here: a
-                    // catalogue that files its rows by tier should describe
-                    // them at the tier this is about to ask for.
-                    request = request,
-                    target = target,
-                )
-            } ?: return refused
-            var matches = TrackMatcher.ranked(candidates, target)
-            if (requireSharedArtist) {
-                matches = matches.filter { TrackMatcher.sharesArtist(target.artist, it.artist) }
+            val outcome = if (refused == null) {
+                streamForQuery(source, query, target, request, waitForAll, strictLength, requireSharedArtist)
+            } else {
+                val left = walkDeadline - MonotonicClock.nowMs()
+                if (left <= 0L) return refused
+                withTimeoutOrNull(left) {
+                    streamForQuery(source, query, target, request, waitForAll, strictLength, requireSharedArtist)
+                } ?: return refused
             }
-            // JioSaavn can return different audio under the same title and
-            // artist on different releases. With no album on the requested
-            // track there is no honest way to choose between those rows;
-            // duration is not enough when the wrong recording is only a
-            // second away. Treat it as this source missing and retain the
-            // known-correct fallback.
-            if (source.kind == SourceKind.JIOSAAVN &&
-                TrackMatcher.hasConflictingAlbums(matches, target)
-            ) {
-                val canonical = TrackMatcher.uniquelyMostCreditedCloseMatch(matches, target)
-                if (canonical == null) {
-                    TrackLog.w(
-                        TAG,
-                        "${source.displayName} returned conflicting albums for '${target.title}'; refusing to guess",
-                    )
-                    continue
-                }
-                TrackLog.d(
-                    TAG,
-                    "${source.displayName} resolved conflicting albums for '${target.title}' " +
-                        "using the uniquely fullest credit: '${canonical.artist}'",
-                )
-                matches = listOf(canonical)
+            val stream = when (outcome) {
+                QueryOutcome.Failed -> return refused
+                QueryOutcome.NoStream -> continue
+                is QueryOutcome.Found -> outcome.stream
             }
-            // The extra bar for standing in for one specific recording: the
-            // replacement has to be the same *length*, to the second or so. A
-            // title and an artist can agree across two different edits of a
-            // song; a runtime that agrees this closely is one recording, and
-            // nothing else is worth cutting a listener's audio for — or filing
-            // on their device under the name of the track they asked for.
-            if (strictLength) {
-                matches = matches.filter { candidate ->
-                    // Unknown is not a mismatch. Amazon's showSearch rows
-                    // currently report duration_ms=0 even for the exact track,
-                    // so treating a missing runtime as a disagreement rejected
-                    // every candidate before getTrackStreamUrl was ever called.
-                    // A runtime the catalogue did state is still held to the
-                    // same two-second bar; only the absent claim is ignored.
-                    target.durationSec == null ||
-                        TrackMatcher.secondsOf(candidate.durationText) == null ||
-                        TrackMatcher.withinSeconds(candidate, target, UPGRADE_DRIFT_SEC)
-                }
-            }
-            if (matches.isEmpty()) continue
-            val stream = streamBest(source, matches, target, request) ?: continue
             if (accept(stream)) return stream
             val held = refused
+            if (held == null) walkDeadline = MonotonicClock.nowMs() + REFUSED_WAIT_MS
             if (held == null || isLighter(stream.format, held.format)) refused = stream
         }
         return refused
+    }
+
+    /** What one query of [matchAndStream]'s walk came to. */
+    private sealed interface QueryOutcome {
+        /** The source threw: its server has a problem, and no other query will fix it. */
+        data object Failed : QueryOutcome
+
+        /** No row of this query is the recording, or none of them opened a stream. */
+        data object NoStream : QueryOutcome
+
+        data class Found(val stream: SourceStream) : QueryOutcome
+    }
+
+    /** One query of [matchAndStream]: search [source] with [query], match, and open the best row. */
+    private suspend fun streamForQuery(
+        source: MusicSource,
+        query: String,
+        target: TrackMatcher.Target,
+        request: StreamRequest,
+        waitForAll: Boolean,
+        strictLength: Boolean,
+        requireSharedArtist: Boolean,
+    ): QueryOutcome {
+        val candidates = attempt(source) {
+            source.search(
+                query,
+                limit = MATCH_CANDIDATES,
+                waitForAll = waitForAll,
+                // The search and the stream are one question here: a
+                // catalogue that files its rows by tier should describe
+                // them at the tier this is about to ask for.
+                request = request,
+                target = target,
+            )
+        } ?: return QueryOutcome.Failed
+        var matches = TrackMatcher.ranked(candidates, target)
+        if (requireSharedArtist) {
+            matches = matches.filter { TrackMatcher.sharesArtist(target.artist, it.artist) }
+        }
+        // JioSaavn can return different audio under the same title and
+        // artist on different releases. With no album on the requested
+        // track there is no honest way to choose between those rows;
+        // duration is not enough when the wrong recording is only a
+        // second away. Treat it as this source missing and retain the
+        // known-correct fallback.
+        if (source.kind == SourceKind.JIOSAAVN &&
+            TrackMatcher.hasConflictingAlbums(matches, target)
+        ) {
+            val canonical = TrackMatcher.uniquelyMostCreditedCloseMatch(matches, target)
+            if (canonical == null) {
+                TrackLog.w(
+                    TAG,
+                    "${source.displayName} returned conflicting albums for '${target.title}'; refusing to guess",
+                )
+                return QueryOutcome.NoStream
+            }
+            TrackLog.d(
+                TAG,
+                "${source.displayName} resolved conflicting albums for '${target.title}' " +
+                    "using the uniquely fullest credit: '${canonical.artist}'",
+            )
+            matches = listOf(canonical)
+        }
+        // The extra bar for standing in for one specific recording: the
+        // replacement has to be the same *length*, to the second or so. A
+        // title and an artist can agree across two different edits of a
+        // song; a runtime that agrees this closely is one recording, and
+        // nothing else is worth cutting a listener's audio for — or filing
+        // on their device under the name of the track they asked for.
+        if (strictLength) {
+            matches = matches.filter { candidate ->
+                // Unknown is not a mismatch. Amazon's showSearch rows
+                // currently report duration_ms=0 even for the exact track,
+                // so treating a missing runtime as a disagreement rejected
+                // every candidate before getTrackStreamUrl was ever called.
+                // A runtime the catalogue did state is still held to the
+                // same two-second bar; only the absent claim is ignored.
+                target.durationSec == null ||
+                    TrackMatcher.secondsOf(candidate.durationText) == null ||
+                    TrackMatcher.withinSeconds(candidate, target, UPGRADE_DRIFT_SEC)
+            }
+        }
+        if (matches.isEmpty()) return QueryOutcome.NoStream
+        return streamBest(source, matches, target, request)?.let { QueryOutcome.Found(it) } ?: QueryOutcome.NoStream
     }
 
     /**
