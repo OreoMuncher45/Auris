@@ -54,9 +54,19 @@ class RenditionGuardTest {
     }
 
     @Test
-    fun keysOtherThanThePlayersOwnEntryAreLeftAlone() {
+    fun keysOtherThanThePlayersOwnEntriesAreLeftAlone() {
         switchTo(true)
-        assertEquals("alt", RenditionGuard.bound("vid", "vid#alt2") { "alt" })
+        assertEquals("upgrade", RenditionGuard.bound("vid", "vid#hifi") { "upgrade" })
         assertEquals("none", RenditionGuard.bound("vid", null) { "none" })
+    }
+
+    @Test
+    fun theSubstitutionBucketIsHeldToItsRenditionToo() {
+        // YouTube's answer can be filed under #alt2; Premium has its own bucket.
+        switchTo(true)
+        assertThrows(RenditionGuard.RenditionChanged::class.java) {
+            RenditionGuard.bound("vid", "vid#alt2-noatmos") { "ordinary bucket" }
+        }
+        assertEquals("ok", RenditionGuard.bound("vid", "vid#alt2-noatmos-premium") { "ok" })
     }
 }

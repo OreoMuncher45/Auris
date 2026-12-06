@@ -72,14 +72,24 @@ object RenditionGuard {
 
     /**
      * The rendition the player's own YouTube entry [key] for [videoId] stands
-     * for, or null for any other key (a substitution bucket, an upgrade's, the
-     * analyser's copy), which the guard leaves alone.
+     * for (its own entry, or the substitution bucket YouTube's answer can be
+     * filed in), or null for any other key (an upgrade's, the analyser's copy),
+     * which the guard leaves alone.
      */
-    fun renditionOfKey(videoId: String, key: String): Own? = when (key) {
-        AutomixAnalysisSource.playbackKey(videoId, null) -> Own(null)
-        AutomixAnalysisSource.playbackKey(videoId, YOUTUBE_PREMIUM_RENDITION) -> Own(YOUTUBE_PREMIUM_RENDITION)
-        else -> null
+    fun renditionOfKey(videoId: String, key: String): Own? {
+        for (rendition in RENDITIONS) {
+            if (key == AutomixAnalysisSource.playbackKey(videoId, rendition)) return Own(rendition)
+            // The substitution bucket, where the race can file YouTube's own answer.
+            if (key == AudioCache.altKeyOf(videoId, "", rendition) ||
+                key == AudioCache.altKeyOf(videoId, "-noatmos", rendition)
+            ) {
+                return Own(rendition)
+            }
+        }
+        return null
     }
+
+    private val RENDITIONS = listOf(null, YOUTUBE_PREMIUM_RENDITION)
 
     /** The player's own YouTube entry, for [rendition] (null: the ordinary one). */
     data class Own(val rendition: String?)

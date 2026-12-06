@@ -67,4 +67,16 @@ class AudioCacheRenditionKeyTest {
         assertEquals("$id#premium", siblings.first())
         assertFalse(id in siblings)
     }
+
+    @Test
+    fun eachRenditionHasItsOwnSubstitutionBucket() {
+        AutomixAnalysisSource.rendition = { null }
+        assertEquals("$id#alt2", AudioCache.altKeyOf(id, ""))
+        AutomixAnalysisSource.rendition = { "premium" }
+        assertEquals("$id#alt2-noatmos-premium", AudioCache.altKeyOf(id, "-noatmos"))
+        assertEquals(true, AudioCache.isAltKey("$id#alt2-noatmos-premium"))
+        val siblings = AudioCache.siblingKeysOf(id)
+        assertFalse("$id#alt2" in siblings)
+        assertEquals(listOf("$id#premium", "$id#alt2-premium", "$id#alt2-noatmos-premium"), siblings)
+    }
 }

@@ -157,7 +157,10 @@ object StreamChoice {
         // pin that arrived in between wins, and only one caller gets true.
         var won = false
         chosen.compute(videoId) { _, current ->
-            if (current != null && now - current.at <= TTL_MS && current.holds(nowGeneration)) {
+            // The live generation, read where the decision is made: a switch
+            // since the fast path above must not let an older candidate
+            // displace a pin made under the newer one.
+            if (current != null && now - current.at <= TTL_MS && current.holds(RenditionGuard.generation)) {
                 current
             } else {
                 won = true

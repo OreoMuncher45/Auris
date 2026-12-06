@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.SystemClock
 import com.music.bitchord.R
 import com.music.bitchord.data.TrackLog
+import com.music.bitchord.data.innertube.YOUTUBE_PREMIUM_RENDITION
 import com.music.bitchord.playback.smart.ANALYSIS_HEAD_SECONDS
 import com.music.bitchord.playback.smart.ANALYSIS_TAIL_SECONDS
 import com.music.bitchord.playback.smart.AutomixAnalysisSource
@@ -642,7 +643,9 @@ object AudioCache {
                     rendition != null -> "$videoId#$rendition"
                     lent != null -> lent
                     SourceResolver.canSubstituteForYouTube() ->
-                        "$videoId$ALT_SUFFIX${atmosKeySuffix()}".let {
+                        // Under the rendition too: the race can file YouTube's own
+                        // answer here, and Premium's rung is another encoding.
+                        altKeyOf(videoId, atmosKeySuffix()).let {
                             if (reopen) keptOnReopen(request, videoId, it) else completeSibling(videoId, it) ?: it
                         }
                     // YouTube's own copy, under the rendition the resolver
@@ -872,7 +875,7 @@ object AudioCache {
      * its own audio.
      */
     internal fun siblingKeysOf(videoId: String): List<String> =
-        listOf(AutomixAnalysisSource.playbackKey(videoId), "$videoId$ALT_SUFFIX", "$videoId$ALT_SUFFIX-noatmos")
+        listOf(AutomixAnalysisSource.playbackKey(videoId), altKeyOf(videoId, ""), altKeyOf(videoId, "-noatmos"))
 
     /** Whether every byte of the entry [key] is on disk, contiguously from 0. */
     private fun isComplete(key: String): Boolean = runCatching {
@@ -1535,10 +1538,24 @@ object AudioCache {
     private const val ALT_SUFFIX = "#alt2"
     private val LEGACY_ALT_SUFFIXES = listOf("#alt", "#alt-noatmos")
 
-    internal fun isAltKey(key: String): Boolean =
-        key.endsWith(ALT_SUFFIX) ||
-            key.endsWith("$ALT_SUFFIX-noatmos") ||
+    internal fun isAltKey(key: String): Boolean {
+        val bare = key.removeSuffix("-$YOUTUBE_PREMIUM_RENDITION")
+        return bare.endsWith(ALT_SUFFIX) ||
+            bare.endsWith("$ALT_SUFFIX-noatmos") ||
             LEGACY_ALT_SUFFIXES.any(key::endsWith)
+    }
+
+    /**
+     * The substitution bucket for [videoId]: `#alt2`, its no-Atmos twin, and
+     * under a YouTube rendition other than the ordinary one its own entry
+     * again. The race can file YouTube's own answer here, and Premium's rung
+     * is another encoding, so a switch never fills one entry from both.
+     */
+    internal fun altKeyOf(
+        videoId: String,
+        atmos: String,
+        rendition: String? = AutomixAnalysisSource.rendition(),
+    ): String = "$videoId$ALT_SUFFIX$atmos" + (rendition?.let { "-$it" } ?: "")
 
     /**
      * Whether treating this request as one progressive audio file would be
@@ -2355,6 +2372,9 @@ object AudioCache {
 
     /** @return true once every range of [videoId] is on disk. */
     private suspend fun cacheWholeOnce(videoId: String): Boolean {
+        // Read before the length: a switch during that read leaves the length
+        // describing the other rendition, and fails the pass's first check.
+        val generation = RenditionGuard.generation
         val total = runCatching { StreamResolver.contentLength(videoId) }.getOrNull()
             ?: return false
 
@@ -2369,7 +2389,6 @@ object AudioCache {
         // write it into this entry, so the pass is bound to it: see
         // [cacheRangesOnce]'s rendition check, and [RenditionGuard], which
         // refuses such a resolve outright.
-        val generation = RenditionGuard.generation
         val key = prefetchKeyOf(videoId)
         val watch = Uri.parse("bitchord://watch?v=$videoId")
         return cacheRangesOnce(
@@ -2406,7 +2425,7 @@ object AudioCache {
     /** The entry [cacheWholeOnce] fills for [videoId]; see there. */
     internal fun prefetchKeyOf(videoId: String): String =
         if (SourceResolver.canSubstituteForYouTube()) {
-            "$videoId$ALT_SUFFIX${atmosKeySuffix()}"
+            altKeyOf(videoId, atmosKeySuffix())
         } else {
             AutomixAnalysisSource.playbackKey(videoId)
         }
