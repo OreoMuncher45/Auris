@@ -4859,9 +4859,8 @@ class PlaybackService : MediaLibraryService() {
         // opened on is not the stream failing: it is reopened under the new
         // key, without counting against the track or refusing the substitute
         // or upgrade it was playing. See [RenditionGuard].
-        val renditionRestart = generateSequence(error as Throwable) { it.cause }
-            .any { it is RenditionGuard.RenditionChanged }
-        val attempts = recoveries.getOrDefault(mediaId, 0) + if (renditionRestart) 0 else 1
+        val policy = RecoveryPolicy.forError(error)
+        val attempts = recoveries.getOrDefault(mediaId, 0) + if (policy.countsAttempt) 1 else 0
         recoveries[mediaId] = attempts
         TrackLog.w(
             "BitChord",
@@ -4992,7 +4991,7 @@ class PlaybackService : MediaLibraryService() {
         // again. Rebuild it as an explicit YouTube request instead. This also
         // clears a DASH/HLS MIME left on an upgraded item, which otherwise makes
         // Media3 parse YouTube's WebM bytes as a manifest forever.
-        if (fallbackFailedAlternativeToYouTube(item, uri, position, error)) return
+        if (policy.mayFallBackToYouTube && fallbackFailedAlternativeToYouTube(item, uri, position, error)) return
         // Giving up on the *retry*, not on everything below it.
         //
         // A track that has exhausted its attempts is not finished with.
@@ -5055,7 +5054,7 @@ class PlaybackService : MediaLibraryService() {
         // nothing had ever told it to stop. Observed on a Tidal DASH manifest
         // that came back malformed 23 times in two minutes, once for every
         // tap of the play button.
-        val diedOnModuleStream = !renditionRestart && uri?.let(QualityUpgrade::cacheTag)
+        val diedOnModuleStream = policy.mayRefuseAlternatives && uri?.let(QualityUpgrade::cacheTag)
             ?.let { it == "hifi" || it.startsWith("hifi-") } == true
         if (diedOnModuleStream) {
             QualityUpgrade.refuseUpgrades(mediaId)
@@ -5081,7 +5080,7 @@ class PlaybackService : MediaLibraryService() {
         // on a substituted stream kept being served the same dead URL for the
         // whole of the pin's life.
         uri?.let { mediaIdIn(it) }
-            ?.takeIf { !renditionRestart && (diedOnModuleStream || StreamChoice.isSubstitute(it)) }
+            ?.takeIf { policy.mayRefuseAlternatives && (diedOnModuleStream || StreamChoice.isSubstitute(it)) }
             ?.let { videoId ->
                 StreamChoice.refuseSubstitutes(videoId)
                 TrackLog.w(
@@ -5104,7 +5103,7 @@ class PlaybackService : MediaLibraryService() {
             delay(RECOVERY_DELAY_MS)
             // Not after a rendition restart: the frozen entry holds good bytes
             // of the other rendition and stays, read-only, for when it is back.
-            if (!renditionRestart) {
+            if (policy.discardsCache) {
                 uri?.let { withContext(Dispatchers.IO) { AudioCache.discard(it, keepComplete = networkFault) } }
             }
             // The bytes go even when nothing is going to be prepared after
