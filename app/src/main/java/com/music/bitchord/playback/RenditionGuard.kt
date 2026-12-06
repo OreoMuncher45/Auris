@@ -33,10 +33,30 @@ object RenditionGuard {
      */
     fun pinGeneration(): Long = resolveStart.get() ?: generation
 
-    /** Called on every switch of the rendition the resolver serves (Premium on or off). */
-    fun switched() {
-        switches.incrementAndGet()
+    /** Guards a switch against [snapshot]: the setting and the count change together. */
+    private val lock = Any()
+
+    /**
+     * Switches the rendition the resolver serves (Premium on or off): [apply]
+     * changes the setting, and the count goes up in the same step. A [snapshot]
+     * taken by a resolve sees both before or both after, never one of each, so
+     * no pin can carry the new count for the old setting's URL.
+     */
+    fun switch(apply: () -> Unit) {
+        synchronized(lock) {
+            apply()
+            switches.incrementAndGet()
+        }
     }
+
+    /** A switch with nothing else to apply; for a rendition read from elsewhere, and tests. */
+    fun switched() = switch {}
+
+    /** The count and the rendition served, read together; see [switch]. */
+    fun snapshot(): Snapshot = synchronized(lock) { Snapshot(switches.get(), AutomixAnalysisSource.rendition()) }
+
+    /** See [snapshot]. */
+    data class Snapshot(val generation: Long, val rendition: String?)
 
     /**
      * The rendition the player's own YouTube entry [key] for [videoId] stands
@@ -60,18 +80,16 @@ object RenditionGuard {
      */
     fun <T> bound(videoId: String, key: String?, resolve: () -> T): T {
         val own = key?.let { renditionOfKey(videoId, it) } ?: return resolve()
-        val before = generation
-        if (AutomixAnalysisSource.rendition() != own.rendition) throw RenditionChanged(videoId)
+        val before = snapshot()
+        if (before.rendition != own.rendition) throw RenditionChanged(videoId)
         val outer = resolveStart.get()
-        resolveStart.set(before)
+        resolveStart.set(before.generation)
         val resolved = try {
             resolve()
         } finally {
             resolveStart.set(outer)
         }
-        if (generation != before || AutomixAnalysisSource.rendition() != own.rendition) {
-            throw RenditionChanged(videoId)
-        }
+        if (snapshot() != before) throw RenditionChanged(videoId)
         return resolved
     }
 

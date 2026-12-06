@@ -1690,11 +1690,8 @@ object AppSettings {
         smartFadeEnabled.value = prefs.getBoolean(KEY_SMART_FADE, false)
         sleepTimerFadeOut.value = prefs.getBoolean(KEY_SLEEP_TIMER_FADE_OUT, false)
         seamlessQualityUpgrade.value = prefs.getBoolean(KEY_SEAMLESS_QUALITY_UPGRADE, false)
-        prefs.getBoolean(KEY_YOUTUBE_PREMIUM_AUDIO, false).let { premium ->
-            // A settings import switches the rendition too: counted like the toggle.
-            if (youtubePremiumAudio.value != premium) com.music.bitchord.playback.RenditionGuard.switched()
-            youtubePremiumAudio.value = premium
-        }
+        // A settings import switches the rendition too: published like the toggle.
+        publishYoutubePremiumAudio(prefs.getBoolean(KEY_YOUTUBE_PREMIUM_AUDIO, false))
         autoUpgradeLocalStorage.value = prefs.getBoolean(KEY_AUTO_UPGRADE_LOCAL_STORAGE, true)
         automixPerformanceMode.value = runCatching {
             AutomixPerformanceMode.valueOf(
@@ -2248,11 +2245,21 @@ object AppSettings {
     }
 
     fun setYoutubePremiumAudio(value: Boolean) {
-        if (youtubePremiumAudio.value != value) com.music.bitchord.playback.RenditionGuard.switched()
-        youtubePremiumAudio.value = value
+        publishYoutubePremiumAudio(value)
         prefs.edit().putBoolean(KEY_YOUTUBE_PREMIUM_AUDIO, value).apply()
         // Remembered URLs were picked under the old route; the next play asks again.
         StreamResolver.forgetResolved()
+    }
+
+    /**
+     * Sets Premium audio and counts the rendition switch as one step, so a
+     * resolve never sees the new setting under the old count or the old
+     * setting under the new one: see [com.music.bitchord.playback.RenditionGuard].
+     */
+    @androidx.annotation.VisibleForTesting
+    internal fun publishYoutubePremiumAudio(value: Boolean) {
+        if (youtubePremiumAudio.value == value) return
+        com.music.bitchord.playback.RenditionGuard.switch { youtubePremiumAudio.value = value }
     }
 
     /**
