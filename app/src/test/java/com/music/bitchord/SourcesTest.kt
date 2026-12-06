@@ -1892,6 +1892,35 @@ class SourcesTest {
             assertEquals(96, found?.second?.format?.kbps)
         }
 
+    /**
+     * With no settle limit and nothing under the cap, the held over-cap answer
+     * comes back after the shared wait, not after the stalled source: the old
+     * sum with the default wrapped and could wait practically for ever.
+     */
+    @Test
+    fun `with no settle limit and no in-cap answer the held answer beats a stalled source`() =
+        kotlinx.coroutines.test.runTest {
+            val quickOverCap = QueriesSource(listOf(256))
+            val stalled = object : MusicSource by QueriesSource(listOf(0)) {
+                override val configId = "stalled"
+            }
+            val capped = StreamRequest.Capped(128)
+            assertTrue(com.music.bitchord.data.MonotonicClock.nowMs() > 0L)
+
+            val found = kotlinx.coroutines.withTimeoutOrNull(20_000) {
+                SourceResolver.bestAcross(
+                    listOf(quickOverCap, stalled),
+                    raceTarget(),
+                    capped,
+                    settleForRefused = true,
+                    accept = { _, answer -> SourceResolver.withinCeiling(answer, capped) },
+                )
+            }
+
+            assertEquals(256, found?.second?.format?.kbps)
+            assertTrue("returned at the shared wait, well inside the timeout", testScheduler.currentTime < 10_000)
+        }
+
     @Test
     fun `a capped request settles for the lightest over-cap row only when no row fits`() = runBlocking {
         val source = RowsSource(listOf(StreamFormat("mp4", kbps = 320), StreamFormat("mp4", kbps = 256)))
