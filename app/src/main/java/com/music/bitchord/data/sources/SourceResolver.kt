@@ -1433,8 +1433,9 @@ object SourceResolver {
         accept: (SourceStream) -> Boolean = { true },
     ): SourceStream? {
         // An answer [accept] refused (over a capped request's ceiling) does not
-        // end the walk: another query can find the same recording at a rate
-        // that fits. It is kept, and returned if no query does better.
+        // end the walk, and neither does a query whose rows open no stream:
+        // another query can find the same recording at a rate that fits. The
+        // lightest refused answer is kept, and returned if no query does better.
         var refused: SourceStream? = null
         for (query in TrackMatcher.queries(target)) {
             val candidates = attempt(source) {
@@ -1497,9 +1498,10 @@ object SourceResolver {
                 }
             }
             if (matches.isEmpty()) continue
-            val stream = streamBest(source, matches, target, request) ?: return refused
+            val stream = streamBest(source, matches, target, request) ?: continue
             if (accept(stream)) return stream
-            if (refused == null) refused = stream
+            val held = refused
+            if (held == null || isLighter(stream.format, held.format)) refused = stream
         }
         return refused
     }

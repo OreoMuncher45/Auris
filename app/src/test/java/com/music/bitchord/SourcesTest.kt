@@ -1590,8 +1590,13 @@ class SourcesTest {
         assertEquals(listOf("row0", "row1"), source.opened)
     }
 
-    /** One source whose first query finds only [first]'s rate and every later query [later]'s. */
-    private class QueriesSource(private val first: Int, private val later: Int) : MusicSource {
+    /**
+     * One source answering its queries in turn: the n-th search finds one row
+     * at [rates]' n-th rate (the last repeats), and a null rate is a row that
+     * opens no stream.
+     */
+    private class QueriesSource(private val rates: List<Int?>) : MusicSource {
+        constructor(first: Int, later: Int) : this(listOf(first, later))
         override val displayName = "Queries"
         override val configId = "queries"
         override val kind = SourceKind.MODULE
@@ -1606,12 +1611,44 @@ class SourcesTest {
             request: StreamRequest?,
             target: TrackMatcher.Target?,
         ): List<Song> {
-            val kbps = if (searches++ == 0) first else later
-            return listOf(Song(videoId = "k$kbps", title = RACE_TITLE, artist = RACE_ARTIST, thumbnailUrl = null, durationText = "2:00"))
+            val kbps = rates[minOf(searches++, rates.lastIndex)]
+            return listOf(Song(videoId = "k${kbps ?: "none"}", title = RACE_TITLE, artist = RACE_ARTIST, thumbnailUrl = null, durationText = "2:00"))
         }
 
-        override suspend fun stream(trackId: String, request: StreamRequest): SourceStream =
-            SourceStream(url = "https://rows/$trackId", format = StreamFormat("mp4", kbps = trackId.removePrefix("k").toInt()))
+        override suspend fun stream(trackId: String, request: StreamRequest): SourceStream? =
+            trackId.removePrefix("k").toIntOrNull()?.let { kbps ->
+                SourceStream(url = "https://rows/$trackId", format = StreamFormat("mp4", kbps = kbps))
+            }
+    }
+
+    @Test
+    fun `a capped request goes on past a query whose rows open no stream`() = runBlocking {
+        val source = QueriesSource(listOf(null, 96))
+        val capped = StreamRequest.Capped(128)
+
+        val (_, stream) = SourceResolver.bestAcross(
+            listOf(source),
+            raceTarget(),
+            capped,
+            accept = { _, answer -> SourceResolver.withinCeiling(answer, capped) },
+        )!!
+
+        assertEquals(96, stream.format.kbps)
+    }
+
+    @Test
+    fun `a capped request keeps the lightest over-cap answer across queries`() = runBlocking {
+        val source = QueriesSource(listOf(320, 256))
+        val capped = StreamRequest.Capped(128)
+
+        val (_, stream) = SourceResolver.bestAcross(
+            listOf(source),
+            raceTarget(),
+            capped,
+            accept = { _, answer -> SourceResolver.withinCeiling(answer, capped) },
+        )!!
+
+        assertEquals(256, stream.format.kbps)
     }
 
     @Test
