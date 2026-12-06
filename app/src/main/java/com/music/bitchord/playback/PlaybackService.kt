@@ -4855,7 +4855,13 @@ class PlaybackService : MediaLibraryService() {
         val mediaId = item.mediaId
         val uri = item.localConfiguration?.uri
         val position = player.currentPosition.coerceAtLeast(0L)
-        val attempts = recoveries.getOrDefault(mediaId, 0) + 1
+        // A rendition switch (Premium on or off) refusing the entry this play
+        // opened on is not the stream failing: it is reopened under the new
+        // key, without counting against the track or refusing the substitute
+        // or upgrade it was playing. See [RenditionGuard].
+        val renditionRestart = generateSequence(error as Throwable) { it.cause }
+            .any { it is RenditionGuard.RenditionChanged }
+        val attempts = recoveries.getOrDefault(mediaId, 0) + if (renditionRestart) 0 else 1
         recoveries[mediaId] = attempts
         TrackLog.w(
             "BitChord",
@@ -5049,7 +5055,7 @@ class PlaybackService : MediaLibraryService() {
         // nothing had ever told it to stop. Observed on a Tidal DASH manifest
         // that came back malformed 23 times in two minutes, once for every
         // tap of the play button.
-        val diedOnModuleStream = uri?.let(QualityUpgrade::cacheTag)
+        val diedOnModuleStream = !renditionRestart && uri?.let(QualityUpgrade::cacheTag)
             ?.let { it == "hifi" || it.startsWith("hifi-") } == true
         if (diedOnModuleStream) {
             QualityUpgrade.refuseUpgrades(mediaId)
@@ -5075,7 +5081,7 @@ class PlaybackService : MediaLibraryService() {
         // on a substituted stream kept being served the same dead URL for the
         // whole of the pin's life.
         uri?.let { mediaIdIn(it) }
-            ?.takeIf { diedOnModuleStream || StreamChoice.isSubstitute(it) }
+            ?.takeIf { !renditionRestart && (diedOnModuleStream || StreamChoice.isSubstitute(it)) }
             ?.let { videoId ->
                 StreamChoice.refuseSubstitutes(videoId)
                 TrackLog.w(
@@ -5096,7 +5102,11 @@ class PlaybackService : MediaLibraryService() {
             // Long enough for the released source to let go of the cache keys
             // about to be removed, short enough to read as a stutter.
             delay(RECOVERY_DELAY_MS)
-            uri?.let { withContext(Dispatchers.IO) { AudioCache.discard(it, keepComplete = networkFault) } }
+            // Not after a rendition restart: the frozen entry holds good bytes
+            // of the other rendition and stays, read-only, for when it is back.
+            if (!renditionRestart) {
+                uri?.let { withContext(Dispatchers.IO) { AudioCache.discard(it, keepComplete = networkFault) } }
+            }
             // The bytes go even when nothing is going to be prepared after
             // them. A half-filled entry whose owner has just been forgotten is
             // the seam this file's [StreamChoice] note is about: the next play

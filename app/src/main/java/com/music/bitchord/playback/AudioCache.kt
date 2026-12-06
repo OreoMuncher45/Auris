@@ -1655,6 +1655,12 @@ object AudioCache {
             object : DataSource by inner {
                 override fun open(dataSpec: DataSpec): Long {
                     dataSpec.key?.let { key ->
+                        // A rendition switch is not a broken stream: told apart
+                        // so recovery reopens under the new key and keeps the
+                        // substitute (see PlaybackService.recoverFrom).
+                        if (lent.isFrozen(key)) {
+                            throw RenditionGuard.RenditionChanged(mediaIdIn(dataSpec.uri) ?: key)
+                        }
                         if (!lent.mayFill(key)) {
                             throw IOException("cache entry $key was lent to this request whole; it is not refilled")
                         }

@@ -67,6 +67,9 @@ internal class BorrowedEntries {
         frozen.add(key)
     }
 
+    /** Whether [key] was frozen by a rendition switch, as against lent: see [freeze]. */
+    fun isFrozen(key: String): Boolean = frozen.isNotEmpty() && key in frozen
+
     /**
      * The key lent for [videoId], if any — for a per-request set, which holds
      * a key or two, so the scan is free. The plain key or one of its `#`
