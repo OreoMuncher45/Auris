@@ -2244,6 +2244,7 @@ object AppSettings {
     }
 
     fun setYoutubePremiumAudio(value: Boolean) {
+        if (youtubePremiumAudio.value != value) com.music.bitchord.playback.RenditionGuard.switched()
         youtubePremiumAudio.value = value
         prefs.edit().putBoolean(KEY_YOUTUBE_PREMIUM_AUDIO, value).apply()
         // Remembered URLs were picked under the old route; the next play asks again.

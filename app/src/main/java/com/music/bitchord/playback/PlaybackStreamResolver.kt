@@ -152,6 +152,13 @@ internal class PlaybackStreamResolver(
         QualityUpgrade.forcedStream(dataSpec.uri)?.let { upgraded ->
             return serveUpgraded(dataSpec, videoId, upgraded)
         }
+        // From here the answer may be YouTube's own stream for a key chosen
+        // before it resolved: held to that key's rendition, see [RenditionGuard].
+        return RenditionGuard.bound(videoId, dataSpec.key) { resolveQueued(dataSpec, videoId, about) }
+    }
+
+    /** The queued YouTube or Spotify row's pin, or a fresh resolve; see [resolveDataSpec]. */
+    private fun resolveQueued(dataSpec: DataSpec, videoId: String, about: CoroutineContext): DataSpec {
         servePinned(dataSpec, videoId, about)?.let { return it }
         // A row that exists only in Spotify's catalogue. There is no
         // YouTube id behind it, so the sources are asked for the recording

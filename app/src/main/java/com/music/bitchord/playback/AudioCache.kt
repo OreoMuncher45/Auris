@@ -2367,15 +2367,17 @@ object AudioCache {
         // The rendition the key was worked out under. Premium switched during
         // the pass would resolve the other encoding for the next range and
         // write it into this entry, so the pass is bound to it: see
-        // [cacheRangesOnce]'s rendition check.
-        val rendition = AutomixAnalysisSource.rendition()
+        // [cacheRangesOnce]'s rendition check, and [RenditionGuard], which
+        // refuses such a resolve outright.
+        val generation = RenditionGuard.generation
         val key = prefetchKeyOf(videoId)
         val watch = Uri.parse("bitchord://watch?v=$videoId")
         return cacheRangesOnce(
             key = key,
             total = total,
             chunk = CHUNK_BYTES,
-            sameRendition = { AutomixAnalysisSource.rendition() == rendition },
+            // Every switch counts, a flip that ends where it started too.
+            sameRendition = { RenditionGuard.generation == generation },
             discard = { discardRange(key, it) },
             // Checked per chunk, not just once per pass: a track long enough
             // to need several chunks can lose the race partway through one,
