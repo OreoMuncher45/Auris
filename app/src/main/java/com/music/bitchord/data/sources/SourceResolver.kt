@@ -271,15 +271,13 @@ object SourceResolver {
                 // runtime is what says so, and a row that states none cannot
                 // be checked.
                 strictLength = target.durationSec != null,
-                // For the analyser's capped read, the same artist too: a title
-                // and a runtime alone can match another artist's recording, and
-                // measuring that would plan the mix on the wrong song. Playback
-                // fallbacks keep their rule.
-                requireSharedArtist = request is StreamRequest.Capped && target.artist.isNotBlank(),
                 accept = { _, answer -> withinCeiling(answer, request) },
             )
+        // The track's own source's over-cap answer beats another source's:
+        // [bestAcross] settles for an over-cap answer only when nothing fits.
         val (fallbackSource, stream) =
             (if (overCeiling != null) withTimeoutOrNull(CAPPED_FALLBACK_WAIT_MS) { search() } else search())
+                ?.takeIf { (_, answer) -> overCeiling == null || withinCeiling(answer, request) }
                 ?: return overCeiling
         TrackLog.d(TAG, "fallback: '${target.title}' served by ${fallbackSource.displayName}")
         return stream
@@ -347,13 +345,10 @@ object SourceResolver {
             target,
             request,
             strictLength = target.durationSec != null,
-            // A capped request (the analyser's light read) takes only an answer
-            // under its ceiling: see [withinCeiling]. Unchanged for playback.
+            // A capped request (a metered connection's ceiling) prefers an
+            // answer under its ceiling, and settles for an over-cap one only
+            // when no source has one that fits: see [withinCeiling].
             accept = { _, answer -> withinCeiling(answer, request) },
-            // And only the same artist's recording, as resolve's capped
-            // fallback requires: a title and a runtime alone can match another
-            // artist's, and the mix would be planned on the wrong song.
-            requireSharedArtist = request is StreamRequest.Capped && target.artist.isNotBlank(),
         ) ?: return null
         // Says what was found, not what the caller will do with it. This
         // line used to read "substituted" unconditionally, including for
@@ -1349,11 +1344,16 @@ object SourceResolver {
                         waitForAll,
                         strictLength,
                         requireSharedArtist,
+                        accept = { stream -> accept(source, stream) },
                     )
                 }
             }
             .toMutableList()
         var best: Pair<MusicSource, SourceStream>? = null
+        // The best answer [accept] refused (an over-cap stream for a capped
+        // request), returned only when no source has an accepted one: a
+        // playable stream above the ceiling beats no stream at all.
+        var refused: Pair<MusicSource, SourceStream>? = null
         val collect: suspend () -> Unit = {
             while (running.isNotEmpty()) {
                 val first = select {
@@ -1368,7 +1368,10 @@ object SourceResolver {
                 for (done in ready) {
                     val (source, stream) = done.await()
                     if (stream == null) continue
-                    if (!accept(source, stream)) continue
+                    if (!accept(source, stream)) {
+                        if (refused == null || isLighter(stream.format, refused!!.second.format)) refused = source to stream
+                        continue
+                    }
                     if (isBetter(stream.format, best?.second?.format)) best = source to stream
                 }
                 // Playback needs the first usable answer so sound can start.
@@ -1393,8 +1396,12 @@ object SourceResolver {
         } finally {
             running.forEach { it.cancel() }
         }
-        best
+        best ?: refused
     }
+
+    /** Whether [candidate] costs less to stream than [current]: the lower known rate. */
+    private fun isLighter(candidate: StreamFormat, current: StreamFormat): Boolean =
+        (candidate.kbps ?: Int.MAX_VALUE) < (current.kbps ?: Int.MAX_VALUE)
 
     /**
      * Searches [source] for the recording in [target] and streams it if one of
@@ -1423,7 +1430,12 @@ object SourceResolver {
         waitForAll: Boolean = false,
         strictLength: Boolean = false,
         requireSharedArtist: Boolean = false,
+        accept: (SourceStream) -> Boolean = { true },
     ): SourceStream? {
+        // An answer [accept] refused (over a capped request's ceiling) does not
+        // end the walk: another query can find the same recording at a rate
+        // that fits. It is kept, and returned if no query does better.
+        var refused: SourceStream? = null
         for (query in TrackMatcher.queries(target)) {
             val candidates = attempt(source) {
                 source.search(
@@ -1436,7 +1448,7 @@ object SourceResolver {
                     request = request,
                     target = target,
                 )
-            } ?: return null
+            } ?: return refused
             var matches = TrackMatcher.ranked(candidates, target)
             if (requireSharedArtist) {
                 matches = matches.filter { TrackMatcher.sharesArtist(target.artist, it.artist) }
@@ -1485,9 +1497,11 @@ object SourceResolver {
                 }
             }
             if (matches.isEmpty()) continue
-            return streamBest(source, matches, target, request)
+            val stream = streamBest(source, matches, target, request) ?: return refused
+            if (accept(stream)) return stream
+            if (refused == null) refused = stream
         }
-        return null
+        return refused
     }
 
     /**

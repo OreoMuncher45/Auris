@@ -1590,6 +1590,61 @@ class SourcesTest {
         assertEquals(listOf("row0", "row1"), source.opened)
     }
 
+    /** One source whose first query finds only [first]'s rate and every later query [later]'s. */
+    private class QueriesSource(private val first: Int, private val later: Int) : MusicSource {
+        override val displayName = "Queries"
+        override val configId = "queries"
+        override val kind = SourceKind.MODULE
+        var searches = 0
+
+        override suspend fun health() = SourceHealth.Ok()
+
+        override suspend fun search(
+            query: String,
+            limit: Int,
+            waitForAll: Boolean,
+            request: StreamRequest?,
+            target: TrackMatcher.Target?,
+        ): List<Song> {
+            val kbps = if (searches++ == 0) first else later
+            return listOf(Song(videoId = "k$kbps", title = RACE_TITLE, artist = RACE_ARTIST, thumbnailUrl = null, durationText = "2:00"))
+        }
+
+        override suspend fun stream(trackId: String, request: StreamRequest): SourceStream =
+            SourceStream(url = "https://rows/$trackId", format = StreamFormat("mp4", kbps = trackId.removePrefix("k").toInt()))
+    }
+
+    @Test
+    fun `a capped request tries the source's other queries when the first answers over the cap`() = runBlocking {
+        val source = QueriesSource(first = 256, later = 96)
+        val capped = StreamRequest.Capped(128)
+
+        val (_, stream) = SourceResolver.bestAcross(
+            listOf(source),
+            raceTarget(),
+            capped,
+            accept = { _, answer -> SourceResolver.withinCeiling(answer, capped) },
+        )!!
+
+        assertEquals(96, stream.format.kbps)
+        assertTrue(source.searches >= 2)
+    }
+
+    @Test
+    fun `a capped request keeps an over-cap answer when no query or source fits`() = runBlocking {
+        val source = QueriesSource(first = 256, later = 320)
+        val capped = StreamRequest.Capped(128)
+
+        val (_, stream) = SourceResolver.bestAcross(
+            listOf(source),
+            raceTarget(),
+            capped,
+            accept = { _, answer -> SourceResolver.withinCeiling(answer, capped) },
+        )!!
+
+        assertEquals(256, stream.format.kbps)
+    }
+
     @Test
     fun `a capped request settles for the lightest over-cap row only when no row fits`() = runBlocking {
         val source = RowsSource(listOf(StreamFormat("mp4", kbps = 320), StreamFormat("mp4", kbps = 256)))
