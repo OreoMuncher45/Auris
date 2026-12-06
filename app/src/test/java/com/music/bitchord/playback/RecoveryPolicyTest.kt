@@ -25,6 +25,7 @@ class RecoveryPolicyTest {
         assertFalse("the substitute and upgrades are not refused", policy.mayRefuseAlternatives)
         assertFalse("not moved to YouTube, with YouTube on or off", policy.mayFallBackToYouTube)
         assertFalse("the frozen entry is kept", policy.discardsCache)
+        assertFalse("the substitute's pin is kept, so no new race hands it to YouTube", policy.forgetsPin)
     }
 
     @Test
@@ -36,5 +37,6 @@ class RecoveryPolicyTest {
         assertTrue(policy.mayRefuseAlternatives)
         assertTrue(policy.mayFallBackToYouTube)
         assertTrue(policy.discardsCache)
+        assertTrue(policy.forgetsPin)
     }
 }

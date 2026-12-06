@@ -5093,7 +5093,7 @@ class PlaybackService : MediaLibraryService() {
                 // just recovered to land on the same refusal.
                 QualityUpgrade.refuseUpgrades(videoId)
             }
-        uri?.let { mediaIdIn(it) }?.let(StreamChoice::forget)
+        if (policy.forgetsPin) uri?.let { mediaIdIn(it) }?.let(StreamChoice::forget)
         // Read now, not after the delay: it describes the failure, and the
         // connection may be back by then.
         val networkFault = isNetworkFault(error)
