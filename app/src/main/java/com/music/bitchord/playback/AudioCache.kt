@@ -2364,12 +2364,19 @@ object AudioCache {
         // YouTube winner. Left to the key factory, the write landed on
         // `<id>#<rendition>` while the checks (here and in [fetch]) read the
         // bare id, so the pass never saw its own bytes and kept re-fetching.
+        // The rendition the key was worked out under. Premium switched during
+        // the pass would resolve the other encoding for the next range and
+        // write it into this entry, so the pass is bound to it: see
+        // [cacheRangesOnce]'s rendition check.
+        val rendition = AutomixAnalysisSource.rendition()
         val key = prefetchKeyOf(videoId)
         val watch = Uri.parse("bitchord://watch?v=$videoId")
         return cacheRangesOnce(
             key = key,
             total = total,
             chunk = CHUNK_BYTES,
+            sameRendition = { AutomixAnalysisSource.rendition() == rendition },
+            discard = { discardRange(key, it) },
             // Checked per chunk, not just once per pass: a track long enough
             // to need several chunks can lose the race partway through one,
             // and a queue change mid-pass is exactly the "the player has it
@@ -2378,6 +2385,20 @@ object AudioCache {
             cachedAt = { position, length -> cache.getCachedBytes(key, position, length) },
             fetchRange = { position, length -> fetch(key, watch, position, length, pinKey = true) },
         )
+    }
+
+    /**
+     * Takes out of [key] what was written from [position] on: a range a pass
+     * fetched across a rendition switch, which may be the other encoding's
+     * bytes. Whole spans only; a span the player is reading stays, and the
+     * entry's own reader recovery handles it as for any refill it refuses.
+     */
+    private fun discardRange(key: String, position: Long) {
+        whileOpen("discard a range of $key") {
+            cache.getCachedSpans(key)
+                .filter { it.position >= position }
+                .forEach { span -> runCatching { cache.removeSpan(span) } }
+        }
     }
 
     /** The entry [cacheWholeOnce] fills for [videoId]; see there. */
@@ -2402,13 +2423,23 @@ object AudioCache {
         stillWanted: () -> Boolean,
         cachedAt: (position: Long, length: Long) -> Long,
         fetchRange: suspend (position: Long, length: Long) -> Unit,
+        sameRendition: () -> Boolean = { true },
+        discard: (position: Long) -> Unit = {},
     ): Boolean {
         var position = 0L
         while (position < total) {
-            if (!stillWanted()) return false
+            // The rendition [key] stands for must still be the one resolved,
+            // before each range and after it: a range fetched across a switch
+            // may be the other encoding's bytes, and is taken back out rather
+            // than left in this entry. The next pass works out its key afresh.
+            if (!stillWanted() || !sameRendition()) return false
             val length = minOf(chunk, total - position)
             if (cachedAt(position, length) < length) {
                 fetchRange(position, length)
+                if (!sameRendition()) {
+                    discard(position)
+                    return false
+                }
                 if (cachedAt(position, length) < length) return false
             }
             position += length
