@@ -1546,6 +1546,22 @@ class SourcesTest {
 
     private fun raceTarget() = TrackMatcher.Target(RACE_TITLE, RACE_ARTIST, durationSec = 120)
 
+    /**
+     * runTest with the resolver's clock on the test's own virtual time (from a
+     * positive start, whatever the JVM's uptime), so its deadlines advance with
+     * the test's delays. The previous clock is put back after.
+     */
+    private fun runOnTestClock(block: suspend kotlinx.coroutines.test.TestScope.() -> Unit) =
+        kotlinx.coroutines.test.runTest {
+            val previous = com.music.bitchord.data.MonotonicClock.nowMs
+            com.music.bitchord.data.MonotonicClock.nowMs = { 1_000_000L + testScheduler.currentTime }
+            try {
+                block()
+            } finally {
+                com.music.bitchord.data.MonotonicClock.nowMs = previous
+            }
+        }
+
     /** One source holding [rows] matching rows, each answering its own format. */
     private class RowsSource(private val formats: List<StreamFormat>) : MusicSource {
         override val displayName = "Rows"
@@ -1697,7 +1713,7 @@ class SourcesTest {
 
     @Test
     fun `a held over-cap answer is returned when another source's stream never opens`() =
-        kotlinx.coroutines.test.runTest {
+        runOnTestClock {
             val quick = QueriesSource(listOf(256))
             val stuck = object : MusicSource by QueriesSource(listOf(0)) {
                 override val configId = "stuck"
@@ -1717,7 +1733,7 @@ class SourcesTest {
 
     @Test
     fun `a source's own walk returns its held over-cap answer when a later query's stream never opens`() =
-        kotlinx.coroutines.test.runTest {
+        runOnTestClock {
             val source = QueriesSource(listOf(256, 0))
             val capped = StreamRequest.Capped(128)
 
@@ -1734,7 +1750,7 @@ class SourcesTest {
 
     @Test
     fun `a held over-cap row is returned when a later row's stream never opens`() =
-        kotlinx.coroutines.test.runTest {
+        runOnTestClock {
             // One query, two matching rows: 256 kbps, then an open that never finishes.
             val source = object : MusicSource {
                 override val displayName = "Stalling rows"
@@ -1775,7 +1791,7 @@ class SourcesTest {
      */
     @Test
     fun `a held over-cap answer found late still beats the callers' 20 second timeout`() =
-        kotlinx.coroutines.test.runTest {
+        runOnTestClock {
             val slow = object : MusicSource {
                 override val displayName = "Slow"
                 override val configId = "slow"
@@ -1828,7 +1844,7 @@ class SourcesTest {
      */
     @Test
     fun `a hold landing between the bound read and the wait still bounds it`() =
-        kotlinx.coroutines.test.runTest {
+        runOnTestClock {
             val stuck = QueriesSource(listOf(0))
             val held = SourceStream(url = "https://rows/held", format = StreamFormat("mp4", kbps = 256))
             var landed = false
@@ -1864,7 +1880,7 @@ class SourcesTest {
      */
     @Test
     fun `with no settle limit an in-cap answer arriving after an over-cap one still wins`() =
-        kotlinx.coroutines.test.runTest {
+        runOnTestClock {
             val quickOverCap = QueriesSource(listOf(256))
             val laterInCap = object : MusicSource by QueriesSource(listOf(96)) {
                 override val configId = "later"
@@ -1877,7 +1893,6 @@ class SourcesTest {
                 override val configId = "stalled"
             }
             val capped = StreamRequest.Capped(128)
-            assertTrue(com.music.bitchord.data.MonotonicClock.nowMs() > 0L)
 
             val found = kotlinx.coroutines.withTimeoutOrNull(20_000) {
                 SourceResolver.bestAcross(
@@ -1899,13 +1914,12 @@ class SourcesTest {
      */
     @Test
     fun `with no settle limit and no in-cap answer the held answer beats a stalled source`() =
-        kotlinx.coroutines.test.runTest {
+        runOnTestClock {
             val quickOverCap = QueriesSource(listOf(256))
             val stalled = object : MusicSource by QueriesSource(listOf(0)) {
                 override val configId = "stalled"
             }
             val capped = StreamRequest.Capped(128)
-            assertTrue(com.music.bitchord.data.MonotonicClock.nowMs() > 0L)
 
             val found = kotlinx.coroutines.withTimeoutOrNull(20_000) {
                 SourceResolver.bestAcross(
@@ -1920,6 +1934,44 @@ class SourcesTest {
             assertEquals(256, found?.second?.format?.kbps)
             assertTrue("returned at the shared wait, well inside the timeout", testScheduler.currentTime < 10_000)
         }
+
+    @Test
+    fun `an uncapped walk still ends at matched rows that open nothing`() = runBlocking {
+        // An uncapped request keeps the old rule: no second query after a miss,
+        // so a slow later query can't cost the caller the other sources' answers.
+        val source = QueriesSource(listOf(null, 320))
+        assertNull(SourceResolver.bestAcross(listOf(source), raceTarget(), StreamRequest.Best))
+        assertEquals(1, source.searches)
+    }
+
+    @Test
+    fun `an in-cap answer that finished by the deadline beats the held over-cap one`() = runOnTestClock {
+        val quickOverCap = QueriesSource(listOf(256))
+        // Finishes 4.9 s in, inside the 5 s shared wait the over-cap answer starts.
+        val justInTime = object : MusicSource by QueriesSource(listOf(96)) {
+            override val configId = "just-in-time"
+            override suspend fun stream(trackId: String, request: StreamRequest): SourceStream {
+                kotlinx.coroutines.delay(4_900)
+                return SourceStream(url = "https://rows/$trackId", format = StreamFormat("mp4", kbps = 96))
+            }
+        }
+        val stalled = object : MusicSource by QueriesSource(listOf(0)) {
+            override val configId = "stalled"
+        }
+        val capped = StreamRequest.Capped(128)
+
+        val found = kotlinx.coroutines.withTimeoutOrNull(20_000) {
+            SourceResolver.bestAcross(
+                listOf(quickOverCap, justInTime, stalled),
+                raceTarget(),
+                capped,
+                settleForRefused = true,
+                accept = { _, answer -> SourceResolver.withinCeiling(answer, capped) },
+            )
+        }
+
+        assertEquals(96, found?.second?.format?.kbps)
+    }
 
     @Test
     fun `a capped request settles for the lightest over-cap row only when no row fits`() = runBlocking {

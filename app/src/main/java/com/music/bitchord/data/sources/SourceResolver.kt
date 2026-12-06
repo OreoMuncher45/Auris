@@ -367,7 +367,10 @@ object SourceResolver {
             // answer under its ceiling, and settles for an over-cap one only
             // when no source has one that fits: see [withinCeiling].
             accept = { _, answer -> withinCeiling(answer, request) },
-            settleForRefused = true,
+            // An over-cap substitute is only a fallback for when YouTube can't
+            // serve the track: with YouTube on, the race would commit it ahead
+            // of a YouTube stream that fits the cap.
+            settleForRefused = !SourceRegistry.youtubeEnabled(),
             // Inside the callers' 20 s substitution timeout, with room to spare.
             settleWithinMs = SUBSTITUTE_SETTLE_MS,
         ) ?: return null
@@ -1382,6 +1385,20 @@ object SourceResolver {
             }
             .toMutableList()
         var best: Pair<MusicSource, SourceStream>? = null
+        // Folds finished candidates in: an accepted one may become [best], a
+        // refused one goes to the holder.
+        suspend fun fold(ready: List<Deferred<Pair<MusicSource, SourceStream?>>>) {
+            running -= ready.toSet()
+            for (done in ready) {
+                val (source, stream) = done.await()
+                if (stream == null) continue
+                if (!accept(source, stream)) {
+                    held?.offer(source, stream)
+                    continue
+                }
+                if (isBetter(stream.format, best?.second?.format)) best = source to stream
+            }
+        }
         val collect: suspend () -> Unit = {
             while (running.isNotEmpty()) {
                 // Once an answer is held, the walk ends at the holder's deadline
@@ -1400,29 +1417,29 @@ object SourceResolver {
                         held?.firstHold?.onAwait { null }
                     } ?: continue
                 } else {
+                    // At the deadline, whatever finished in time is still read
+                    // first: an in-cap answer that made it beats the held one.
                     val left = bound - MonotonicClock.nowMs()
-                    if (left <= 0L) break
-                    withTimeoutOrNull(left) {
-                        select<Deferred<Pair<MusicSource, SourceStream?>>> {
-                            running.forEach { candidate -> candidate.onAwait { candidate } }
+                    val got = if (left <= 0L) {
+                        null
+                    } else {
+                        withTimeoutOrNull(left) {
+                            select<Deferred<Pair<MusicSource, SourceStream?>>> {
+                                running.forEach { candidate -> candidate.onAwait { candidate } }
+                            }
                         }
-                    } ?: break
+                    }
+                    if (got == null) {
+                        fold(running.filter { it.isCompleted })
+                        break
+                    }
+                    got
                 }
                 // Anything that crossed the line while that one was being waited
                 // on is already sitting there. Folding those in costs no time at
                 // all and is what lets rank break a tie between two sources that
                 // both answered quickly.
-                val ready = listOf(first) + running.filter { it !== first && it.isCompleted }
-                running -= ready.toSet()
-                for (done in ready) {
-                    val (source, stream) = done.await()
-                    if (stream == null) continue
-                    if (!accept(source, stream)) {
-                        held?.offer(source, stream)
-                        continue
-                    }
-                    if (isBetter(stream.format, best?.second?.format)) best = source to stream
-                }
+                fold(listOf(first) + running.filter { it !== first && it.isCompleted })
                 // Playback needs the first usable answer so sound can start.
                 // An upgrade is different: it runs while audio is already
                 // playing, and its caller explicitly requested every source's
@@ -1562,6 +1579,11 @@ object SourceResolver {
             val stream = when (outcome) {
                 QueryOutcome.Failed -> return refused
                 QueryOutcome.NoStream -> continue
+                // Matched rows that open nothing end the walk as they always
+                // did, except for a capped request, which still needs a stream
+                // that fits and may find one under another query. Uncapped
+                // callers keep their own budget for the other sources' answers.
+                QueryOutcome.Unopened -> if (request is StreamRequest.Capped) continue else return refused
                 is QueryOutcome.Found -> outcome.stream
             }
             if (accept(stream)) return stream
@@ -1581,8 +1603,11 @@ object SourceResolver {
         /** The source threw: its server has a problem, and no other query will fix it. */
         data object Failed : QueryOutcome
 
-        /** No row of this query is the recording, or none of them opened a stream. */
+        /** No row of this query is the recording. */
         data object NoStream : QueryOutcome
+
+        /** Rows matched, but none of them opened a stream. */
+        data object Unopened : QueryOutcome
 
         data class Found(val stream: SourceStream) : QueryOutcome
     }
@@ -1658,7 +1683,7 @@ object SourceResolver {
             }
         }
         if (matches.isEmpty()) return QueryOutcome.NoStream
-        return streamBest(source, matches, target, request, held)?.let { QueryOutcome.Found(it) } ?: QueryOutcome.NoStream
+        return streamBest(source, matches, target, request, held)?.let { QueryOutcome.Found(it) } ?: QueryOutcome.Unopened
     }
 
     /**
