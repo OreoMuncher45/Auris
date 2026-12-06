@@ -1768,6 +1768,59 @@ class SourcesTest {
             assertEquals(256, stream.format.kbps)
         }
 
+    /**
+     * The waits at each level of a capped substitution (a query's rows, a
+     * source's queries, the sources) share one deadline, so a held over-cap
+     * answer found late still comes back inside the callers' 20 s timeout.
+     */
+    @Test
+    fun `a held over-cap answer found late still beats the callers' 20 second timeout`() =
+        kotlinx.coroutines.test.runTest {
+            val slow = object : MusicSource {
+                override val displayName = "Slow"
+                override val configId = "slow"
+                override val kind = SourceKind.MODULE
+                var searches = 0
+                override suspend fun health() = SourceHealth.Ok()
+                override suspend fun search(
+                    query: String,
+                    limit: Int,
+                    waitForAll: Boolean,
+                    request: StreamRequest?,
+                    target: TrackMatcher.Target?,
+                ): List<Song> {
+                    // The second query never answers.
+                    if (searches++ > 0) kotlinx.coroutines.awaitCancellation()
+                    return listOf("row0", "row1").map {
+                        Song(videoId = it, title = RACE_TITLE, artist = RACE_ARTIST, thumbnailUrl = null, durationText = "2:00")
+                    }
+                }
+                override suspend fun stream(trackId: String, request: StreamRequest): SourceStream {
+                    // The first row answers over the cap after 6 s; the second never does.
+                    if (trackId == "row1") kotlinx.coroutines.awaitCancellation()
+                    kotlinx.coroutines.delay(6_000)
+                    return SourceStream(url = "https://rows/$trackId", format = StreamFormat("mp4", kbps = 256))
+                }
+            }
+            val stuck = object : MusicSource by QueriesSource(listOf(0)) {
+                override val configId = "stuck"
+            }
+            val capped = StreamRequest.Capped(128)
+
+            val found = kotlinx.coroutines.withTimeoutOrNull(20_000) {
+                SourceResolver.bestAcross(
+                    listOf(slow, stuck),
+                    raceTarget(),
+                    capped,
+                    settleForRefused = true,
+                    settleWithinMs = 15_000,
+                    accept = { _, answer -> SourceResolver.withinCeiling(answer, capped) },
+                )
+            }
+
+            assertEquals(256, found?.second?.format?.kbps)
+        }
+
     @Test
     fun `a capped request settles for the lightest over-cap row only when no row fits`() = runBlocking {
         val source = RowsSource(listOf(StreamFormat("mp4", kbps = 320), StreamFormat("mp4", kbps = 256)))

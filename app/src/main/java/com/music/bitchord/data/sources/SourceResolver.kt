@@ -10,6 +10,7 @@ import com.music.bitchord.data.settings.AppSettings
 import com.music.bitchord.data.settings.AudioQuality
 import com.music.bitchord.data.settings.DownloadQuality
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -306,6 +307,12 @@ object SourceResolver {
      */
     private const val REFUSED_WAIT_MS = 5_000L
 
+    /**
+     * The latest a capped substitution holding an over-cap answer returns it,
+     * from its start: well inside the 20 s its callers give it.
+     */
+    private const val SUBSTITUTE_SETTLE_MS = 15_000L
+
     internal fun withinCeiling(stream: SourceStream, request: StreamRequest): Boolean {
         if (request !is StreamRequest.Capped) return true
         if (stream.format.isLossless == true || stream.format.isDolbyAtmos) return false
@@ -361,6 +368,8 @@ object SourceResolver {
             // when no source has one that fits: see [withinCeiling].
             accept = { _, answer -> withinCeiling(answer, request) },
             settleForRefused = true,
+            // Inside the callers' 20 s substitution timeout, with room to spare.
+            settleWithinMs = SUBSTITUTE_SETTLE_MS,
         ) ?: return null
         // Says what was found, not what the caller will do with it. This
         // line used to read "substituted" unconditionally, including for
@@ -1341,8 +1350,15 @@ object SourceResolver {
         strictLength: Boolean = false,
         requireSharedArtist: Boolean = false,
         settleForRefused: Boolean = false,
+        settleWithinMs: Long = Long.MAX_VALUE,
         accept: (MusicSource, SourceStream) -> Boolean = { _, _ -> true },
     ): Pair<MusicSource, SourceStream>? = coroutineScope {
+        val startedAt = MonotonicClock.nowMs()
+        // With [settleForRefused], every level of the walk (sources, a source's
+        // queries, a query's rows) hands the over-cap answers it finds to one
+        // holder, and the first of them starts one deadline for the whole walk:
+        // see [HeldAnswer]. Without it, a refused answer is never returned.
+        val held = if (settleForRefused) HeldAnswer() else null
         // One resolution. Counted, because this is where the app's time goes
         // when it is not playing: the network calls, the extractor, the addon
         // scripts and the browser page all live inside it.
@@ -1358,27 +1374,27 @@ object SourceResolver {
                         strictLength,
                         requireSharedArtist,
                         accept = { stream -> accept(source, stream) },
+                        held = held?.forSource(source),
                     )
                 }
             }
             .toMutableList()
         var best: Pair<MusicSource, SourceStream>? = null
-        // With [settleForRefused], the lightest answer [accept] refused (an
-        // over-cap stream for a capped request), returned only when no source
-        // has an accepted one: a playable stream above the ceiling beats no
-        // stream at all. Once one is held, the others get [REFUSED_WAIT_MS] to
-        // do better rather than as long as the slowest stream open takes, so
-        // the held answer is returned well inside the caller's own deadline.
-        var refused: Pair<MusicSource, SourceStream>? = null
-        var refusedDeadline = Long.MAX_VALUE
         val collect: suspend () -> Unit = {
             while (running.isNotEmpty()) {
-                val first = if (refused == null || waitForAll) {
-                    select<Deferred<Pair<MusicSource, SourceStream?>>> {
+                // Once an answer is held, the walk ends at the holder's deadline
+                // (or [settleWithinMs] from the start, if sooner) with it; until
+                // then a new hold anywhere below also wakes this wait.
+                val bound = held?.takeIf { it.best != null }
+                    ?.let { minOf(it.deadline, startedAt + settleWithinMs) }
+                    ?: Long.MAX_VALUE
+                val first = if (waitForAll || bound == Long.MAX_VALUE) {
+                    select<Deferred<Pair<MusicSource, SourceStream?>>?> {
                         running.forEach { candidate -> candidate.onAwait { candidate } }
-                    }
+                        held?.firstHold?.takeIf { !it.isCompleted }?.onAwait { null }
+                    } ?: continue
                 } else {
-                    val left = refusedDeadline - MonotonicClock.nowMs()
+                    val left = bound - MonotonicClock.nowMs()
                     if (left <= 0L) break
                     withTimeoutOrNull(left) {
                         select<Deferred<Pair<MusicSource, SourceStream?>>> {
@@ -1396,10 +1412,7 @@ object SourceResolver {
                     val (source, stream) = done.await()
                     if (stream == null) continue
                     if (!accept(source, stream)) {
-                        if (!settleForRefused) continue
-                        val held = refused
-                        if (held == null) refusedDeadline = MonotonicClock.nowMs() + REFUSED_WAIT_MS
-                        if (held == null || isLighter(stream.format, held.second.format)) refused = source to stream
+                        held?.offer(source, stream)
                         continue
                     }
                     if (isBetter(stream.format, best?.second?.format)) best = source to stream
@@ -1426,7 +1439,55 @@ object SourceResolver {
         } finally {
             running.forEach { it.cancel() }
         }
-        best ?: refused
+        best ?: held?.best
+    }
+
+    /**
+     * The over-cap answers a capped walk has found so far, from any level of
+     * it, and the one deadline they set: [REFUSED_WAIT_MS] after the first.
+     * Shared down the walk so the levels' waits can't add up past a caller's
+     * own timeout; each level stops at [deadline] and [bestAcross] returns
+     * [best]. A playable stream above the ceiling beats no stream at all.
+     */
+    private class HeldAnswer {
+        @Volatile var best: Pair<MusicSource, SourceStream>? = null
+            private set
+
+        @Volatile var deadline = Long.MAX_VALUE
+            private set
+
+        /** Completed by the first hold, so [bestAcross] wakes to start its deadline. */
+        val firstHold = CompletableDeferred<Unit>()
+
+        @Synchronized
+        fun offer(source: MusicSource, stream: SourceStream) {
+            val current = best
+            if (current == null || isLighter(stream.format, current.second.format)) best = source to stream
+            if (deadline == Long.MAX_VALUE) {
+                deadline = MonotonicClock.nowMs() + REFUSED_WAIT_MS
+                firstHold.complete(Unit)
+            }
+        }
+
+        /** [offer] bound to one source, for the levels below [bestAcross]. */
+        fun forSource(source: MusicSource): SourceHold = SourceHold(this, source)
+    }
+
+    /** One source's view of a [HeldAnswer]. */
+    private class SourceHold(private val held: HeldAnswer, private val source: MusicSource) {
+        fun offer(stream: SourceStream) = held.offer(source, stream)
+        val deadline: Long get() = held.deadline
+    }
+
+    /**
+     * Runs [block] unbounded while nothing is held, else only until [deadline];
+     * null when the deadline ends it, so the caller stops with what is held.
+     */
+    private suspend fun <T : Any> untilDeadline(deadline: Long, block: suspend () -> T): T? {
+        if (deadline == Long.MAX_VALUE) return block()
+        val left = deadline - MonotonicClock.nowMs()
+        if (left <= 0L) return null
+        return withTimeoutOrNull(left) { block() }
     }
 
     /** Whether [candidate] costs less to stream than [current]: the lower known rate. */
@@ -1461,6 +1522,7 @@ object SourceResolver {
         strictLength: Boolean = false,
         requireSharedArtist: Boolean = false,
         accept: (SourceStream) -> Boolean = { true },
+        held: SourceHold? = null,
     ): SourceStream? {
         // An answer [accept] refused (over a capped request's ceiling) does not
         // end the walk, and neither does a query whose rows open no stream:
@@ -1470,26 +1532,24 @@ object SourceResolver {
         // Once an answer is held, the rest of the walk is bounded: a slow
         // stream open on a later query must not outlast the caller's deadline
         // and take the held answer down with it.
+        // With a [held] holder the deadline is the whole walk's, started by the
+        // first over-cap answer at any level.
         var walkDeadline = Long.MAX_VALUE
         for (query in TrackMatcher.queries(target)) {
-            val outcome = if (refused == null) {
-                streamForQuery(source, query, target, request, waitForAll, strictLength, requireSharedArtist)
-            } else {
-                val left = walkDeadline - MonotonicClock.nowMs()
-                if (left <= 0L) return refused
-                withTimeoutOrNull(left) {
-                    streamForQuery(source, query, target, request, waitForAll, strictLength, requireSharedArtist)
-                } ?: return refused
-            }
+            val deadline = minOf(walkDeadline, held?.deadline ?: Long.MAX_VALUE)
+            val outcome = untilDeadline(deadline) {
+                streamForQuery(source, query, target, request, waitForAll, strictLength, requireSharedArtist, held)
+            } ?: return refused
             val stream = when (outcome) {
                 QueryOutcome.Failed -> return refused
                 QueryOutcome.NoStream -> continue
                 is QueryOutcome.Found -> outcome.stream
             }
             if (accept(stream)) return stream
-            val held = refused
-            if (held == null) walkDeadline = MonotonicClock.nowMs() + REFUSED_WAIT_MS
-            if (held == null || isLighter(stream.format, held.format)) refused = stream
+            held?.offer(stream)
+            val kept = refused
+            if (kept == null) walkDeadline = MonotonicClock.nowMs() + REFUSED_WAIT_MS
+            if (kept == null || isLighter(stream.format, kept.format)) refused = stream
         }
         return refused
     }
@@ -1517,6 +1577,7 @@ object SourceResolver {
         waitForAll: Boolean,
         strictLength: Boolean,
         requireSharedArtist: Boolean,
+        held: SourceHold?,
     ): QueryOutcome {
         val candidates = attempt(source) {
             source.search(
@@ -1578,7 +1639,7 @@ object SourceResolver {
             }
         }
         if (matches.isEmpty()) return QueryOutcome.NoStream
-        return streamBest(source, matches, target, request)?.let { QueryOutcome.Found(it) } ?: QueryOutcome.NoStream
+        return streamBest(source, matches, target, request, held)?.let { QueryOutcome.Found(it) } ?: QueryOutcome.NoStream
     }
 
     /**
@@ -1676,6 +1737,7 @@ object SourceResolver {
         matches: List<Song>,
         target: TrackMatcher.Target,
         request: StreamRequest,
+        held: SourceHold? = null,
     ): SourceStream? {
         val wantsLossless = request.wantsLossless
         // The request's own signal, not the streaming rung's: a download that
@@ -1696,15 +1758,10 @@ object SourceResolver {
         var rowDeadline = Long.MAX_VALUE
         for (match in ordered.take(STREAM_ATTEMPTS)) {
             val trackId = SourceRegistry.parseTrackKey(match.videoId)?.second ?: match.videoId
-            val opened = if (overCeiling == null) {
-                attempt(source) { source.stream(trackId, request) }
-            } else {
-                val left = rowDeadline - MonotonicClock.nowMs()
-                if (left <= 0L) break
-                val got = withTimeoutOrNull(left) { attempt(source) { source.stream(trackId, request) } ?: NoOpen }
-                    ?: break
-                got as? SourceStream
-            } ?: continue
+            val deadline = minOf(rowDeadline, held?.deadline ?: Long.MAX_VALUE)
+            val got = untilDeadline(deadline) { attempt(source) { source.stream(trackId, request) } ?: NoOpen }
+                ?: break
+            val opened = got as? SourceStream ?: continue
             // The row this URL came from knows how long the recording is; the
             // URL itself doesn't. Carried along so a caller swapping this into
             // a track already playing can check it — see [SourceStream.durationSec].
@@ -1730,9 +1787,10 @@ object SourceResolver {
                     TAG,
                     "${source.displayName} offered ${served.summary} for '${match.title}'; over the cap — trying further",
                 )
-                val held = overCeiling
-                if (held == null) rowDeadline = MonotonicClock.nowMs() + REFUSED_WAIT_MS
-                if (held == null || (served.kbps ?: Int.MAX_VALUE) < (held.format.kbps ?: Int.MAX_VALUE)) {
+                held?.offer(stream)
+                val kept = overCeiling
+                if (kept == null) rowDeadline = MonotonicClock.nowMs() + REFUSED_WAIT_MS
+                if (kept == null || (served.kbps ?: Int.MAX_VALUE) < (kept.format.kbps ?: Int.MAX_VALUE)) {
                     overCeiling = stream
                 }
                 continue
