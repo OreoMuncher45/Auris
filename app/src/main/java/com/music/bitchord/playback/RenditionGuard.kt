@@ -22,6 +22,17 @@ object RenditionGuard {
     /** How many times the rendition has been switched; read before and after a resolve. */
     val generation: Long get() = switches.get()
 
+    /** The generation the [bound] resolve running on this thread started under. */
+    private val resolveStart = ThreadLocal<Long?>()
+
+    /**
+     * The generation a pin made now belongs to: the one the resolve producing
+     * it started under, when it runs inside [bound], else the current one. A
+     * pin labelled with a switch it predates would let a later open reuse the
+     * other rendition's URL; see StreamChoice.
+     */
+    fun pinGeneration(): Long = resolveStart.get() ?: generation
+
     /** Called on every switch of the rendition the resolver serves (Premium on or off). */
     fun switched() {
         switches.incrementAndGet()
@@ -51,7 +62,13 @@ object RenditionGuard {
         val own = key?.let { renditionOfKey(videoId, it) } ?: return resolve()
         val before = generation
         if (AutomixAnalysisSource.rendition() != own.rendition) throw RenditionChanged(videoId)
-        val resolved = resolve()
+        val outer = resolveStart.get()
+        resolveStart.set(before)
+        val resolved = try {
+            resolve()
+        } finally {
+            resolveStart.set(outer)
+        }
         if (generation != before || AutomixAnalysisSource.rendition() != own.rendition) {
             throw RenditionChanged(videoId)
         }

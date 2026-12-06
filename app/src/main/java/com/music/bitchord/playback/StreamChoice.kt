@@ -2,7 +2,6 @@ package com.music.bitchord.playback
 
 import android.os.SystemClock
 import com.music.bitchord.data.sources.SourceStream
-import com.music.bitchord.playback.smart.AutomixAnalysisSource
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -54,15 +53,16 @@ import kotlinx.coroutines.flow.update
 object StreamChoice {
 
     /**
-     * @param rendition YouTube's rendition when the pin was made (see
-     *   [AutomixAnalysisSource.rendition]): Premium's higher rung is another
-     *   encoding, filed under a cache entry of its own.
+     * @param generation [RenditionGuard.generation] when the resolve behind the
+     *   pin started: Premium's higher rung is another encoding, filed under a
+     *   cache entry of its own, and a YouTube pin stands only while no switch
+     *   has happened since.
      */
     private class Choice(
         val stream: SourceStream,
         val at: Long,
         val substituted: Boolean,
-        val rendition: String?,
+        val generation: Long,
     )
 
     private val chosen = ConcurrentHashMap<String, Choice>()
@@ -74,12 +74,13 @@ object StreamChoice {
      */
     fun of(videoId: String): SourceStream? {
         val choice = chosen[videoId] ?: return null
-        // A YouTube pin made under another rendition (Premium switched since)
-        // would fill the current rendition's entry with the other encoding's
-        // bytes. It is dropped and the track resolved afresh; a reader already
-        // open keeps its own entry (see AudioCache's keptOnReopen). A source
-        // standing in for YouTube serves the same bytes whatever the rendition.
-        if (!choice.substituted && choice.rendition != AutomixAnalysisSource.rendition()) {
+        // A YouTube pin from before a rendition switch (Premium on or off since
+        // its resolve started) would fill the current rendition's entry with
+        // the other encoding's bytes. It is dropped and the track resolved
+        // afresh; a reader already open keeps its own entry (see AudioCache's
+        // keptOnReopen). A source standing in for YouTube serves the same
+        // bytes whatever the rendition.
+        if (!choice.holds(RenditionGuard.generation)) {
             chosen.remove(videoId, choice)
             return null
         }
@@ -121,8 +122,11 @@ object StreamChoice {
     fun remember(videoId: String, stream: SourceStream, substituted: Boolean): Boolean {
         val now = SystemClock.elapsedRealtime()
         val existing = chosen[videoId]
-        val rendition = AutomixAnalysisSource.rendition()
-        if (existing != null && now - existing.at <= TTL_MS && existing.holds(rendition)) {
+        // The generation the resolve behind this answer started under, not
+        // now's: a switch while it ran leaves it describing the old rendition.
+        val generation = RenditionGuard.pinGeneration()
+        val nowGeneration = RenditionGuard.generation
+        if (existing != null && now - existing.at <= TTL_MS && existing.holds(nowGeneration)) {
             // Already pinned, and the promise still holds. The track is being
             // filled by that server; this answer does not get to change who
             // that is.
@@ -153,11 +157,11 @@ object StreamChoice {
         // pin that arrived in between wins, and only one caller gets true.
         var won = false
         chosen.compute(videoId) { _, current ->
-            if (current != null && now - current.at <= TTL_MS && current.holds(rendition)) {
+            if (current != null && now - current.at <= TTL_MS && current.holds(nowGeneration)) {
                 current
             } else {
                 won = true
-                Choice(stream, now, substituted, rendition)
+                Choice(stream, now, substituted, generation)
             }
         }
         if (!won) return false
@@ -174,8 +178,8 @@ object StreamChoice {
      * opposite right answers: the first should stop substituting, the second
      * has nothing better to try.
      */
-    /** Whether this pin still stands under [rendition]; see [of]. */
-    private fun Choice.holds(rendition: String?): Boolean = substituted || this.rendition == rendition
+    /** Whether this pin still stands at rendition [generation]; see [of]. */
+    private fun Choice.holds(generation: Long): Boolean = substituted || this.generation == generation
 
     fun isSubstitute(videoId: String): Boolean = chosen[videoId]?.substituted == true
 

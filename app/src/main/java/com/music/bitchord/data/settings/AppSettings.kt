@@ -1690,7 +1690,11 @@ object AppSettings {
         smartFadeEnabled.value = prefs.getBoolean(KEY_SMART_FADE, false)
         sleepTimerFadeOut.value = prefs.getBoolean(KEY_SLEEP_TIMER_FADE_OUT, false)
         seamlessQualityUpgrade.value = prefs.getBoolean(KEY_SEAMLESS_QUALITY_UPGRADE, false)
-        youtubePremiumAudio.value = prefs.getBoolean(KEY_YOUTUBE_PREMIUM_AUDIO, false)
+        prefs.getBoolean(KEY_YOUTUBE_PREMIUM_AUDIO, false).let { premium ->
+            // A settings import switches the rendition too: counted like the toggle.
+            if (youtubePremiumAudio.value != premium) com.music.bitchord.playback.RenditionGuard.switched()
+            youtubePremiumAudio.value = premium
+        }
         autoUpgradeLocalStorage.value = prefs.getBoolean(KEY_AUTO_UPGRADE_LOCAL_STORAGE, true)
         automixPerformanceMode.value = runCatching {
             AutomixPerformanceMode.valueOf(
