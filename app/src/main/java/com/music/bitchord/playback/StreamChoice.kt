@@ -2,6 +2,7 @@ package com.music.bitchord.playback
 
 import android.os.SystemClock
 import com.music.bitchord.data.sources.SourceStream
+import com.music.bitchord.playback.smart.AutomixAnalysisSource
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -52,7 +53,17 @@ import kotlinx.coroutines.flow.update
  */
 object StreamChoice {
 
-    private class Choice(val stream: SourceStream, val at: Long, val substituted: Boolean)
+    /**
+     * @param rendition YouTube's rendition when the pin was made (see
+     *   [AutomixAnalysisSource.rendition]): Premium's higher rung is another
+     *   encoding, filed under a cache entry of its own.
+     */
+    private class Choice(
+        val stream: SourceStream,
+        val at: Long,
+        val substituted: Boolean,
+        val rendition: String?,
+    )
 
     private val chosen = ConcurrentHashMap<String, Choice>()
 
@@ -63,6 +74,15 @@ object StreamChoice {
      */
     fun of(videoId: String): SourceStream? {
         val choice = chosen[videoId] ?: return null
+        // A YouTube pin made under another rendition (Premium switched since)
+        // would fill the current rendition's entry with the other encoding's
+        // bytes. It is dropped and the track resolved afresh; a reader already
+        // open keeps its own entry (see AudioCache's keptOnReopen). A source
+        // standing in for YouTube serves the same bytes whatever the rendition.
+        if (!choice.substituted && choice.rendition != AutomixAnalysisSource.rendition()) {
+            chosen.remove(videoId, choice)
+            return null
+        }
         if (SystemClock.elapsedRealtime() - choice.at > TTL_MS) {
             // By value: a fresh pin made since the read above is not this one.
             chosen.remove(videoId, choice)
@@ -101,7 +121,8 @@ object StreamChoice {
     fun remember(videoId: String, stream: SourceStream, substituted: Boolean): Boolean {
         val now = SystemClock.elapsedRealtime()
         val existing = chosen[videoId]
-        if (existing != null && now - existing.at <= TTL_MS) {
+        val rendition = AutomixAnalysisSource.rendition()
+        if (existing != null && now - existing.at <= TTL_MS && existing.holds(rendition)) {
             // Already pinned, and the promise still holds. The track is being
             // filled by that server; this answer does not get to change who
             // that is.
@@ -132,11 +153,11 @@ object StreamChoice {
         // pin that arrived in between wins, and only one caller gets true.
         var won = false
         chosen.compute(videoId) { _, current ->
-            if (current != null && now - current.at <= TTL_MS) {
+            if (current != null && now - current.at <= TTL_MS && current.holds(rendition)) {
                 current
             } else {
                 won = true
-                Choice(stream, now, substituted)
+                Choice(stream, now, substituted, rendition)
             }
         }
         if (!won) return false
@@ -153,6 +174,9 @@ object StreamChoice {
      * opposite right answers: the first should stop substituting, the second
      * has nothing better to try.
      */
+    /** Whether this pin still stands under [rendition]; see [of]. */
+    private fun Choice.holds(rendition: String?): Boolean = substituted || this.rendition == rendition
+
     fun isSubstitute(videoId: String): Boolean = chosen[videoId]?.substituted == true
 
     /**
