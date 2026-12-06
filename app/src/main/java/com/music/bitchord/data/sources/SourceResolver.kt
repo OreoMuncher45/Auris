@@ -1494,6 +1494,9 @@ object SourceResolver {
         return refused
     }
 
+    /** A row whose open answered nothing, told apart from [streamBest]'s timeout. */
+    private object NoOpen
+
     /** What one query of [matchAndStream]'s walk came to. */
     private sealed interface QueryOutcome {
         /** The source threw: its server has a problem, and no other query will fix it. */
@@ -1687,9 +1690,21 @@ object SourceResolver {
         // row of the same source answers within the cap. The lightest of them
         // is returned only if no row fits; see [withinCeiling].
         var overCeiling: SourceStream? = null
+        // Once an over-cap answer is held, the later rows' opens share
+        // [REFUSED_WAIT_MS]: one that stalls must not outlast the caller's
+        // deadline and take the held answer down with it.
+        var rowDeadline = Long.MAX_VALUE
         for (match in ordered.take(STREAM_ATTEMPTS)) {
             val trackId = SourceRegistry.parseTrackKey(match.videoId)?.second ?: match.videoId
-            val opened = attempt(source) { source.stream(trackId, request) } ?: continue
+            val opened = if (overCeiling == null) {
+                attempt(source) { source.stream(trackId, request) }
+            } else {
+                val left = rowDeadline - MonotonicClock.nowMs()
+                if (left <= 0L) break
+                val got = withTimeoutOrNull(left) { attempt(source) { source.stream(trackId, request) } ?: NoOpen }
+                    ?: break
+                got as? SourceStream
+            } ?: continue
             // The row this URL came from knows how long the recording is; the
             // URL itself doesn't. Carried along so a caller swapping this into
             // a track already playing can check it — see [SourceStream.durationSec].
@@ -1715,7 +1730,9 @@ object SourceResolver {
                     TAG,
                     "${source.displayName} offered ${served.summary} for '${match.title}'; over the cap — trying further",
                 )
-                if (overCeiling == null || (served.kbps ?: Int.MAX_VALUE) < (overCeiling.format.kbps ?: Int.MAX_VALUE)) {
+                val held = overCeiling
+                if (held == null) rowDeadline = MonotonicClock.nowMs() + REFUSED_WAIT_MS
+                if (held == null || (served.kbps ?: Int.MAX_VALUE) < (held.format.kbps ?: Int.MAX_VALUE)) {
                     overCeiling = stream
                 }
                 continue

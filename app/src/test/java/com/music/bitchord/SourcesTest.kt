@@ -1733,6 +1733,42 @@ class SourcesTest {
         }
 
     @Test
+    fun `a held over-cap row is returned when a later row's stream never opens`() =
+        kotlinx.coroutines.test.runTest {
+            // One query, two matching rows: 256 kbps, then an open that never finishes.
+            val source = object : MusicSource {
+                override val displayName = "Stalling rows"
+                override val configId = "stalling-rows"
+                override val kind = SourceKind.MODULE
+                override suspend fun health() = SourceHealth.Ok()
+                override suspend fun search(
+                    query: String,
+                    limit: Int,
+                    waitForAll: Boolean,
+                    request: StreamRequest?,
+                    target: TrackMatcher.Target?,
+                ): List<Song> = listOf("row0", "row1").map {
+                    Song(videoId = it, title = RACE_TITLE, artist = RACE_ARTIST, thumbnailUrl = null, durationText = "2:00")
+                }
+                override suspend fun stream(trackId: String, request: StreamRequest): SourceStream {
+                    if (trackId == "row1") kotlinx.coroutines.awaitCancellation()
+                    return SourceStream(url = "https://rows/$trackId", format = StreamFormat("mp4", kbps = 256))
+                }
+            }
+            val capped = StreamRequest.Capped(128)
+
+            val (_, stream) = SourceResolver.bestAcross(
+                listOf(source),
+                raceTarget(),
+                capped,
+                settleForRefused = true,
+                accept = { _, answer -> SourceResolver.withinCeiling(answer, capped) },
+            )!!
+
+            assertEquals(256, stream.format.kbps)
+        }
+
+    @Test
     fun `a capped request settles for the lightest over-cap row only when no row fits`() = runBlocking {
         val source = RowsSource(listOf(StreamFormat("mp4", kbps = 320), StreamFormat("mp4", kbps = 256)))
         val capped = StreamRequest.Capped(128)
