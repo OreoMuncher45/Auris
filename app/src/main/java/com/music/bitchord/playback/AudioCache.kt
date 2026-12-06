@@ -4319,7 +4319,12 @@ object AudioCache {
      * from a track played earlier, or skipped back to — costs only the rest.
      */
     private suspend fun fetch(videoId: String, position: Long, length: Long) =
-        fetch(videoId, Uri.parse("bitchord://watch?v=$videoId"), position, length)
+        // Checked and written under one key, the one [cacheWholeOnce] fills:
+        // under Premium the write lands on `<id>#premium`, and checked against
+        // the bare id the preload never saw its own bytes, or took the
+        // ordinary copy's for the Premium one. The resolver still holds the
+        // fill to that key's rendition (see [RenditionGuard]).
+        fetch(prefetchKeyOf(videoId), Uri.parse("bitchord://watch?v=$videoId"), position, length, pinKey = true)
 
     /**
      * [pinKey] forces the write to land under [cacheKey] instead of wherever
