@@ -1003,6 +1003,10 @@ class ExclusiveUsbOutput(
                     // A refusal is remembered by the target it was for, so any
                     // new target (listener, fade or knob) is tried at once.
                     if (!dacLevel.mayWriteTarget(target)) {
+                        // Not written yet, but the samples follow the current
+                        // target against the DAC's present level meanwhile: a
+                        // knob or fade change since the refusal is honoured.
+                        dacLevel.holdAt(target, current ?: written)
                         volumeDirty = true
                         return
                     }
