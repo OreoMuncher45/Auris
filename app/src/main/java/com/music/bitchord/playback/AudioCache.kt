@@ -875,7 +875,15 @@ object AudioCache {
      * its own audio.
      */
     internal fun siblingKeysOf(videoId: String): List<String> =
-        listOf(AutomixAnalysisSource.playbackKey(videoId), altKeyOf(videoId, ""), altKeyOf(videoId, "-noatmos"))
+        AutomixAnalysisSource.rendition().let { rendition ->
+            // One reading of the rendition for the whole list, so a switch
+            // mid-call can't mix the two renditions' keys.
+            listOf(
+                AutomixAnalysisSource.playbackKey(videoId, rendition),
+                altKeyOf(videoId, "", rendition),
+                altKeyOf(videoId, "-noatmos", rendition),
+            )
+        }
 
     /** Whether every byte of the entry [key] is on disk, contiguously from 0. */
     private fun isComplete(key: String): Boolean = runCatching {
