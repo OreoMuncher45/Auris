@@ -970,9 +970,6 @@ class ExclusiveUsbOutput(
     private fun applyVolumeLocked() {
         val level = listenerLevel.coerceIn(0f, 1f)
         val fade = sleepFade.coerceIn(0f, 1f)
-        // What a refusal is remembered by: the listener's level and the fade
-        // together, so a new step of either is a new level to try.
-        val asked = level * fade
         if (hardwareVolume && !forceSoftwareVolume) {
             val control = featureVolume
             val base = if (control != null) dacBaseDbLocked(control) else null
@@ -1003,11 +1000,13 @@ class ExclusiveUsbOutput(
                     }
                     // Every write, the periodic re-apply's too, waits out the
                     // retry spacing after a refusal; a new level goes at once.
-                    if (!dacLevel.mayWrite(asked)) {
+                    // A refusal is remembered by the target it was for, so any
+                    // new target (listener, fade or knob) is tried at once.
+                    if (!dacLevel.mayWriteTarget(target)) {
                         volumeDirty = true
                         return
                     }
-                    if (dacLevel.write(asked, target, current ?: written)) {
+                    if (dacLevel.write(level, target, current ?: written, fade)) {
                         lastWrittenDb = target
                         refusedAtDb = null
                         softwareGainValue = 1f
@@ -1200,7 +1199,7 @@ class ExclusiveUsbOutput(
 
     private fun maybeApplyVolume() {
         if (!volumeDirty) return
-        if (!dacLevel.gaveUp && !dacLevel.mayWrite(listenerLevel * sleepFade)) return
+        if (!dacLevel.gaveUp && !dacLevel.mayWrite(listenerLevel, sleepFade)) return
         withLockUnlessStopping {
             if (!volumeDirty) return
             volumeDirty = false

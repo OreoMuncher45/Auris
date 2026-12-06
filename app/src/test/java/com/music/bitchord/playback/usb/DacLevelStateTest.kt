@@ -104,4 +104,16 @@ class DacLevelStateTest {
         assertFalse(state.gaveUp)
         assertEquals(1f, sendChunk(), 0f)
     }
+
+    @Test
+    fun twoRequestsWithTheSameProductAreStillTwo() {
+        // Level 0.5 with no fade, then level 1 at half fade: the same product,
+        // targets far apart. The second is a new request, written at once.
+        assertFalse(state.write(level = 0.5f, targetDb = -25.0, dacAtDb = -6.0, fade = 1f))
+        now += 100L
+        assertTrue(state.mayWrite(1f, 0.5f))
+        assertFalse(state.mayWrite(0.5f, 1f))
+        assertTrue("a different target goes at once", state.mayWriteTarget(-12.0))
+        assertFalse("the refused target waits out the spacing", state.mayWriteTarget(-25.0))
+    }
 }

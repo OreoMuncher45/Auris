@@ -52,8 +52,14 @@ internal class DacLevelState(
     /** What the writer scales each chunk by as it sends it. */
     val sendGain: Float get() = pendingAttenuation * floorGain
 
-    /** The listener level the DAC last refused; a different one is written at once. */
+    /**
+     * What the DAC last refused: the listener level and sleep fade it was
+     * asked for, and the target that came to. A different request is written
+     * at once; see [mayWrite] and [mayWriteTarget].
+     */
     @Volatile private var refusedLevel = Float.NaN
+    @Volatile private var refusedFade = Float.NaN
+    @Volatile private var refusedTargetDb = Double.NaN
 
     /** Refusals in a row since the DAC last took a write. */
     @Volatile private var refusals = 0
@@ -73,7 +79,7 @@ internal class DacLevelState(
      * when refused, leaving the level pending and the attenuation set from the
      * DAC's present level [dacAtDb].
      */
-    fun write(level: Float, targetDb: Double, dacAtDb: Double?): Boolean {
+    fun write(level: Float, targetDb: Double, dacAtDb: Double?, fade: Float = 1f): Boolean {
         if (setDb(targetDb)) {
             refusals = 0
             settled()
@@ -82,13 +88,27 @@ internal class DacLevelState(
         refusals++
         pendingAttenuation = DacLevelFallback.pendingAttenuation(targetDb, dacAtDb)
         refusedLevel = level
+        refusedFade = fade
+        refusedTargetDb = targetDb
         retryAtMs = DacLevelFallback.retryAt(nowMs())
         return false
     }
 
-    /** Whether a pending write for listener [level] may go now. */
-    fun mayWrite(level: Float): Boolean =
-        DacLevelFallback.mayRetry(retryAtMs, nowMs(), levelChanged = level != refusedLevel)
+    /**
+     * Whether a pending write for listener [level] and sleep [fade] may go now:
+     * the writer's cheap check before it reads the DAC. Each is compared on its
+     * own, so two requests whose product happens to match are still two.
+     */
+    fun mayWrite(level: Float, fade: Float = 1f): Boolean =
+        DacLevelFallback.mayRetry(retryAtMs, nowMs(), levelChanged = level != refusedLevel || fade != refusedFade)
+
+    /** Whether [targetDb] may be written now: the retry spacing is over, or it isn't the target refused. */
+    fun mayWriteTarget(targetDb: Double): Boolean =
+        DacLevelFallback.mayRetry(
+            retryAtMs,
+            nowMs(),
+            levelChanged = refusedTargetDb.isNaN() || kotlin.math.abs(targetDb - refusedTargetDb) > 0.05,
+        )
 
     /**
      * After [gaveUp]: no write is sent; the writer keeps the output at
@@ -111,6 +131,8 @@ internal class DacLevelState(
     fun settled() {
         pendingAttenuation = 1f
         refusedLevel = Float.NaN
+        refusedFade = Float.NaN
+        refusedTargetDb = Double.NaN
     }
 
     /** Scales one float chunk the writer is about to send; a no-op unless a lower level is refused. */
