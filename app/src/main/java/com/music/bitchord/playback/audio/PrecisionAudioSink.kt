@@ -464,6 +464,11 @@ class PrecisionAudioSink(
         exclusiveActive = true
         boundSession = session
         exclusiveEnded = false
+        // A session opened here (a mid-track adoption as much as a configure)
+        // starts at its own level and no fade: both are pushed to it again on
+        // the next buffer, whatever was sent to the last one.
+        exclusiveLevelApplied = Float.NaN
+        exclusiveFadeApplied = Float.NaN
         if (isAudible()) {
             val bits = session.activeWireBits()
             val rate = session.currentRateHz()
