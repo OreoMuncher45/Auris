@@ -1856,6 +1856,42 @@ class SourcesTest {
             }
         }
 
+    /**
+     * With no settle limit (the default, as resolve's fallback uses), a held
+     * over-cap answer still gives the other sources their few seconds: an
+     * in-cap answer that arrives in them wins. The default was once added to
+     * the clock, wrapped negative, and ended the walk at once.
+     */
+    @Test
+    fun `with no settle limit an in-cap answer arriving after an over-cap one still wins`() =
+        kotlinx.coroutines.test.runTest {
+            val quickOverCap = QueriesSource(listOf(256))
+            val laterInCap = object : MusicSource by QueriesSource(listOf(96)) {
+                override val configId = "later"
+                override suspend fun stream(trackId: String, request: StreamRequest): SourceStream {
+                    kotlinx.coroutines.delay(2_000)
+                    return SourceStream(url = "https://rows/$trackId", format = StreamFormat("mp4", kbps = 96))
+                }
+            }
+            val stalled = object : MusicSource by QueriesSource(listOf(0)) {
+                override val configId = "stalled"
+            }
+            val capped = StreamRequest.Capped(128)
+            assertTrue(com.music.bitchord.data.MonotonicClock.nowMs() > 0L)
+
+            val found = kotlinx.coroutines.withTimeoutOrNull(20_000) {
+                SourceResolver.bestAcross(
+                    listOf(quickOverCap, laterInCap, stalled),
+                    raceTarget(),
+                    capped,
+                    settleForRefused = true,
+                    accept = { _, answer -> SourceResolver.withinCeiling(answer, capped) },
+                )
+            }
+
+            assertEquals(96, found?.second?.format?.kbps)
+        }
+
     @Test
     fun `a capped request settles for the lightest over-cap row only when no row fits`() = runBlocking {
         val source = RowsSource(listOf(StreamFormat("mp4", kbps = 320), StreamFormat("mp4", kbps = 256)))

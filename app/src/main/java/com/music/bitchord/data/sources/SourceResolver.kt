@@ -1353,7 +1353,9 @@ object SourceResolver {
         settleWithinMs: Long = Long.MAX_VALUE,
         accept: (MusicSource, SourceStream) -> Boolean = { _, _ -> true },
     ): Pair<MusicSource, SourceStream>? = coroutineScope {
-        val startedAt = MonotonicClock.nowMs()
+        // [settleWithinMs] as a point in time; its default means no limit, and
+        // is kept as one rather than added to the clock, where it would wrap.
+        val settleBy = if (settleWithinMs == Long.MAX_VALUE) Long.MAX_VALUE else MonotonicClock.nowMs() + settleWithinMs
         // With [settleForRefused], every level of the walk (sources, a source's
         // queries, a query's rows) hands the over-cap answers it finds to one
         // holder, and the first of them starts one deadline for the whole walk:
@@ -1387,7 +1389,7 @@ object SourceResolver {
                 // then a new hold anywhere below also wakes this wait.
                 // Read as one: the answer and the deadline it set.
                 val heldUntil = held?.heldUntil() ?: Long.MAX_VALUE
-                val bound = if (heldUntil == Long.MAX_VALUE) heldUntil else minOf(heldUntil, startedAt + settleWithinMs)
+                val bound = minOf(heldUntil, settleBy).takeIf { heldUntil != Long.MAX_VALUE } ?: Long.MAX_VALUE
                 if (held != null) waitRegisteringHook?.invoke(held::offer)
                 val first = if (waitForAll || bound == Long.MAX_VALUE) {
                     // The first-hold signal is always part of this wait, even if
