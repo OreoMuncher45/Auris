@@ -205,4 +205,83 @@ class RatingTargetTest {
         assertEquals(row.videoId, resolved)
         assertFalse(searched)
     }
+
+    /**
+     * The same recording is on YouTube more than once, and a rating one copy
+     * declines another can take — so a tap has more than one answer to try
+     * before the row is written off.
+     */
+    @Test
+    fun theCandidatesLeadWithTheCopyPlaybackFound() = runBlocking {
+        val row = "${SPOTIFY_ROW_PREFIX}candidates-lead"
+        val song = Song(videoId = row, title = "Shape of You", artist = "Ed Sheeran", thumbnailUrl = null)
+        RatingTarget.remember(row, "playedCopy01")
+        val searched = Song(videoId = "searchedCopy", title = "Shape of You", artist = "Ed Sheeran", thumbnailUrl = null)
+
+        val candidates = RatingTarget.candidates(song) {
+            listOf(SearchResult.Track(searched))
+        }
+
+        assertEquals("playedCopy01", candidates.first())
+        assertTrue(candidates.contains(searched.videoId))
+    }
+
+    @Test
+    fun aCatalogueRowIsNeverARatingCandidate() = runBlocking {
+        val song = Song(
+            videoId = "${SPOTIFY_ROW_PREFIX}candidates-skip-rows",
+            title = "Shape of You",
+            artist = "Ed Sheeran",
+            thumbnailUrl = null,
+        )
+        val catalogueRow = Song(
+            videoId = "src:cfg-1::track-42",
+            title = "Shape of You",
+            artist = "Ed Sheeran",
+            thumbnailUrl = null,
+        )
+
+        val candidates = RatingTarget.candidates(song) {
+            listOf(SearchResult.Track(catalogueRow))
+        }
+
+        assertFalse(candidates.contains(catalogueRow.videoId))
+    }
+
+    @Test
+    fun theCatalogueTrackComesBeforeItsMusicVideo() = runBlocking {
+        val song = Song(
+            videoId = "${SPOTIFY_ROW_PREFIX}candidates-video",
+            title = "Shape of You",
+            artist = "Ed Sheeran",
+            thumbnailUrl = null,
+        )
+        val video = Song(
+            videoId = "musicVideo01",
+            title = "Shape of You",
+            artist = "Ed Sheeran",
+            thumbnailUrl = null,
+            isVideo = true,
+        )
+        val track = Song(
+            videoId = "catalogueOne",
+            title = "Shape of You",
+            artist = "Ed Sheeran",
+            thumbnailUrl = null,
+        )
+
+        val candidates = RatingTarget.candidates(song) {
+            listOf(SearchResult.Track(video), SearchResult.Track(track))
+        }
+
+        assertEquals(listOf(track.videoId, video.videoId), candidates)
+    }
+
+    @Test
+    fun anAcceptedCopyReplacesTheOneThatWasRefused() {
+        val row = "${SPOTIFY_ROW_PREFIX}accepted-copy"
+        RatingTarget.remember(row, "refusedCopy1")
+        RatingTarget.rememberAccepted(row, "takenCopy001")
+        assertEquals("takenCopy001", RatingTarget.videoIdFor(row))
+    }
 }

@@ -15,6 +15,15 @@ Vassista PR stack carried on top. Generated from the combined branch; not a rele
   running — the tap waits for it rather than being thrown away. The rating
   map's updates are also atomic now, so a library sync landing on a background
   thread can no longer overwrite a like made a moment before.
+- **A like is checked, not assumed.** YouTube Music answers a rating it declines
+  with HTTP 200 and a toast, so "the call was made" and "the song is in Liked
+  Music" were two different things the app treated as one. The row is now asked
+  what it says afterwards, and a rating it does not state counts as a refusal.
+  The same recording is also on YouTube more than once — the catalogue track and
+  its music video — and a rating one copy declines another takes: a tap now
+  tries up to three copies (the one playback matched first) before giving up,
+  and every refusal is named in the log. The follow-up work after a like can no
+  longer put the heart back either.
 - **A catalogue row's like no longer depends on a lookup that raced it.** A
   Spotify, Apple or source row is rated through the YouTube recording behind
   it, and that recording is looked up when the track starts. A tap made while

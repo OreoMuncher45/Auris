@@ -1169,6 +1169,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * Shared by the plain path and the Spotify-row path, which differ only in
      * which id is written and which key the screen is watching.
      *
+     * The call answering is not the same as the rating having changed: YouTube
+     * Music answers a write it declines with HTTP 200 and a toast saying so,
+     * so "the request was made" and "the song is in Liked Music" are two
+     * different facts. The row's own state is asked for afterwards, and a
+     * stated rating that is not the one written counts as a refusal — which is
+     * what lets the caller try another copy of the same recording instead of
+     * putting the heart back and losing the like.
+     *
      * @return whether YouTube took it.
      */
     private suspend fun writeLike(
@@ -1178,47 +1186,69 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         // Runs as soon as YouTube accepts the rating, before the library
         // housekeeping below, which can suspend and be cancelled.
         onAccepted: () -> Unit = {},
-    ): Boolean =
-        YtMusicRepository.rate(videoId, status).fold(
-            onSuccess = {
-                com.music.bitchord.data.TrackLog.d(
-                    "BitChord",
-                    "like: YouTube took $status for $videoId",
-                    about = videoId,
-                )
-                onAccepted()
-                // Liked Music is now out of date either way.
-                libraryStale = true
-                if (status != LikeStatus.LIKE) dropFromLikedLists(videoId)
-                else {
-                    prependLikedRow()
-                    // Liked Music downloaded whole is a promise about a moving
-                    // list: a track liked now belongs on the device now, not at
-                    // the next scheduled pass. Adding to an ordinary playlist
-                    // already refreshed it here; liking did not, so new likes
-                    // were never downloaded at all.
-                    com.music.bitchord.download.DownloadedPlaylistSync.refresh(
-                        getApplication(),
-                        YtMusicRepository.LIKED_MUSIC,
-                        force = true,
-                    )
-                }
-                // Clearing the heart means forgetting the song, not
-                // demoting it — see [forgetFromLibrary].
-                val unliked = previous == LikeStatus.LIKE &&
-                    status == LikeStatus.INDIFFERENT
-                if (unliked) forgetFromLibrary(videoId)
-                true
-            },
-            onFailure = {
-                com.music.bitchord.data.TrackLog.w(
-                    "BitChord",
-                    "like: YouTube refused $status for $videoId: ${it.message}; the heart goes back to $previous",
-                    about = videoId,
-                )
-                false
-            },
+    ): Boolean {
+        val refused = YtMusicRepository.rate(videoId, status).exceptionOrNull()
+        if (refused != null) {
+            com.music.bitchord.data.TrackLog.w(
+                "BitChord",
+                "like: YouTube refused $status for $videoId: ${refused.message}; the heart goes back to $previous",
+                about = videoId,
+            )
+            return false
+        }
+        // Null means the row states no rating at all — a video upload often has
+        // no like button — which contradicts nothing and is not a refusal.
+        val stated = YtMusicRepository.songMenu(videoId).getOrNull()?.likeStatus
+        if (stated != null && stated != status) {
+            com.music.bitchord.data.TrackLog.w(
+                "BitChord",
+                "like: YouTube answered the $status call for $videoId but the row still says $stated",
+                about = videoId,
+            )
+            return false
+        }
+        com.music.bitchord.data.TrackLog.d(
+            "BitChord",
+            "like: YouTube took $status for $videoId",
+            about = videoId,
         )
+        onAccepted()
+        // Housekeeping: it cannot un-like the song, so its failure must not put
+        // the heart back on a rating that did land.
+        try {
+            // Liked Music is now out of date either way.
+            libraryStale = true
+            if (status != LikeStatus.LIKE) {
+                dropFromLikedLists(videoId)
+            } else {
+                prependLikedRow()
+                // Liked Music downloaded whole is a promise about a moving
+                // list: a track liked now belongs on the device now, not at
+                // the next scheduled pass. Adding to an ordinary playlist
+                // already refreshed it here; liking did not, so new likes
+                // were never downloaded at all.
+                com.music.bitchord.download.DownloadedPlaylistSync.refresh(
+                    getApplication(),
+                    YtMusicRepository.LIKED_MUSIC,
+                    force = true,
+                )
+            }
+            // Clearing the heart means forgetting the song, not
+            // demoting it — see [forgetFromLibrary].
+            val unliked = previous == LikeStatus.LIKE &&
+                status == LikeStatus.INDIFFERENT
+            if (unliked) forgetFromLibrary(videoId)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            com.music.bitchord.data.TrackLog.w(
+                "BitChord",
+                "like: $status for $videoId landed, but the follow-up failed: ${e.message}",
+                about = videoId,
+            )
+        }
+        return true
+    }
 
     /**
      * Takes an un-liked track out of the library as well, and reports whether
@@ -1461,50 +1491,74 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     // reads as the app refusing to keep a like.
                     credentialsInValidation.awaitSettled()
                     if (listenerKey() != listener) return@withLock
-                    // No YouTube recording behind the row means nothing to rate,
-                    // and nothing written: the confirmed rating stands.
-                    var videoId = RatingTarget.resolve(song)
+                    // The recordings that could be this row, best first. The one
+                    // playback worked out (when it did) leads; the rest are the
+                    // same track with YouTube's other copies behind it.
+                    var candidates = RatingTarget.candidates(song)
                     // The recording behind a catalogue row is resolved when the
                     // track starts, so it is normally in hand. When it is not — a
                     // search that failed, or one still in flight — ask once more
                     // rather than put the heart back: a like that costs a second
                     // request is better than a like that never happened.
-                    if (videoId == null) {
+                    if (candidates.isEmpty()) {
                         delay(LIKE_RETRY_DELAY_MS)
                         if (listenerKey() != listener) return@withLock
-                        videoId = RatingTarget.resolve(song)
+                        candidates = RatingTarget.candidates(song)
                     }
                     // Checked again after each suspension: the listener can change
                     // while the lookup or the request is out.
                     if (listenerKey() != listener) return@withLock
-                    val sendable = videoId != null
-                    if (!sendable) {
+                    if (candidates.isEmpty()) {
                         com.music.bitchord.data.TrackLog.w(
                             "BitChord",
                             "like: no YouTube recording behind $rowId; the heart goes back to ${rowRatingBefore[rowId]}",
                             about = rowId,
                         )
+                        return@withLock
                     }
-                    val recordingVersion = if (sendable) bumpRecordingRating(videoId!!) else null
-                    // Confirmed the moment YouTube accepts it, so a cancel during
-                    // the housekeeping that follows settles to it, not to the
-                    // pre-tap state.
-                    val written = sendable && writeLikeWithRetry(videoId!!, target, likeStatusOf(videoId)) {
-                        rowRatingConfirmed[rowId] = target
+                    // The same recording is on YouTube more than once, and a write
+                    // aimed at one copy can be declined where another copy is not.
+                    // That is the difference between "this song liked" and "the
+                    // next one did not" — it depends on the copy, not the song.
+                    // The next copy is only tried when the one before it was
+                    // refused, and only the first gets the quiet retry: a second
+                    // attempt on each would be six requests for one tap.
+                    var written: String? = null
+                    for ((index, candidate) in candidates.withIndex()) {
+                        val recordingVersion = bumpRecordingRating(candidate)
+                        val previousThere = likeStatusOf(candidate)
+                        // Confirmed the moment YouTube accepts it, so a cancel
+                        // during the housekeeping settles to it, not to the
+                        // pre-tap state.
+                        val accepted = if (index == 0) {
+                            writeLikeWithRetry(candidate, target, previousThere) {
+                                rowRatingConfirmed[rowId] = target
+                            }
+                        } else {
+                            writeLike(candidate, target, previousThere) {
+                                rowRatingConfirmed[rowId] = target
+                            }
+                        }
+                        if (listenerKey() != listener) return@withLock
+                        if (!accepted) continue
+                        written = candidate
+                        // The heart, and every other row holding this song, must
+                        // read the rating off the copy that actually took it.
+                        if (RatingTarget.videoIdFor(rowId) != candidate) {
+                            RatingTarget.rememberAccepted(rowId, candidate)
+                        }
+                        // Only if nothing rated this copy directly while the write
+                        // was out: that later rating is the one the server kept.
+                        if (recordingRatingVersion[candidate] == recordingVersion) {
+                            LikeState.set(candidate, target)
+                        }
+                        break
                     }
-                    if (listenerKey() != listener) return@withLock
-                    // The recording carries the rating too: other rows and players
-                    // read it by its own id, and the next unlike reads its previous
-                    // state from here to know whether to forget it from the library.
-                    // Only if nothing rated the recording directly while this write
-                    // was out: that later rating is the one the server kept.
-                    if (written && videoId != null && recordingRatingVersion[videoId] == recordingVersion) {
-                        LikeState.set(videoId, target)
-                    }
-                    if (!written && sendable) {
+                    if (written == null) {
                         com.music.bitchord.data.TrackLog.w(
                             "BitChord",
-                            "like: YouTube did not take $target for $rowId (recording $videoId); the heart goes back",
+                            "like: YouTube took $target for none of $rowId's ${candidates.size} " +
+                                "recording(s) (${candidates.joinToString()}); the heart goes back",
                             about = rowId,
                         )
                     }

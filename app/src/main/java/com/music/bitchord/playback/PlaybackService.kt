@@ -5063,8 +5063,10 @@ class PlaybackService : MediaLibraryService() {
         if (RatingTarget.isRowId(videoId)) {
             val song = player?.currentMediaItem?.toSong()
             favoriteActionJob = scope.launch {
-                val resolved = song?.let { RatingTarget.resolve(it) }
-                if (resolved == null) {
+                // The same copy may be refused where another is taken, so the
+                // candidates are tried in order — see RatingTarget.candidates.
+                val candidates = song?.let { RatingTarget.candidates(it) }.orEmpty()
+                if (candidates.isEmpty()) {
                     LikeState.set(videoId, previous)
                     refreshCustomLayouts()
                     TrackLog.w(
@@ -5074,27 +5076,65 @@ class PlaybackService : MediaLibraryService() {
                     )
                     return@launch
                 }
-                LikeState.set(resolved, target)
-                YtMusicRepository.rate(resolved, target)
-                    .onSuccess { followLikeIntoDownloads(target) }
-                    .onFailure {
-                        LikeState.set(videoId, previous)
-                        LikeState.set(resolved, previous)
-                        refreshCustomLayouts()
-                        TrackLog.w("BitChord", "notification favorite failed: ${it.message}", about = videoId)
+                var accepted: String? = null
+                for (candidate in candidates) {
+                    // A decline is answered with HTTP 200 and a toast, so the
+                    // row itself has to say whether the rating changed.
+                    val refused = YtMusicRepository.rate(candidate, target).exceptionOrNull()
+                    val stated = if (refused == null) {
+                        YtMusicRepository.songMenu(candidate).getOrNull()?.likeStatus
+                    } else {
+                        null
                     }
+                    if (refused == null && (stated == null || stated == target)) {
+                        accepted = candidate
+                        break
+                    }
+                    TrackLog.w(
+                        "BitChord",
+                        "notification favorite: $target not taken for $videoId via $candidate " +
+                            "(${refused?.message ?: "the row says $stated"})",
+                        about = videoId,
+                    )
+                }
+                if (accepted == null) {
+                    LikeState.set(videoId, previous)
+                    refreshCustomLayouts()
+                    TrackLog.w(
+                        "BitChord",
+                        "notification favorite failed for $videoId on ${candidates.size} recording(s)",
+                        about = videoId,
+                    )
+                    return@launch
+                }
+                if (RatingTarget.videoIdFor(videoId) != accepted) {
+                    RatingTarget.rememberAccepted(videoId, accepted)
+                }
+                LikeState.set(accepted, target)
+                followLikeIntoDownloads(target)
             }
             return
         }
 
         favoriteActionJob = scope.launch {
-            YtMusicRepository.rate(videoId, target)
-                .onSuccess { followLikeIntoDownloads(target) }
-                .onFailure {
-                    LikeState.set(videoId, previous)
-                    refreshCustomLayouts()
-                    TrackLog.w("BitChord", "notification favorite failed: ${it.message}", about = videoId)
-                }
+            val refused = YtMusicRepository.rate(videoId, target).exceptionOrNull()
+            // See above: answered 200, so the row has to be asked what it says.
+            val stated = if (refused == null) {
+                YtMusicRepository.songMenu(videoId).getOrNull()?.likeStatus
+            } else {
+                null
+            }
+            if (refused == null && (stated == null || stated == target)) {
+                followLikeIntoDownloads(target)
+            } else {
+                LikeState.set(videoId, previous)
+                refreshCustomLayouts()
+                TrackLog.w(
+                    "BitChord",
+                    "notification favorite failed: ${refused?.message ?: "the row still says $stated"}",
+                    about = videoId,
+                )
+            }
         }
     }
 
