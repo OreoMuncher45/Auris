@@ -15,6 +15,14 @@ Vassista PR stack carried on top. Generated from the combined branch; not a rele
   running — the tap waits for it rather than being thrown away. The rating
   map's updates are also atomic now, so a library sync landing on a background
   thread can no longer overwrite a like made a moment before.
+- **A catalogue row's like no longer depends on a lookup that raced it.** A
+  Spotify, Apple or source row is rated through the YouTube recording behind
+  it, and that recording is looked up when the track starts. A tap made while
+  that lookup was still out used to run its own search, and if *its* search
+  found nothing it threw away the answer the first lookup had already found —
+  so some songs liked and others did not. The lookup now returns any answer
+  already in hand, the tap asks once more before giving up, and the heart can
+  no longer be left filled with nothing written behind it.
 - **The Storage page now shows where the space goes, and clearing it works.**
   It names the **downloaded music** — the `Music/Auris` folder, tens of gigabytes
   the app never mentioned before — the **song cache**, and the app's own caches

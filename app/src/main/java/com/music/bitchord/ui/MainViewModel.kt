@@ -1127,9 +1127,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         bumpRecordingRating(videoId)
         LikeState.set(videoId, status)
         viewModelScope.launch {
-            if (!writeLikeWithRetry(videoId, status, previous)) {
-                LikeState.set(videoId, previous)
+            val taken = try {
+                writeLikeWithRetry(videoId, status, previous)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                com.music.bitchord.data.TrackLog.w(
+                    "BitChord",
+                    "like: writing $status for $videoId threw: ${e.message}; the heart goes back",
+                    about = videoId,
+                )
+                false
             }
+            if (!taken) LikeState.set(videoId, previous)
         }
     }
 
@@ -1444,52 +1454,69 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         LikeState.set(rowId, target)
         viewModelScope.launch(rowRatingJobs) {
             rowRatingLocks.getOrPut(rowId) { Mutex() }.withLock {
-                // Held off during sign-in validation — but waited out, not
-                // dropped. A tap made while a candidate account was being
-                // checked used to be discarded and the heart put back, which
-                // reads as the app refusing to keep a like.
-                credentialsInValidation.awaitSettled()
-                if (listenerKey() != listener) return@withLock
-                // No YouTube recording behind the row means nothing to rate,
-                // and nothing written: the confirmed rating stands.
-                val videoId = RatingTarget.resolve(song)
-                // Checked again after each suspension: the listener can change
-                // while the lookup or the request is out.
-                if (listenerKey() != listener) return@withLock
-                val sendable = videoId != null
-                if (!sendable) {
-                    com.music.bitchord.data.TrackLog.w(
-                        "BitChord",
-                        "like: no YouTube recording behind $rowId; the heart goes back to ${rowRatingBefore[rowId]}",
-                        about = rowId,
-                    )
-                }
-                val recordingVersion = if (sendable) bumpRecordingRating(videoId!!) else null
-                // Confirmed the moment YouTube accepts it, so a cancel during
-                // the housekeeping that follows settles to it, not to the
-                // pre-tap state.
-                val written = sendable && writeLikeWithRetry(videoId!!, target, likeStatusOf(videoId)) {
-                    rowRatingConfirmed[rowId] = target
-                }
-                if (listenerKey() != listener) return@withLock
-                // The recording carries the rating too: other rows and players
-                // read it by its own id, and the next unlike reads its previous
-                // state from here to know whether to forget it from the library.
-                // Only if nothing rated the recording directly while this write
-                // was out: that later rating is the one the server kept.
-                if (written && videoId != null && recordingRatingVersion[videoId] == recordingVersion) {
-                    LikeState.set(videoId, target)
-                }
-                if (!written && sendable) {
-                    com.music.bitchord.data.TrackLog.w(
-                        "BitChord",
-                        "like: YouTube did not take $target for $rowId (recording $videoId); the heart goes back",
-                        about = rowId,
-                    )
-                }
-                if (rowRatingVersion[rowId] == version) {
-                    rowRatingVersion.remove(rowId)
-                    settleRow(rowId)
+                try {
+                    // Held off during sign-in validation — but waited out, not
+                    // dropped. A tap made while a candidate account was being
+                    // checked used to be discarded and the heart put back, which
+                    // reads as the app refusing to keep a like.
+                    credentialsInValidation.awaitSettled()
+                    if (listenerKey() != listener) return@withLock
+                    // No YouTube recording behind the row means nothing to rate,
+                    // and nothing written: the confirmed rating stands.
+                    var videoId = RatingTarget.resolve(song)
+                    // The recording behind a catalogue row is resolved when the
+                    // track starts, so it is normally in hand. When it is not — a
+                    // search that failed, or one still in flight — ask once more
+                    // rather than put the heart back: a like that costs a second
+                    // request is better than a like that never happened.
+                    if (videoId == null) {
+                        delay(LIKE_RETRY_DELAY_MS)
+                        if (listenerKey() != listener) return@withLock
+                        videoId = RatingTarget.resolve(song)
+                    }
+                    // Checked again after each suspension: the listener can change
+                    // while the lookup or the request is out.
+                    if (listenerKey() != listener) return@withLock
+                    val sendable = videoId != null
+                    if (!sendable) {
+                        com.music.bitchord.data.TrackLog.w(
+                            "BitChord",
+                            "like: no YouTube recording behind $rowId; the heart goes back to ${rowRatingBefore[rowId]}",
+                            about = rowId,
+                        )
+                    }
+                    val recordingVersion = if (sendable) bumpRecordingRating(videoId!!) else null
+                    // Confirmed the moment YouTube accepts it, so a cancel during
+                    // the housekeeping that follows settles to it, not to the
+                    // pre-tap state.
+                    val written = sendable && writeLikeWithRetry(videoId!!, target, likeStatusOf(videoId)) {
+                        rowRatingConfirmed[rowId] = target
+                    }
+                    if (listenerKey() != listener) return@withLock
+                    // The recording carries the rating too: other rows and players
+                    // read it by its own id, and the next unlike reads its previous
+                    // state from here to know whether to forget it from the library.
+                    // Only if nothing rated the recording directly while this write
+                    // was out: that later rating is the one the server kept.
+                    if (written && videoId != null && recordingRatingVersion[videoId] == recordingVersion) {
+                        LikeState.set(videoId, target)
+                    }
+                    if (!written && sendable) {
+                        com.music.bitchord.data.TrackLog.w(
+                            "BitChord",
+                            "like: YouTube did not take $target for $rowId (recording $videoId); the heart goes back",
+                            about = rowId,
+                        )
+                    }
+                } finally {
+                    // Settled exactly once, on both the way out and the way a
+                    // lookup or a write throws: a heart left filled with
+                    // nothing written behind it reads as a like that did not
+                    // go into Liked Music.
+                    if (listenerKey() == listener && rowRatingVersion[rowId] == version) {
+                        rowRatingVersion.remove(rowId)
+                        settleRow(rowId)
+                    }
                 }
             }
         }

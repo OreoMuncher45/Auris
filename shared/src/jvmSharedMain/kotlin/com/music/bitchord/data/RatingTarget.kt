@@ -137,7 +137,13 @@ object RatingTarget {
                 // must use, so return that rather than this later answer.
                 return videoIdFor(song.videoId) ?: best.videoId
             }
+            // A lookup started when the track began may have answered while
+            // this query was out. That answer is the same question answered,
+            // and throwing it away because *this* search found nothing is how
+            // a like taps into an empty heart on a row that was already
+            // resolved — the "some songs like, others don't" report.
+            _resolved.value[song.videoId]?.let { return it }
         }
-        return null
+        return _resolved.value[song.videoId]
     }
 }
