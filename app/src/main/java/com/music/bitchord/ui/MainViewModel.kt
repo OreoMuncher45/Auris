@@ -4705,16 +4705,27 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             var subscription: SubscriptionState? = null
             val localPlaylist = com.music.bitchord.data.spotify.LocalPlaylistStore.getPlaylist(browseId)
             val remote = remoteLibrary(browseId)
-            // A release downloaded whole and opened by its YouTube id — the
-            // Playlists shelf, a search hit — used to wait on the network for
-            // tracks already on the device, and showed an error with no
-            // connection at all. Its downloaded copy goes up first; the
-            // online listing replaces it if and when that arrives.
-            // The record's own rows first: instant, and enough for the page to
-            // be usable. The verified listing follows and replaces them.
-            val onDevice = if (localPlaylist == null && remote == null && !browseId.startsWith("local:")) {
-                val snapshot = snapshotOf(browseId)
-                if (snapshot.isNotEmpty()) snapshot else downloadedCopyOf(browseId)
+            // The download index is read off disk in the background at start,
+            // and both the record's own rows and the question "is this a
+            // downloaded release?" depend on it. Await it, bounded, so a cold
+            // start cannot read "nothing downloaded" and send a local page
+            // down the verified path or, worse, the network.
+            withTimeoutOrNull(INDEX_READY_WAIT_MS) { Downloads.awaitIndexReady() }
+            val downloadedId = downloadedCollectionId(browseId)
+            val isLocalId = browseId.startsWith("local:")
+            // A release downloaded whole — opened by its YouTube id from the
+            // Playlists shelf or a search hit, or by the page id the On Device
+            // shelf builds (`local:playlist:<record>`) — takes its record's own
+            // rows first: instant, and enough for the page to be usable. The
+            // verified listing follows and replaces them.
+            //
+            // Both id shapes have to be here. The shelf builds its card from
+            // [Downloads.pageIdFor], which shares the namespace the listener's
+            // own playlists use, so a guard on "not a local id" skipped exactly
+            // the pages this exists for and left them on the verified walk — a
+            // file check per track, awaited before the first paint.
+            val onDevice = if (localPlaylist == null && remote == null && downloadedId != null) {
+                snapshotOf(browseId)
             } else {
                 emptyList()
             }
@@ -4729,10 +4740,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             // worth looking — throttled inside the sync itself, because
             // flicking between playlists must not become a machine walking
             // each one to its end.
-            if (!browseId.startsWith("local:") && Downloads.isDownloadedCollection(browseId)) {
+            if (downloadedId != null) {
                 com.music.bitchord.download.DownloadedPlaylistSync.refresh(
                     getApplication(),
-                    browseId,
+                    downloadedId,
                 )
             }
             // Who the page was opened for: its continuation walk belongs to that
@@ -4742,7 +4753,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             // [fillIn] stops rather than continue it as the new one. A
             // candidate account under validation is waited out first: until it
             // ends, the credentials are not the listener's.
-            val remotePage = localPlaylist == null && remote == null && !browseId.startsWith("local:")
+            val remotePage = localPlaylist == null && remote == null && !isLocalId
             if (remotePage) credentialsInValidation.awaitSettled()
             val openedFor = listenerKey()
             // The credentials, though, are read once the session scope is in:
@@ -4802,6 +4813,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         else UiState.Success(songs)
                     }
                 }
+                // Anything else under the local namespace — a playlist or
+                // folder the store no longer holds, a download record that has
+                // gone — is a local page with nothing behind it. It must never
+                // reach the browse call: a `local:` id is not a YouTube id, and
+                // handing it over is a request that can only fail, offline or
+                // not, after the full network wait.
+                isLocalId -> UiState.Error(text(R.string.no_tracks_here))
                 resolved == BrowseType.ARTIST -> {
                     YtMusicRepository.artistPage(browseId).fold(
                         onSuccess = { page ->
@@ -5232,6 +5250,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun reloadLocalDetail(browseId: String) {
         viewModelScope.launch {
             val context = getApplication<Application>()
+            // The record is what a downloaded page is read from; a reload that
+            // ran before the index was on disk would replace rows that are
+            // there with "nothing downloaded". Bounded, like the open.
+            withTimeoutOrNull(INDEX_READY_WAIT_MS) { Downloads.awaitIndexReady() }
             val localPlaylist = com.music.bitchord.data.spotify.LocalPlaylistStore.getPlaylist(browseId)
             val remote = remoteLibrary(browseId)
             val state: UiState<List<Song>> = when {
@@ -5346,11 +5368,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private fun snapshotOf(browseId: String): List<Song> {
         val id = downloadedCollectionId(browseId) ?: return emptyList()
         return Downloads.snapshotCollectionSongs(id)
-    }
-
-    private suspend fun downloadedCopyOf(browseId: String): List<Song> {
-        val id = downloadedCollectionId(browseId) ?: return emptyList()
-        return Downloads.getCollectionSongs(getApplication(), id)
     }
 
     /**
@@ -6444,6 +6461,16 @@ internal data class LyricsLookupKey(
 
 /** Waits before each retry of a page's fill-in, as the service's own loader waits. */
 private val FILL_IN_RETRIES_MS = longArrayOf(2_000L, 5_000L, 15_000L)
+
+/**
+ * How long a detail page waits for the download index before it paints.
+ *
+ * The index is a local decode that finishes in milliseconds; the wait exists so
+ * a page opened in the first moments after a cold start still sees the record
+ * instead of reading "nothing downloaded" and taking the slow path. Bounded so
+ * a page can never hang on it.
+ */
+private const val INDEX_READY_WAIT_MS = 2_000L
 
 /**
  * [attempt], then again after each of [waitsMs] while it answers null; null if
