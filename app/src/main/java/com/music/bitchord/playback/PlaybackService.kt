@@ -5041,6 +5041,22 @@ class PlaybackService : MediaLibraryService() {
         exoPlayer.addMediaItems(restored)
     }
 
+    /**
+     * Whether the row now states [target].
+     *
+     * The write itself answering is not proof: YouTube answers a declined
+     * rating with HTTP 200. Read twice before believing a disagreement, because
+     * its own page can lag a write, and a rating that landed must not be put
+     * back. A row that states no rating at all contradicts nothing.
+     */
+    private suspend fun ratingAccepted(videoId: String, target: LikeStatus): Boolean {
+        val stated = YtMusicRepository.songMenu(videoId).getOrNull()?.likeStatus ?: return true
+        if (stated == target) return true
+        delay(1_200)
+        val again = YtMusicRepository.songMenu(videoId).getOrNull()?.likeStatus ?: return true
+        return again == target
+    }
+
     private fun toggleFavoriteFromNotification(videoId: String) {
         favoriteActionJob?.cancel()
         val previous = LikeState.overrides.value[videoId] ?: LikeStatus.INDIFFERENT
@@ -5081,19 +5097,14 @@ class PlaybackService : MediaLibraryService() {
                     // A decline is answered with HTTP 200 and a toast, so the
                     // row itself has to say whether the rating changed.
                     val refused = YtMusicRepository.rate(candidate, target).exceptionOrNull()
-                    val stated = if (refused == null) {
-                        YtMusicRepository.songMenu(candidate).getOrNull()?.likeStatus
-                    } else {
-                        null
-                    }
-                    if (refused == null && (stated == null || stated == target)) {
+                    if (refused == null && ratingAccepted(candidate, target)) {
                         accepted = candidate
                         break
                     }
                     TrackLog.w(
                         "BitChord",
                         "notification favorite: $target not taken for $videoId via $candidate " +
-                            "(${refused?.message ?: "the row says $stated"})",
+                            "(${refused?.message ?: "the row still says otherwise"})",
                         about = videoId,
                     )
                 }
@@ -5118,20 +5129,14 @@ class PlaybackService : MediaLibraryService() {
 
         favoriteActionJob = scope.launch {
             val refused = YtMusicRepository.rate(videoId, target).exceptionOrNull()
-            // See above: answered 200, so the row has to be asked what it says.
-            val stated = if (refused == null) {
-                YtMusicRepository.songMenu(videoId).getOrNull()?.likeStatus
-            } else {
-                null
-            }
-            if (refused == null && (stated == null || stated == target)) {
+            if (refused == null && ratingAccepted(videoId, target)) {
                 followLikeIntoDownloads(target)
             } else {
                 LikeState.set(videoId, previous)
                 refreshCustomLayouts()
                 TrackLog.w(
                     "BitChord",
-                    "notification favorite failed: ${refused?.message ?: "the row still says $stated"}",
+                    "notification favorite failed: ${refused?.message ?: "the row still says otherwise"}",
                     about = videoId,
                 )
             }

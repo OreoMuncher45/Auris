@@ -1144,6 +1144,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
+     * The rating a row states for itself, or null when it states none.
+     *
+     * A row that says nothing is not evidence of anything — a watch queue often
+     * renders a track with no like button at all, and a null here must never be
+     * read as "not liked".
+     */
+    private suspend fun statedRating(videoId: String): LikeStatus? =
+        YtMusicRepository.songMenu(videoId).getOrNull()?.likeStatus
+
+    /**
      * [writeLike] with one quiet retry before the heart is put back.
      *
      * The connection and the session are both things that can fail once and
@@ -1197,12 +1207,23 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             return false
         }
         // Null means the row states no rating at all — a video upload often has
-        // no like button — which contradicts nothing and is not a refusal.
-        val stated = YtMusicRepository.songMenu(videoId).getOrNull()?.likeStatus
-        if (stated != null && stated != status) {
+        // no like button — which contradicts nothing and is not a refusal. A
+        // stated rating is read twice before it is believed: YouTube's own page
+        // can lag a write by a moment, and putting a like that landed back is
+        // worse than believing a slow page.
+        val stated = statedRating(videoId)
+        var refusal = stated?.takeIf { it != status }
+        if (refusal != null) {
+            delay(LIKE_RETRY_DELAY_MS)
+            val again = statedRating(videoId)
+            // Only a second, independent disagreement is a refusal: an absent
+            // rating means nothing contradicted the write.
+            refusal = again?.takeIf { it != status } ?: stated?.takeIf { it != status }
+        }
+        if (refusal != null) {
             com.music.bitchord.data.TrackLog.w(
                 "BitChord",
-                "like: YouTube answered the $status call for $videoId but the row still says $stated",
+                "like: YouTube answered the $status call for $videoId but the row still says $refusal",
                 about = videoId,
             )
             return false
