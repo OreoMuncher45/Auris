@@ -5042,20 +5042,17 @@ class PlaybackService : MediaLibraryService() {
     }
 
     /**
-     * Whether the row now states [target].
+     * Whether YouTube took the write of [target] for [videoId].
      *
      * The write itself answering is not proof: YouTube answers a declined
-     * rating with HTTP 200. Read twice before believing a disagreement, because
-     * its own page can lag a write, and a rating that landed must not be put
-     * back. A row that states no rating at all contradicts nothing.
+     * rating with HTTP 200. [com.music.bitchord.data.LikeVerification] reads
+     * Liked Music membership back, twice before believing a disagreement, so a
+     * rating that landed is never put back — the same rule the player's heart
+     * uses, which is the point: one tap must not behave differently for having
+     * come from the notification.
      */
-    private suspend fun ratingAccepted(videoId: String, target: LikeStatus): Boolean {
-        val stated = YtMusicRepository.songMenu(videoId).getOrNull()?.likeStatus ?: return true
-        if (stated == target) return true
-        delay(1_200)
-        val again = YtMusicRepository.songMenu(videoId).getOrNull()?.likeStatus ?: return true
-        return again == target
-    }
+    private suspend fun ratingAccepted(videoId: String, target: LikeStatus): Boolean =
+        com.music.bitchord.data.LikeVerification.verify(videoId, target).accepted
 
     private fun toggleFavoriteFromNotification(videoId: String) {
         favoriteActionJob?.cancel()

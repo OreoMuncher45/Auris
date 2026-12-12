@@ -1144,16 +1144,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * The rating a row states for itself, or null when it states none.
-     *
-     * A row that says nothing is not evidence of anything — a watch queue often
-     * renders a track with no like button at all, and a null here must never be
-     * read as "not liked".
-     */
-    private suspend fun statedRating(videoId: String): LikeStatus? =
-        YtMusicRepository.songMenu(videoId).getOrNull()?.likeStatus
-
-    /**
      * [writeLike] with one quiet retry before the heart is put back.
      *
      * The connection and the session are both things that can fail once and
@@ -1182,10 +1172,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * The call answering is not the same as the rating having changed: YouTube
      * Music answers a write it declines with HTTP 200 and a toast saying so,
      * so "the request was made" and "the song is in Liked Music" are two
-     * different facts. The row's own state is asked for afterwards, and a
-     * stated rating that is not the one written counts as a refusal — which is
-     * what lets the caller try another copy of the same recording instead of
-     * putting the heart back and losing the like.
+     * different facts. The write is read back through
+     * [com.music.bitchord.data.LikeVerification], and only a disagreement it
+     * believes counts as a refusal — which is what lets the caller try another
+     * copy of the same recording instead of putting the heart back and losing
+     * the like.
      *
      * @return whether YouTube took it.
      */
@@ -1206,24 +1197,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             )
             return false
         }
-        // Null means the row states no rating at all — a video upload often has
-        // no like button — which contradicts nothing and is not a refusal. A
-        // stated rating is read twice before it is believed: YouTube's own page
-        // can lag a write by a moment, and putting a like that landed back is
-        // worse than believing a slow page.
-        val stated = statedRating(videoId)
-        var refusal = stated?.takeIf { it != status }
-        if (refusal != null) {
-            delay(LIKE_RETRY_DELAY_MS)
-            val again = statedRating(videoId)
-            // Only a second, independent disagreement is a refusal: an absent
-            // rating means nothing contradicted the write.
-            refusal = again?.takeIf { it != status } ?: stated?.takeIf { it != status }
-        }
-        if (refusal != null) {
+        // Liked Music membership, not the row's own menu: a catalogue row is
+        // not the copy being rated, and a video upload's menu can say something
+        // the account does not have. The page read for the verdict is the one
+        // the new row is placed from below, so it costs nothing extra.
+        val verdict = com.music.bitchord.data.LikeVerification.verify(videoId, status)
+        if (!verdict.accepted) {
             com.music.bitchord.data.TrackLog.w(
                 "BitChord",
-                "like: YouTube answered the $status call for $videoId but the row still says $refusal",
+                "like: YouTube answered the $status call for $videoId but the like did not take",
                 about = videoId,
             )
             return false
@@ -1242,7 +1224,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             if (status != LikeStatus.LIKE) {
                 dropFromLikedLists(videoId)
             } else {
-                prependLikedRow()
+                prependLikedRow(verdict.likedPage)
                 // Liked Music downloaded whole is a promise about a moving
                 // list: a track liked now belongs on the device now, not at
                 // the next scheduled pass. Adding to an ordinary playlist
@@ -1361,21 +1343,26 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * A fresh like lands on top without a refetch: one first-page read,
      * merged into the cache, the open Liked page and the library list.
      * Next library load would place it anyway; this just skips the wait.
+     *
+     * @param fresh rows already read back by
+     *   [com.music.bitchord.data.LikeVerification] when the write was checked —
+     *   the page that proved the like is the page to place it from, so this
+     *   only fetches when the verification had none to give.
      */
-    private suspend fun prependLikedRow() {
-        val fresh = YtMusicRepository.browseSongs(YtMusicRepository.LIKED_MUSIC)
+    private suspend fun prependLikedRow(fresh: List<Song>? = null) {
+        val rows = fresh ?: YtMusicRepository.browseSongs(YtMusicRepository.LIKED_MUSIC)
             .getOrNull()?.songs.orEmpty()
-        if (fresh.isEmpty()) return
-        LikedCache.mergeTop(listenerKey(), fresh)
+        if (rows.isEmpty()) return
+        LikedCache.mergeTop(listenerKey(), rows)
         _detailStack.value = _detailStack.value.map { page ->
             if (page.browseId != YtMusicRepository.LIKED_MUSIC) return@map page
             val songs = (page.songs as? UiState.Success)?.data.orEmpty()
             val known = songs.mapTo(HashSet()) { it.videoId }
-            page.copy(songs = UiState.Success(fresh.filter { known.add(it.videoId) } + songs))
+            page.copy(songs = UiState.Success(rows.filter { known.add(it.videoId) } + songs))
         }
         val library = (_library.value as? UiState.Success)?.data ?: return
         val knownLib = library.likedSongs.mapTo(HashSet()) { it.videoId }
-        val top = fresh.filter { knownLib.add(it.videoId) }
+        val top = rows.filter { knownLib.add(it.videoId) }
         if (top.isNotEmpty()) {
             _library.value = UiState.Success(library.copy(likedSongs = top + library.likedSongs))
         }

@@ -145,11 +145,23 @@ object RatingTarget {
                 // A catalogue row is not something YouTube can be asked to
                 // rate; only a video id can be, so only those are candidates.
                 .filterNot { isRowId(it.videoId) }
+            // The same acceptance rule the rest of the app matches a catalogue
+            // row to YouTube with — [bestOrSameArtist], not the stricter
+            // [TrackMatcher.ranked] alone. A Spotify or Apple row rarely agrees
+            // with a YouTube row on runtime or release, and the second chance
+            // is what finds its recording at all; leaving it out is how every
+            // like from those catalogues silently found nothing to write.
+            val best = TrackMatcher.bestOrSameArtist(songs, target)
             val ranked = TrackMatcher.ranked(songs, target)
-            // The catalogue track before its music video: the same recording,
-            // and the copy YouTube Music is likelier to file.
-            ranked.filterNot { it.isVideo }.forEach { out += it.videoId }
-            ranked.filter { it.isVideo }.forEach { out += it.videoId }
+            // Ranked answers, then the same-artist second chance that ranked
+            // vetoed. Both before the copy is filed, because which *copy* is
+            // preferred does not depend on how it was found: the catalogue
+            // track comes before its music video — the same recording, and the
+            // copy YouTube Music is likelier to file.
+            val pool = (ranked + listOfNotNull(best))
+                .distinctBy { it.videoId }
+            pool.filterNot { it.isVideo }.forEach { out += it.videoId }
+            pool.filter { it.isVideo }.forEach { out += it.videoId }
         }
         return out.take(MAX_CANDIDATES)
     }

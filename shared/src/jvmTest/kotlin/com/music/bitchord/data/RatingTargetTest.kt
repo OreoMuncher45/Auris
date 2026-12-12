@@ -278,6 +278,38 @@ class RatingTargetTest {
     }
 
     @Test
+    fun aRowWhoseRuntimeDisagreesStillHasARecording() = runBlocking {
+        // A catalogue row carries the store's runtime, and the upload YouTube
+        // Music files the same recording under can be much longer — a video
+        // edit, a extended mix, or simply a different master. Ranked matching
+        // refuses that on the runtime alone, and then there was nothing to
+        // write the rating against: this is what made the heart on a Spotify
+        // or Apple row do nothing at all. The same-artist, same-title second
+        // chance is what finds the recording, and playback's own matching uses
+        // it too.
+        val song = Song(
+            videoId = "${SPOTIFY_ROW_PREFIX}candidates-runtime",
+            title = "Shape of You",
+            artist = "Ed Sheeran",
+            thumbnailUrl = null,
+            durationText = "3:53",
+        )
+        val copy = Song(
+            videoId = "runtimeCopy01",
+            title = "Shape of You",
+            artist = "Ed Sheeran",
+            thumbnailUrl = null,
+            durationText = "5:53",
+        )
+
+        val candidates = RatingTarget.candidates(song) {
+            listOf(SearchResult.Track(copy))
+        }
+
+        assertEquals(listOf(copy.videoId), candidates)
+    }
+
+    @Test
     fun anAcceptedCopyReplacesTheOneThatWasRefused() {
         val row = "${SPOTIFY_ROW_PREFIX}accepted-copy"
         RatingTarget.remember(row, "refusedCopy1")
