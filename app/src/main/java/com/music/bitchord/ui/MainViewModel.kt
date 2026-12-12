@@ -1127,8 +1127,30 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         bumpRecordingRating(videoId)
         LikeState.set(videoId, status)
         viewModelScope.launch {
-            writeLike(videoId, status, previous)
+            if (!writeLikeWithRetry(videoId, status, previous)) {
+                LikeState.set(videoId, previous)
+            }
         }
+    }
+
+    /**
+     * [writeLike] with one quiet retry before the heart is put back.
+     *
+     * The connection and the session are both things that can fail once and
+     * work a moment later — and a like that lands two seconds late is a like
+     * that landed, where a heart that empties itself reads as the app having
+     * thrown the tap away. One retry, not a loop: a rating YouTube actually
+     * refuses is refused the second time too.
+     */
+    private suspend fun writeLikeWithRetry(
+        videoId: String,
+        status: LikeStatus,
+        previous: LikeStatus,
+        onAccepted: () -> Unit = {},
+    ): Boolean {
+        if (writeLike(videoId, status, previous, onAccepted)) return true
+        delay(LIKE_RETRY_DELAY_MS)
+        return writeLike(videoId, status, previous, onAccepted)
     }
 
     /**
@@ -1149,6 +1171,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     ): Boolean =
         YtMusicRepository.rate(videoId, status).fold(
             onSuccess = {
+                com.music.bitchord.data.TrackLog.d(
+                    "BitChord",
+                    "like: YouTube took $status for $videoId",
+                    about = videoId,
+                )
                 onAccepted()
                 // Liked Music is now out of date either way.
                 libraryStale = true
@@ -1174,7 +1201,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 true
             },
             onFailure = {
-                LikeState.set(videoId, previous)
+                com.music.bitchord.data.TrackLog.w(
+                    "BitChord",
+                    "like: YouTube refused $status for $videoId: ${it.message}; the heart goes back to $previous",
+                    about = videoId,
+                )
                 false
             },
         )
@@ -1413,20 +1444,31 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         LikeState.set(rowId, target)
         viewModelScope.launch(rowRatingJobs) {
             rowRatingLocks.getOrPut(rowId) { Mutex() }.withLock {
+                // Held off during sign-in validation — but waited out, not
+                // dropped. A tap made while a candidate account was being
+                // checked used to be discarded and the heart put back, which
+                // reads as the app refusing to keep a like.
+                credentialsInValidation.awaitSettled()
+                if (listenerKey() != listener) return@withLock
                 // No YouTube recording behind the row means nothing to rate,
                 // and nothing written: the confirmed rating stands.
                 val videoId = RatingTarget.resolve(song)
                 // Checked again after each suspension: the listener can change
                 // while the lookup or the request is out.
                 if (listenerKey() != listener) return@withLock
-                // Held off during sign-in validation: not sent, and settled
-                // below like any other unwritten tap.
-                val sendable = videoId != null && !credentialsInValidation.active
+                val sendable = videoId != null
+                if (!sendable) {
+                    com.music.bitchord.data.TrackLog.w(
+                        "BitChord",
+                        "like: no YouTube recording behind $rowId; the heart goes back to ${rowRatingBefore[rowId]}",
+                        about = rowId,
+                    )
+                }
                 val recordingVersion = if (sendable) bumpRecordingRating(videoId!!) else null
                 // Confirmed the moment YouTube accepts it, so a cancel during
                 // the housekeeping that follows settles to it, not to the
                 // pre-tap state.
-                val written = sendable && writeLike(videoId!!, target, likeStatusOf(videoId)) {
+                val written = sendable && writeLikeWithRetry(videoId!!, target, likeStatusOf(videoId)) {
                     rowRatingConfirmed[rowId] = target
                 }
                 if (listenerKey() != listener) return@withLock
@@ -1437,6 +1479,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 // was out: that later rating is the one the server kept.
                 if (written && videoId != null && recordingRatingVersion[videoId] == recordingVersion) {
                     LikeState.set(videoId, target)
+                }
+                if (!written && sendable) {
+                    com.music.bitchord.data.TrackLog.w(
+                        "BitChord",
+                        "like: YouTube did not take $target for $rowId (recording $videoId); the heart goes back",
+                        about = rowId,
+                    )
                 }
                 if (rowRatingVersion[rowId] == version) {
                     rowRatingVersion.remove(rowId)
@@ -6499,6 +6548,9 @@ private val FILL_IN_RETRIES_MS = longArrayOf(2_000L, 5_000L, 15_000L)
  * a page can never hang on it.
  */
 private const val INDEX_READY_WAIT_MS = 2_000L
+
+/** How long a rating waits before its one retry, so a flaky second lands. */
+private const val LIKE_RETRY_DELAY_MS = 1_200L
 
 /**
  * [attempt], then again after each of [waitsMs] while it answers null; null if

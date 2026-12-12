@@ -7,6 +7,14 @@ Vassista PR stack carried on top. Generated from the combined branch; not a rele
 
 ## This build — the 3.4 test draft
 
+- **A like stays liked.** A tap fills the heart at once, and the write behind it
+  now says so when it fails instead of quietly putting the heart back: one
+  quiet retry first (the connection and the session both fail once and work a
+  moment later), a warning in the log naming the song and YouTube's own reason
+  if it really was refused, and no more silent drop when a sign-in check is
+  running — the tap waits for it rather than being thrown away. The rating
+  map's updates are also atomic now, so a library sync landing on a background
+  thread can no longer overwrite a like made a moment before.
 - **The Storage page now shows where the space goes, and clearing it works.**
   It names the **downloaded music** — the `Music/Auris` folder, tens of gigabytes
   the app never mentioned before — the **song cache**, and the app's own caches
