@@ -11,6 +11,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -153,6 +154,59 @@ object UnreleasedTracker {
         withContext(Dispatchers.Default) { parseTab(body) }
     }
 
+    /**
+     * A whole tab, for searching rather than scrolling.
+     *
+     * The ordinary page is fifty rows because that is a screenful. A search
+     * is the one question that has to look at every row: the track somebody
+     * typed may sit ten thousand rows into a sheet, and answering "nothing"
+     * after the first page would be a lie. The API will serve the tab in one
+     * answer, and the parsed rows are kept for the next keystroke so the
+     * search does not fetch them again.
+     *
+     * Kept to one tab at a time: a tracker's rows are tens of megabytes
+     * parsed, and holding several would cost more memory than the rest of the
+     * app's screens together.
+     */
+    suspend fun allTracks(trackerId: String, gid: String): Result<List<UnreleasedTrack>> {
+        val key = "$trackerId|$gid"
+        wholeTab?.takeIf { it.first == key }?.let { return Result.success(it.second) }
+        return runCatching {
+            // The tracker's front page is the whole main tab, and the API
+            // serves it from cache in about a second — a tenth of the time
+            // the same rows take when asked for by gid. It is only the main
+            // tab, so its own `tab.gid` decides whether it answers this
+            // question or the gid request below has to.
+            val fast = client.get("$API/sh/$trackerId/").bodyAsText()
+            val (fastGid, fastTracks) = withContext(Dispatchers.Default) {
+                val root = json.parseToJsonElement(fast)
+                val id = ((root as? JsonObject)?.get("tab") as? JsonObject)?.string("gid")
+                id to parseTab(root).tracks
+            }
+            val tracks = if (fastGid == null || fastGid == gid) {
+                fastTracks
+            } else {
+                val body = client.get("$API/sh/$trackerId/gid/$gid") {
+                    parameter("limit", WHOLE_TAB_LIMIT)
+                    parameter("offset", 0)
+                }.bodyAsText()
+                withContext(Dispatchers.Default) { parseTab(body).tracks }
+            }
+            if (tracks.isNotEmpty()) wholeTab = key to tracks
+            tracks
+        }
+    }
+
+    /** The one whole tab already read, by tracker and tab. */
+    @Volatile
+    private var wholeTab: Pair<String, List<UnreleasedTrack>>? = null
+
+    /**
+     * How many rows one whole-tab read asks for. Larger than any tracker the
+     * directory currently lists; the API serves the rows it has.
+     */
+    private const val WHOLE_TAB_LIMIT = 50_000
+
     /** The API's answer to [body]: the tracker's tabs. */
     internal fun parseMeta(body: String): UnreleasedTrackerMeta {
         val root = json.parseToJsonElement(body) as? JsonObject ?: JsonObject(emptyMap())
@@ -175,13 +229,17 @@ object UnreleasedTracker {
     }
 
     /** The API's answer to [body]: one tab's rows. */
-    internal fun parseTab(body: String): UnreleasedTabPage {
-        val root = json.parseToJsonElement(body) as? JsonObject ?: JsonObject(emptyMap())
-        val trackerName = root.string("name").orEmpty()
-        val tabName = (root["tab"] as? JsonObject)?.string("name").orEmpty()
+    internal fun parseTab(body: String): UnreleasedTabPage =
+        parseTab(json.parseToJsonElement(body))
+
+    /** The API's answer to an already-parsed body: one tab's rows. */
+    internal fun parseTab(root: JsonElement): UnreleasedTabPage {
+        val page = root as? JsonObject ?: JsonObject(emptyMap())
+        val trackerName = page.string("name").orEmpty()
+        val tabName = (page["tab"] as? JsonObject)?.string("name").orEmpty()
         val tracks = mutableListOf<UnreleasedTrack>()
         // The usual shape: eras, each with its own rows.
-        (root["eras"] as? JsonArray).orEmpty().forEach { eraElement ->
+        (page["eras"] as? JsonArray).orEmpty().forEach { eraElement ->
             val era = eraElement as? JsonObject ?: return@forEach
             val eraName = era.string("name")
             val eraCover = era.string("cover_art")
@@ -192,7 +250,7 @@ object UnreleasedTracker {
         }
         // The other shape: the rows are flat, each carrying its own era.
         if (tracks.isEmpty()) {
-            (root["tracks"] as? JsonArray).orEmpty().forEach { trackElement ->
+            (page["tracks"] as? JsonArray).orEmpty().forEach { trackElement ->
                 val track = trackElement as? JsonObject ?: return@forEach
                 val eraName = track.string("era")
                 val eraCover = track.string("era_cover_art")
@@ -201,7 +259,7 @@ object UnreleasedTracker {
         }
         // The answer lists every tab of the tracker with the name it is
         // known by, which the metadata alone does not say.
-        val tabNames = (root["tabs"] as? JsonArray).orEmpty().mapNotNull { element ->
+        val tabNames = (page["tabs"] as? JsonArray).orEmpty().mapNotNull { element ->
             val tab = element as? JsonObject ?: return@mapNotNull null
             val slug = tab.string("slug") ?: return@mapNotNull null
             val name = tab.string("name") ?: return@mapNotNull null

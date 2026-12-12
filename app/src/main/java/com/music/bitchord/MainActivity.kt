@@ -6650,6 +6650,17 @@ private fun RootPage(
             // says otherwise, and then the pill is not offered at all.
             unreleased = if (unreleasedEnabled) unreleasedSearch else null,
             onUnreleasedArtistClick = { artist -> viewModel.openUnreleasedArtist(artist) },
+            onUnreleasedTrackClick = { songs, index ->
+                pageActions.playFrom(
+                    songs,
+                    index,
+                    QueueSource(
+                        context.getString(R.string.unreleased_tracks),
+                        PlaybackSourceType.BROWSE,
+                        "unreleased:search",
+                    ),
+                )
+            },
             // The same queue opening the Local Music folder and
             // tapping the row there would give.
             onLibrarySongClick = { songs, index ->
@@ -7979,13 +7990,15 @@ private fun RootOverlays(
     }
 
     // The artist's unreleased tracks, over whatever page asked for them.
-    // The tracker hosts no audio: a row's link opens the file where it is
-    // hosted, outside the app.
+    // A row whose tracker link names audio plays here like any other queue
+    // row; a row that only has a news link or a picture stays a link.
     if (unreleasedArtist != com.music.bitchord.data.unreleased.UnreleasedArtistState.Idle) {
         UnreleasedTracksOverlay(
             state = unreleasedArtist,
             onSelectTab = viewModel::selectUnreleasedTab,
             onLoadMore = viewModel::loadMoreUnreleasedTracks,
+            onQueryChange = viewModel::searchUnreleasedTab,
+            onPlayTracks = { songs, index -> tracks.play(songs, index) },
             onOpenLink = { url -> openUnreleasedLink(context, url) },
             onDismiss = viewModel::closeUnreleasedArtist,
         )

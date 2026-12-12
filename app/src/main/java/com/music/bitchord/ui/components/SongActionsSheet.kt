@@ -287,9 +287,10 @@ fun SongActionsSheet(
     }
     val liked = likeStatus == LikeStatus.LIKE
     val disliked = likeStatus == LikeStatus.DISLIKE
-    // A local file or a finished download has no YouTube identity behind it to
-    // rate, save, queue into a playlist, fetch again, or share a link for.
-    val isOffline = song.localUri != null
+    // A local file, a finished download, or a tracker row played from the URL
+    // the tracker links to has no YouTube identity behind it to rate, save,
+    // queue into a playlist, fetch again, or share a link for.
+    val isOffline = song.localUri != null || song.videoId.startsWith("http")
 
     val rows: @Composable ColumnScope.() -> Unit = {
         // Leads the list whenever it's available: which recording is playing

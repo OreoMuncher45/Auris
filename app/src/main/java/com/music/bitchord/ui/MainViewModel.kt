@@ -78,6 +78,7 @@ import com.music.bitchord.data.model.ShelfItem
 import com.music.bitchord.data.model.yourMixes
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.model.SongMenu
+import com.music.bitchord.data.model.songOrNull
 import com.music.bitchord.data.model.SubscriptionState
 import com.music.bitchord.data.model.UiState
 import com.music.bitchord.data.unreleased.UnreleasedArtist
@@ -85,6 +86,8 @@ import com.music.bitchord.data.unreleased.UnreleasedArtistState
 import com.music.bitchord.data.unreleased.UnreleasedDirectory
 import com.music.bitchord.data.unreleased.UnreleasedSearchState
 import com.music.bitchord.data.unreleased.UnreleasedTab
+import com.music.bitchord.data.unreleased.UnreleasedTrackHit
+import com.music.bitchord.data.unreleased.matches
 import com.music.bitchord.data.unreleased.UnreleasedTracker
 import com.music.bitchord.data.model.UserPlaylist
 import com.music.bitchord.data.model.SearchHistoryEntity
@@ -4081,10 +4084,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /**
      * The Unreleased section's answer to a search.
      *
-     * The directory is a list of the artists who have a tracker, and the
-     * query is matched against their names. No tracker is read here: they
-     * are megabytes each, and only an artist the listener picks is worth
-     * one.
+     * Two answers, from two places. The directory is a list of the artists
+     * who have a tracker, and the query is matched against their names. When
+     * the query reads like a track rather than an artist — "Hell Of A Life",
+     * which no artist is called — the trackers behind the matching artists
+     * are read too, and their rows are matched by title. That is the half
+     * that makes the section usable for finding a song rather than only its
+     * author.
+     *
+     * A whole tracker is megabytes, so the track half is bounded: at most
+     * [UNRELEASED_TRACKERS_SEARCHED] trackers, and only when the query is not
+     * simply an artist's exact name. The artist answer is published first, so
+     * an artist search stays as quick as it was.
      *
      * The answer follows the query as it is typed, so each keystroke
      * replaces the last answer rather than queueing behind it: the
@@ -4109,18 +4120,123 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             // A search that was superseded while the directory was being
             // fetched must not publish over the newer one.
             if (!isActive || generation != unreleasedSearchGeneration) return@launch
-            answer.fold(
-                onSuccess = { artists ->
-                    val rows = UnreleasedDirectory.search(artists, term)
-                    _unreleasedSearch.value = if (rows.isEmpty()) {
-                        UnreleasedSearchState.Error(text(R.string.unreleased_no_artist))
-                    } else {
-                        UnreleasedSearchState.Artists(rows)
-                    }
-                },
-                onFailure = { failure -> _unreleasedSearch.value = UnreleasedSearchState.Error(failure.friendly()) },
+            val all = answer.getOrElse { failure ->
+                _unreleasedSearch.value = UnreleasedSearchState.Error(failure.friendly())
+                return@launch
+            }
+            val named = UnreleasedDirectory.search(all, term)
+            // Whether this query is an artist's own name. Then its tracks
+            // are not what was asked for, and reading a ten-thousand-row
+            // sheet to find rows that contain the artist's name is waste.
+            val exactArtist = named.any {
+                UnreleasedDirectory.normalize(it.name) == UnreleasedDirectory.normalize(term)
+            }
+            val readsTracks = !exactArtist && (named.isEmpty() || term.any { it.isWhitespace() })
+            if (!readsTracks) {
+                _unreleasedSearch.value = if (named.isEmpty()) {
+                    UnreleasedSearchState.Error(text(R.string.unreleased_no_artist))
+                } else {
+                    UnreleasedSearchState.Results(artists = named)
+                }
+                return@launch
+            }
+            // Published before the trackers are read: the artists are already
+            // in hand, and leaving them off screen while a sheet downloads
+            // would make an artist search look slower than it is.
+            _unreleasedSearch.value = UnreleasedSearchState.Results(
+                artists = named,
+                searchingTracks = true,
             )
+            // A pause before the expensive half. Typing "Hell Of A Life" is
+            // four keystrokes, and only the last one needs a tracker.
+            delay(UNRELEASED_TRACK_SEARCH_DEBOUNCE_MS)
+            if (!isActive || generation != unreleasedSearchGeneration) return@launch
+            val inferred = readUnreleasedArtistNames(all, term)
+            if (!isActive || generation != unreleasedSearchGeneration) return@launch
+            val artists = (named + inferred).distinctBy { it.trackerId }
+            val hits = readUnreleasedTrackHits(artists, term, generation)
+            if (!isActive || generation != unreleasedSearchGeneration) return@launch
+            _unreleasedSearch.value = if (artists.isEmpty() && hits.isEmpty()) {
+                UnreleasedSearchState.Error(text(R.string.unreleased_no_match))
+            } else {
+                UnreleasedSearchState.Results(artists = artists, tracks = hits)
+            }
         }
+    }
+
+    /**
+     * The artists named by YouTube's own answer to [term].
+     *
+     * A track name is not an artist name: the directory cannot answer "hell
+     * of a life" because nobody is called that, but YouTube knows the song
+     * and the artist behind it. Asking it, then matching the artist against
+     * the directory, is how a track search reaches the right tracker without
+     * searching all six hundred.
+     */
+    private suspend fun readUnreleasedArtistNames(
+        all: List<UnreleasedArtist>,
+        term: String,
+    ): List<UnreleasedArtist> {
+        val rows = YtMusicRepository.search(term, SearchFilter.SONGS).getOrNull().orEmpty()
+        if (rows.isEmpty()) return emptyList()
+        val names = LinkedHashSet<String>()
+        rows.forEach { row ->
+            val song = row.songOrNull() ?: return@forEach
+            song.artist.split(ARTIST_SPLIT)
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .forEach {
+                    if (names.size < UNRELEASED_ARTISTS_FROM_YOUTUBE) names.add(it)
+                }
+        }
+        return names.mapNotNull { name -> UnreleasedDirectory.match(all, name) }
+    }
+
+    /**
+     * The rows in [artists]' trackers that match [term].
+     *
+     * Bounded twice: only the first [UNRELEASED_TRACKERS_SEARCHED] trackers
+     * with working links are read, and the answer stops at
+     * [UNRELEASED_TRACK_HITS]. A search is a question, not an archive, and a
+     * tracker's own order is the best rank it has.
+     */
+    private suspend fun readUnreleasedTrackHits(
+        artists: List<UnreleasedArtist>,
+        term: String,
+        generation: Int,
+    ): List<UnreleasedTrackHit> {
+        val candidates = artists
+            .filter { it.linksWork }
+            .sortedByDescending { it.best }
+            .distinctBy { it.trackerId }
+            .take(UNRELEASED_TRACKERS_SEARCHED)
+        val hits = mutableListOf<UnreleasedTrackHit>()
+        for (artist in candidates) {
+            if (hits.size >= UNRELEASED_TRACK_HITS) break
+            if (!currentCoroutineContext().isActive || generation != unreleasedSearchGeneration) break
+            val meta = UnreleasedTracker.meta(artist.trackerId).getOrNull() ?: continue
+            val tab = meta.unreleasedTab ?: continue
+            val rows = UnreleasedTracker.allTracks(artist.trackerId, tab.gid).getOrElse { failure ->
+                com.music.bitchord.data.TrackLog.w(
+                    "BitChord",
+                    "unreleased: search in ${artist.name} failed: ${failure.message}",
+                    about = artist.trackerId,
+                )
+                continue
+            }
+            if (!currentCoroutineContext().isActive || generation != unreleasedSearchGeneration) break
+            rows.asSequence()
+                .filter { it.matches(term) }
+                .take(UNRELEASED_TRACK_HITS - hits.size)
+                .forEach { track ->
+                    hits += UnreleasedTrackHit(
+                        artist = artist,
+                        trackerName = meta.name,
+                        track = track,
+                    )
+                }
+        }
+        return hits
     }
 
     /** Opens an artist's unreleased tracks, from the search section. */
@@ -4194,7 +4310,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val current = _unreleasedArtist.value as? UnreleasedArtistState.Tracks ?: return
         if (current.selected == tab) return
         viewModelScope.launch {
-            _unreleasedArtist.value = current.copy(selected = tab, rows = emptyList(), loadingMore = true)
+            _unreleasedArtist.value = current.copy(
+                selected = tab,
+                rows = emptyList(),
+                loadingMore = true,
+                // A search belongs to the tab it was made in. The whole-tab
+                // cache is the tracker's, not this tab's, and carrying either
+                // over would filter the new tab by an old answer.
+                query = "",
+                allRows = null,
+                loadingAll = false,
+            )
             val answer = UnreleasedTracker.tab(current.artist.trackerId, tab.gid, limit = UNRELEASED_PAGE)
             if (!isActive) return@launch
             // The artist may have been closed, or another tab chosen, while
@@ -4262,6 +4388,47 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** Closes the artist that is open. */
     fun closeUnreleasedArtist() {
         _unreleasedArtist.value = UnreleasedArtistState.Idle
+    }
+
+    /**
+     * The search field inside the open tracker's card.
+     *
+     * The first non-blank query reads the whole tab, because the row the
+     * listener is looking for may be thousands of rows past the page that is
+     * on screen. Until it arrives the loaded pages are filtered, so the field
+     * answers immediately and fills in as the rest of the sheet lands.
+     */
+    fun searchUnreleasedTab(query: String) {
+        val current = _unreleasedArtist.value as? UnreleasedArtistState.Tracks ?: return
+        val loading = current.allRows == null && current.loadingAll
+        _unreleasedArtist.value = current.copy(
+            query = query,
+            loadingAll = loading || (query.isNotBlank() && current.allRows == null),
+        )
+        if (query.isBlank() || current.allRows != null || current.loadingAll) return
+        val artist = current.artist
+        val tab = current.selected
+        viewModelScope.launch {
+            val answer = UnreleasedTracker.allTracks(artist.trackerId, tab.gid)
+            if (!isActive) return@launch
+            val still = _unreleasedArtist.value as? UnreleasedArtistState.Tracks ?: return@launch
+            // Another tab or another artist has replaced this one while the
+            // sheet was on its way.
+            if (still.selected != tab || still.artist.trackerId != artist.trackerId) return@launch
+            answer.fold(
+                onSuccess = { rows ->
+                    _unreleasedArtist.value = still.copy(allRows = rows, loadingAll = false)
+                },
+                onFailure = { failure ->
+                    _unreleasedArtist.value = still.copy(loadingAll = false)
+                    com.music.bitchord.data.TrackLog.w(
+                        "BitChord",
+                        "unreleased: whole tab of ${tab.slug} failed: ${failure.message}",
+                        about = artist.trackerId,
+                    )
+                },
+            )
+        }
     }
 
     /**
@@ -6877,6 +7044,21 @@ private const val FLOW_MOOD_PLAYLISTS = 4
 
 /** How many rows of a tracker one page holds. */
 private const val UNRELEASED_PAGE = 50
+
+/** How long the unreleased search waits for typing to stop before reading a tracker. */
+private const val UNRELEASED_TRACK_SEARCH_DEBOUNCE_MS = 400L
+
+/** How many trackers one unreleased track search may read. */
+private const val UNRELEASED_TRACKERS_SEARCHED = 2
+
+/** How many rows one unreleased track search keeps. */
+private const val UNRELEASED_TRACK_HITS = 40
+
+/** How many artist names YouTube's answer may contribute to a track search. */
+private const val UNRELEASED_ARTISTS_FROM_YOUTUBE = 5
+
+/** The separators a collaboration's credit uses; see [com.music.bitchord.data.sources.TrackMatcher]. */
+private val ARTIST_SPLIT = Regex("""\s*(?:[,&/;]|\band\b|\bfeat\.?\b|\bft\.?\b|\bwith\b)\s*""")
 
 /** How many songs are taken from each of those playlists. */
 private const val FLOW_MOOD_PLAYLIST_SONGS = 60

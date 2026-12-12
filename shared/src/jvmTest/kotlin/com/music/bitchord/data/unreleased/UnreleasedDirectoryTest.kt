@@ -116,4 +116,12 @@ class UnreleasedDirectoryTest {
 
         assertEquals("franktracker.net", frank?.trackerId)
     }
+
+    @Test
+    fun aDirectoryNoteIsNotPartOfTheArtistsName() {
+        assertEquals("Kanye West", UnreleasedDirectory.displayName("Kanye West (yetracker.net)"))
+        assertEquals("Pusha T", UnreleasedDirectory.displayName("Pusha T [Alt #3]"))
+        assertEquals("Frank Ocean", UnreleasedDirectory.displayName("Frank Ocean"))
+        assertEquals("Death Grips", UnreleasedDirectory.displayName("Death Grips [Alt]"))
+    }
 }

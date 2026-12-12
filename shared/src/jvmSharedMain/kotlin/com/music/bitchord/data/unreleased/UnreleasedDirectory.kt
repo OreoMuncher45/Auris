@@ -147,6 +147,20 @@ object UnreleasedDirectory {
         "$ASSET_BASE/${artist.name.lowercase().filter { it.isLetterOrDigit() }}.webp"
 
     /**
+     * The artist's name as a person writes it, without the tracker notes the
+     * directory hangs off it.
+     *
+     * The directory disambiguates alternative trackers as "Pusha T [Alt #3]"
+     * and "Kanye West (yetracker.net)". A track played from one of those
+     * trackers belongs to "Pusha T" and "Kanye West" in the player, not to a
+     * sheet's filename.
+     */
+    fun displayName(name: String): String =
+        name.replace(Regex("""[(\[{][^)\]}]*[)\]}]"""), " ")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+
+    /**
      * The directory's rows, parsed.
      *
      * The file is CSV with a header: name, the tracker id, who keeps it,

@@ -20,9 +20,11 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -30,19 +32,25 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import com.music.bitchord.R
+import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.unreleased.UnreleasedArtistState
+import com.music.bitchord.data.unreleased.UnreleasedDirectory
 import com.music.bitchord.data.unreleased.UnreleasedTab
 import com.music.bitchord.data.unreleased.UnreleasedTrack
+import com.music.bitchord.data.unreleased.toSong
 import com.music.bitchord.ui.components.MessageState
 import com.music.bitchord.ui.components.PAGE_GUTTER
 import com.music.bitchord.ui.components.SCRIM_COLOR
@@ -55,19 +63,25 @@ import com.music.bitchord.ui.components.menu.LocalMenuInteractive
  * The artist's unreleased tracks, over the page that asked for them.
  *
  * A tracker is a sheet of rows, not a list of songs: a track here has a
- * title, some credits, a date, a length, a quality note and a link to a
- * file hosted somewhere else. There is nothing to play — the audio is not
- * in the tracker, and the app does not pull it down — so a link is opened
- * outside, where the file is.
+ * title, some credits, a date, a length, a quality note and a link to a file
+ * hosted somewhere else. Most rows link to pillows.su, whose file URL the app
+ * can hand to the player, so those rows play here exactly like any other
+ * queue row — same player, same queue, same cache. A row whose only links are
+ * a news article or a picture has no audio behind it and stays a link.
  *
- * Drawn through the root's dialog host, so it sits over everything else
- * the app is showing, the player included.
+ * The card has its own search because the tab can hold ten thousand rows: the
+ * first query reads the whole tab, and the rows are filtered as it arrives.
+ *
+ * Drawn through the root's dialog host, so it sits over everything else the
+ * app is showing, the player included.
  */
 @Composable
 fun UnreleasedTracksOverlay(
     state: UnreleasedArtistState,
     onSelectTab: (UnreleasedTab) -> Unit,
     onLoadMore: () -> Unit,
+    onQueryChange: (String) -> Unit,
+    onPlayTracks: (List<Song>, Int) -> Unit,
     onOpenLink: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -78,6 +92,8 @@ fun UnreleasedTracksOverlay(
                 state = state,
                 onSelectTab = onSelectTab,
                 onLoadMore = onLoadMore,
+                onQueryChange = onQueryChange,
+                onPlayTracks = onPlayTracks,
                 onOpenLink = onOpenLink,
                 onDismiss = onDismiss,
             )
@@ -88,6 +104,8 @@ fun UnreleasedTracksOverlay(
         state = state,
         onSelectTab = onSelectTab,
         onLoadMore = onLoadMore,
+        onQueryChange = onQueryChange,
+        onPlayTracks = onPlayTracks,
         onOpenLink = onOpenLink,
         onDismiss = onDismiss,
     )
@@ -99,6 +117,8 @@ private fun UnreleasedTracksCard(
     state: UnreleasedArtistState,
     onSelectTab: (UnreleasedTab) -> Unit,
     onLoadMore: () -> Unit,
+    onQueryChange: (String) -> Unit,
+    onPlayTracks: (List<Song>, Int) -> Unit,
     onOpenLink: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -155,6 +175,8 @@ private fun UnreleasedTracksCard(
                     state = state,
                     onSelectTab = onSelectTab,
                     onLoadMore = onLoadMore,
+                    onQueryChange = onQueryChange,
+                    onPlayTracks = onPlayTracks,
                     onOpenLink = onOpenLink,
                     onDismiss = onDismiss,
                 )
@@ -210,12 +232,14 @@ private fun UnreleasedTracksList(
     state: UnreleasedArtistState.Tracks,
     onSelectTab: (UnreleasedTab) -> Unit,
     onLoadMore: () -> Unit,
+    onQueryChange: (String) -> Unit,
+    onPlayTracks: (List<Song>, Int) -> Unit,
     onOpenLink: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
     Column(Modifier.fillMaxSize()) {
         UnreleasedTracksHeader(
-            title = state.artist.name,
+            title = UnreleasedDirectory.displayName(state.artist.name),
             subtitle = state.trackerName,
             onDismiss = onDismiss,
         )
@@ -227,16 +251,63 @@ private fun UnreleasedTracksList(
                 onSelect = onSelectTab,
             )
         }
-        if (state.rows.isEmpty() && !state.loadingMore) {
+        TextField(
+            value = state.query,
+            onValueChange = onQueryChange,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = PAGE_GUTTER, vertical = 4.dp),
+            placeholder = {
+                Text(
+                    text = stringResource(R.string.unreleased_search_tracks_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            textStyle = MaterialTheme.typography.bodyMedium,
+            shape = RoundedCornerShape(12.dp),
+            colors = TextFieldDefaults.colors(
+                focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                focusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent,
+                unfocusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent,
+            ),
+        )
+        val rows = state.visibleRows
+        // The playable rows, in the order the card draws them. A row without
+        // audio is still a row; it just has nothing to start.
+        val playable = rows.mapNotNull { track ->
+            track.toSong(state.artistName)?.let { song -> track to song }
+        }
+        if (rows.isEmpty() && !state.loadingMore && !state.loadingAll) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                MessageState(stringResource(R.string.unreleased_no_tracks))
+                MessageState(
+                    stringResource(
+                        if (state.query.isBlank()) {
+                            R.string.unreleased_no_tracks
+                        } else {
+                            R.string.unreleased_no_track_match
+                        },
+                    ),
+                )
             }
             return@Column
         }
         LazyColumn(Modifier.weight(1f)) {
-            itemsIndexed(state.rows, key = { index, row -> "$index:${row.title}" }) { index, track ->
-                UnreleasedTrackRow(track = track, onOpenLink = onOpenLink)
-                if (index < state.rows.lastIndex) {
+            itemsIndexed(
+                rows,
+                key = { index, row -> "$index:${row.title}" },
+            ) { index, track ->
+                val playIndex = playable.indexOfFirst { it.first === track }
+                UnreleasedTrackRow(
+                    track = track,
+                    onPlay = playIndex.takeIf { it >= 0 }?.let { at ->
+                        { onPlayTracks(playable.map { it.second }, at) }
+                    },
+                    onOpenLink = onOpenLink,
+                )
+                if (index < rows.lastIndex) {
                     HorizontalDivider(
                         modifier = Modifier.padding(start = PAGE_GUTTER),
                         thickness = 0.5.dp,
@@ -244,29 +315,53 @@ private fun UnreleasedTracksList(
                     )
                 }
             }
-            if (state.loadingMore) {
-                item(key = "unreleased:loading-more") {
-                    Box(
+            if (state.loadingAll && state.query.isNotBlank()) {
+                item(key = "unreleased:loading-all") {
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 18.dp),
-                        contentAlignment = Alignment.Center,
+                            .padding(vertical = 12.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            text = stringResource(R.string.unreleased_reading_tab),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                 }
-            } else if (state.hasMore) {
-                // The next page is asked for when the end of the list is
-                // reached, the way the search results ask for theirs.
-                item(key = "unreleased:more") {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 18.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        TextButton(onClick = onLoadMore) {
-                            Text(stringResource(R.string.unreleased_load_more))
+            }
+            // Paging belongs to browsing. A search has already read the whole
+            // tab, and "Load more" under a filtered list would add rows the
+            // filter had not seen.
+            if (state.query.isBlank()) {
+                if (state.loadingMore) {
+                    item(key = "unreleased:loading-more") {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 18.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
+                        }
+                    }
+                } else if (state.hasMore) {
+                    // The next page is asked for when the end of the list is
+                    // reached, the way the search results ask for theirs.
+                    item(key = "unreleased:more") {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 18.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            TextButton(onClick = onLoadMore) {
+                                Text(stringResource(R.string.unreleased_load_more))
+                            }
                         }
                     }
                 }
@@ -318,18 +413,24 @@ private fun UnreleasedTabRow(
 /**
  * One track of a tracker.
  *
- * Everything the sheet says about it, and nothing it does not: a row with
- * no link is still a row, because a track that exists but has no file out
- * is exactly what an unreleased catalogue is made of.
+ * Everything the sheet says about it, and nothing it does not: a row with no
+ * link is still a row, because a track that exists but has no file out is
+ * exactly what an unreleased catalogue is made of. [onPlay] is null when the
+ * row's links are not audio, which is when the row is a reference rather than
+ * a song.
  */
 @Composable
 private fun UnreleasedTrackRow(
     track: UnreleasedTrack,
+    onPlay: (() -> Unit)?,
     onOpenLink: (String) -> Unit,
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .let { row ->
+                if (onPlay != null) row.clickable(onClick = onPlay) else row
+            }
             .padding(horizontal = PAGE_GUTTER, vertical = 10.dp),
         verticalAlignment = Alignment.Top,
     ) {
@@ -407,6 +508,15 @@ private fun UnreleasedTrackRow(
                         }
                     }
                 }
+            }
+        }
+        if (onPlay != null) {
+            IconButton(onClick = onPlay) {
+                Icon(
+                    imageVector = Icons.Rounded.PlayArrow,
+                    contentDescription = stringResource(R.string.play),
+                    tint = MaterialTheme.colorScheme.onSurface,
+                )
             }
         }
     }
