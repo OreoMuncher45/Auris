@@ -1707,4 +1707,16 @@
     <string name="player_backdrop_overlay_help">Lays a dark or bright wash over the blurred backdrop so the buttons stay readable. Off shows the blur as it is.</string>
     <string name="scrobbling_footer">再生した曲をListenBrainzにスクロブルします。</string>
     <string name="scrobbling_paused_footer">ListenBrainzは今回のリリースでは一時停止しており、後日再開されます。既存の連携は保存されたままです。</string>
+    <string name="storage_downloaded_music">Downloaded music</string>
+    <string name="storage_downloaded_music_subtitle">Saved in the Music/Auris folder</string>
+    <string name="storage_song_cache">Song cache</string>
+    <string name="storage_song_cache_subtitle">Streamed songs kept for offline playback</string>
+    <string name="storage_app_cache">App cache</string>
+    <string name="storage_app_cache_subtitle">Artwork %1$s · clips %2$s · extensions %3$s</string>
+    <string name="storage_size_unknown">Not counted</string>
+    <string name="clear_all_cache">Clear all cache</string>
+    <string name="clear_all_cache_subtitle">Song cache, artwork, clips and more</string>
+    <string name="clear_all_cache_title">Clear all cache?</string>
+    <string name="clear_all_cache_warning">The song cache, artwork, canvas clips, extension files and shared exports will be deleted. They refill as you use the app; nothing you downloaded is touched.</string>
+    <string name="cache_cleared">Cache cleared</string>
 </resources>

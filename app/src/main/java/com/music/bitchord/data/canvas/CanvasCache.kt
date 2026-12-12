@@ -52,6 +52,16 @@ object CanvasCache {
     }
 
     /**
+     * Empties the clip cache. The clips refill on the next loop of the next
+     * track; nothing here is worth keeping, which is why the Storage page's
+     * clear includes it.
+     */
+    fun clear() {
+        if (!this::cache.isInitialized) return
+        runCatching { cache.keys.toList().forEach { cache.removeResource(it) } }
+    }
+
+    /**
      * [upstream] wrapped so a clip already on disk never touches the
      * network again — see the class doc for why that is the whole point.
      * A cache write that fails (full disk, evicted mid-write) drops back to

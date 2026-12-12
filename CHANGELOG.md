@@ -7,6 +7,20 @@ Vassista PR stack carried on top. Generated from the combined branch; not a rele
 
 ## This build — the 3.4 test draft
 
+- **The Storage page now shows where the space goes, and clearing it works.**
+  It names the **downloaded music** — the `Music/Auris` folder, tens of gigabytes
+  the app never mentioned before — the **song cache**, and the app's own caches
+  (artwork, canvas clips, extension files). A single **Clear all cache** empties
+  all of it: song cache, artwork, clips, extension files, share exports and the
+  loose temp files a killed download leaves behind. Downloads are never touched.
+- **The song cache no longer reads as a system cache that will not clear.** The
+  build that moved the song cache out of the system's cacheable folder did it
+  with a rename, and a rename carries the folder's system marks with it: Android
+  kept counting the whole cache towards the app's **Cache** figure, and its own
+  "Clear cache" could not touch a byte of it, so the number looked like a cache
+  that rebuilt itself instantly. That stale cache is now re-homed once into a
+  folder carrying the app's own marks, so the system figure and reality agree
+  and clearing it sticks.
 - **One save, on every catalogue.** Apple Music and Spotify album and playlist
   pages now carry the same **+** the YouTube pages do. Saving one puts its card
   in **Library → Playlists** or **Library → Albums** straight away — no download,

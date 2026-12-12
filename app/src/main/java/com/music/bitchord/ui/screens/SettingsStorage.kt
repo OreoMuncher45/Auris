@@ -12,8 +12,11 @@ import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.ProcessLifecycleOwner
@@ -22,7 +25,9 @@ import androidx.lifecycle.lifecycleScope
 import coil3.SingletonImageLoader
 import com.music.bitchord.R
 import com.music.bitchord.data.LocalMediaRepository
+import com.music.bitchord.data.StorageUsage
 import com.music.bitchord.data.settings.AppSettings
+import com.music.bitchord.ui.components.ConfirmationAlert
 import java.io.IOException
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -43,8 +48,63 @@ internal fun StorageSettings(
     val filterNonMusicAudio by AppSettings.filterNonMusicAudio.collectAsStateWithLifecycle()
     val localMusicFolderUri by AppSettings.localMusicFolderUri.collectAsStateWithLifecycle()
     val clearScope = rememberCoroutineScope()
+    var confirmClearAll by remember { mutableStateOf(false) }
+    var usageRefresh by remember { mutableStateOf(0) }
     SearchableSettingsGroup(search, SettingsCategory.STORAGE) {
-        val cacheUnlimited = cacheLimitBytes == AppSettings.UNLIMITED_CACHE_LIMIT_BYTES
+        // What the app is holding, before the controls that move any of it.
+        // Two of these figures were nowhere in the app before: the song cache
+        // is the one the system calls "Cache" and that clearing never seemed to
+        // empty, and the downloads are tens of gigabytes the app never
+        // mentioned at all. [usageRefresh] is bumped after a clear so the rows
+        // drop to what is actually left.
+        val breakdown by produceState<StorageUsage.CacheBreakdown?>(null, usageRefresh) {
+            value = StorageUsage.cacheBreakdown(context)
+        }
+        val downloads by produceState<Long?>(null, usageRefresh) {
+            value = StorageUsage.downloadsBytes(context)
+        }
+        val downloadsTitle = stringResource(R.string.storage_downloaded_music)
+        row(downloadsTitle, "download", "music", "offline", "files") {
+            SettingsRow(
+                icon = Icons.Rounded.LibraryMusic,
+                title = downloadsTitle,
+                subtitle = stringResource(R.string.storage_downloaded_music_subtitle),
+                value = downloads?.let(::formatBytes) ?: stringResource(R.string.storage_size_unknown),
+            )
+        }
+        val songCacheRowTitle = stringResource(R.string.storage_song_cache)
+        row(songCacheRowTitle, "cache", "offline", "stream") {
+            SettingsRow(
+                icon = Icons.Rounded.Storage,
+                title = songCacheRowTitle,
+                subtitle = stringResource(R.string.storage_song_cache_subtitle),
+                value = breakdown?.let { formatBytes(it.songCache) },
+            )
+        }
+        val appCacheRowTitle = stringResource(R.string.storage_app_cache)
+        row(appCacheRowTitle, "cache", "artwork", "clips", "extensions") {
+            SettingsRow(
+                icon = Icons.Rounded.Cached,
+                title = appCacheRowTitle,
+                subtitle = stringResource(
+                    R.string.storage_app_cache_subtitle,
+                    breakdown?.let { formatBytes(it.imageCache) } ?: "—",
+                    breakdown?.let { formatBytes(it.canvasClips) } ?: "—",
+                    breakdown?.let { formatBytes(it.extensionFiles) } ?: "—",
+                ),
+                value = breakdown?.let { formatBytes(it.total) },
+            )
+        }
+        val clearAllTitle = stringResource(R.string.clear_all_cache)
+        row(clearAllTitle, "cache", "free space", "storage") {
+            SettingsRow(
+                icon = Icons.Rounded.DeleteSweep,
+                title = clearAllTitle,
+                subtitle = stringResource(R.string.clear_all_cache_subtitle),
+                onClick = { confirmClearAll = true },
+            )
+        }
+        val cacheUnlimited = AppSettings.UNLIMITED_CACHE_LIMIT_BYTES == cacheLimitBytes
         // The slider's last stop, one step past the largest fixed size, is
         // "Unlimited" — see [AppSettings.setAudioCacheLimitBytes].
         val cacheLimitMb = if (cacheUnlimited) CACHE_UNLIMITED_STOP_MB else (cacheLimitBytes / (1024 * 1024)).toInt()
@@ -182,6 +242,22 @@ internal fun StorageSettings(
             )
         }
     }
+    if (confirmClearAll) {
+        ConfirmationAlert(
+            title = stringResource(R.string.clear_all_cache_title),
+            description = stringResource(R.string.clear_all_cache_warning),
+            confirmLabel = stringResource(R.string.clear),
+            onConfirm = {
+                confirmClearAll = false
+                clearScope.launch {
+                    StorageUsage.clearEverything(context)
+                    usageRefresh++
+                    Toast.makeText(context, context.getString(R.string.cache_cleared), Toast.LENGTH_SHORT).show()
+                }
+            },
+            onDismiss = { confirmClearAll = false },
+        )
+    }
 }
 
 /** Above this, the cache limit slider's subtitle warns rather than reassures. */
@@ -198,4 +274,12 @@ private fun formatCacheSize(mb: Int): String {
     if (mb < 1024) return "$mb MB"
     val gb = mb / 1024f
     return if (gb == gb.toInt().toFloat()) "${gb.toInt()} GB" else "%.1f GB".format(Locale.ROOT, gb)
+}
+
+/** The same idea for a byte count: "480 MB", "5.66 GB", "12 KB". */
+private fun formatBytes(bytes: Long): String = when {
+    bytes < 1024 -> "$bytes B"
+    bytes < 1024L * 1024 -> "${(bytes / 1024.0).roundToInt()} KB"
+    bytes < 1024L * 1024 * 1024 -> "${(bytes / (1024.0 * 1024)).roundToInt()} MB"
+    else -> "%.2f GB".format(Locale.ROOT, bytes / (1024.0 * 1024 * 1024))
 }

@@ -337,12 +337,16 @@ object AudioCache {
      * [SimpleCache] still copes with files disappearing underneath it by
      * dropping the spans that named them.
      */
+    /** Where the song cache lives, for the Storage page's size read. */
+    fun cacheDirectory(context: Context): File = File(context.noBackupFilesDir, CACHE_DIR_NAME)
+
     fun init(context: Context) {
         appContext = context.applicationContext
         evictor.maxBytes = AppSettings.audioCacheLimitBytes.value
-        val dir = File(context.noBackupFilesDir, CACHE_DIR_NAME)
+        val dir = cacheDirectory(context)
         val databaseProvider = StandaloneDatabaseProvider(context)
         migrateFromCacheDir(File(context.cacheDir, LEGACY_CACHE_DIR_NAME), dir, databaseProvider)
+        reHomeInheritedCache(context, dir, databaseProvider)
         cache = SimpleCache(dir, evictor, databaseProvider)
         // Builds before album/explicit/video-aware and credit-aware matching
         // may have cached a completely different recording under a YouTube
@@ -401,6 +405,49 @@ object AudioCache {
         }
         runCatching { SimpleCache.delete(legacy, databaseProvider) }
             .onFailure { legacy.deleteRecursively() }
+    }
+
+    /**
+     * Repairs a song cache that a rename left still marked as the system's.
+     *
+     * [migrateFromCacheDir] moves the directory with a rename, and a rename
+     * carries the inode and its marks with it: the directory that used to be
+     * `cacheDir/audio` keeps the GID, the setgid bit and the project id the
+     * platform stamped on the cache directory. Android attributes a folder by
+     * those marks, not by where it lives now, so every byte here — the songs
+     * moved and every one written since, because the setgid bit passes the
+     * cache GID on to new files — still counts towards the app's **Cache**
+     * figure. The system's own "Clear cache" only empties `cacheDir` and
+     * cannot touch any of it, so the number reads as a cache that clears
+     * nothing and never goes away, which is exactly the "6 GB cache that comes
+     * straight back" report.
+     *
+     * The marks can't be rewritten from here (a project id needs an ioctl the
+     * platform doesn't expose), but a fresh inode gets the app's own marks from
+     * the directory it is created in. So the inherited directory is dropped
+     * whole and the cache refills in one that belongs to the app's data. This
+     * runs at most once: the replacement directory no longer carries the cache
+     * GID, so the check below finds nothing to do on the next launch.
+     */
+    private fun reHomeInheritedCache(context: Context, dir: File, databaseProvider: StandaloneDatabaseProvider) {
+        val state = context.getSharedPreferences(CACHE_STATE_PREFS, Context.MODE_PRIVATE)
+        if (state.getBoolean(KEY_CACHE_REHOMED, false)) return
+        // The two GIDs have to differ for the marks to mean anything at all; on
+        // a device whose cache shares the app's GID the system never counted
+        // this cache separately and there is nothing to repair.
+        val inherited = dir.isDirectory && runCatching {
+            val appGid = android.system.Os.stat(context.noBackupFilesDir.path).st_gid
+            val cacheGid = android.system.Os.stat(context.cacheDir.path).st_gid
+            appGid != cacheGid && android.system.Os.stat(dir.path).st_gid == cacheGid
+        }.getOrDefault(false)
+        if (inherited) {
+            runCatching { SimpleCache.delete(dir, databaseProvider) }
+                .onFailure { dir.deleteRecursively() }
+            TrackLog.d(TAG, "re-homed a song cache still marked as system cache; it refills in the app's own folder")
+        }
+        // Once, whatever the answer: a false negative leaves the cache where it
+        // is, and a false positive must never delete it on the next launch too.
+        state.edit().putBoolean(KEY_CACHE_REHOMED, true).apply()
     }
 
     /** Drops everything on disk. The listener asked; no grace period. */
@@ -1455,6 +1502,9 @@ object AudioCache {
 
     private const val KEY_MATCHING_SCHEMA = "matching_schema"
     private const val MATCHING_SCHEMA = 3
+
+    /** Set once the inherited song cache has been re-homed — see [reHomeInheritedCache]. */
+    private const val KEY_CACHE_REHOMED = "cache_rehomed_v1"
 
     /**
      * Versioned substitute bucket.
