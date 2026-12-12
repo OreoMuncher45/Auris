@@ -72,6 +72,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.NewReleases
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Sort
 import androidx.compose.material.icons.rounded.Star
@@ -318,6 +319,13 @@ fun DetailScreen(
      * same op works from the player's artist menu later.
      */
     onHideArtist: (() -> Unit)? = null,
+    /**
+     * Opens the artist's unreleased tracks, from the public tracker
+     * directory. Null unless the listener has turned the Unreleased section
+     * on in the settings — the item is not there at all when the feature is
+     * off, rather than there and refusing.
+     */
+    onUnreleasedTracks: (() -> Unit)? = null,
     /**
      * Saves this release to the account's library, or takes it out —
      * [DetailPage.library] says which way round. Null hides the control
@@ -624,6 +632,7 @@ fun DetailScreen(
                                         AppSettings.toggleArtistAi(page.browseId, page.title)
                                     },
                                     onHideArtist = onHideArtist,
+                                    onUnreleasedTracks = onUnreleasedTracks,
                                     close = close,
                                 )
                             }
@@ -1914,9 +1923,9 @@ internal fun ArtistMetaRow(
 
 /**
  * The artist page's overflow rows, in the order Albums, Singles & EPs, the AI
- * mark and Hide. One composable for the root's shared menu host and the
- * interaction tests alike, so the tests exercise the real rows and callbacks.
- * Each row closes the menu before it acts.
+ * mark, the artist's unreleased tracks and Hide. One composable for the root's
+ * shared menu host and the interaction tests alike, so the tests exercise the
+ * real rows and callbacks. Each row closes the menu before it acts.
  */
 @Composable
 internal fun ColumnScope.ArtistOverflowRows(
@@ -1926,6 +1935,8 @@ internal fun ColumnScope.ArtistOverflowRows(
     onOpenShelf: (HomeShelf) -> Unit,
     onToggleAiArtist: () -> Unit,
     onHideArtist: (() -> Unit)?,
+    /** Null when the Unreleased section is off; then the item is not shown. */
+    onUnreleasedTracks: (() -> Unit)? = null,
     close: () -> Unit,
 ) {
     val ink = MaterialTheme.colorScheme.onSurface
@@ -1948,6 +1959,16 @@ internal fun ColumnScope.ArtistOverflowRows(
     ) {
         close()
         onToggleAiArtist()
+    }
+    onUnreleasedTracks?.let { unreleased ->
+        MenuRow(
+            icon = Icons.Rounded.NewReleases,
+            label = stringResource(R.string.unreleased_tracks),
+            ink = ink,
+        ) {
+            close()
+            unreleased()
+        }
     }
     onHideArtist?.let { hide ->
         MenuRow(icon = Icons.Rounded.VisibilityOff, label = stringResource(R.string.hide_artist), ink = ink) {

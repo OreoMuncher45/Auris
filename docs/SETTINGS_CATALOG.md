@@ -109,6 +109,7 @@ at once.
 - [x] `home_library.sort` — Show-all order
 - [x] `home_library.blocked_artists` — Blocked artists
 - [x] `home_library.block_ai_music` — Block AI music
+- [x] `home_library.unreleased_search` — Unreleased music
 
 ### Podcasts
 - [x] `podcasts.enabled` — Podcasts

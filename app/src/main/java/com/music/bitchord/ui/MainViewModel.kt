@@ -80,6 +80,12 @@ import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.model.SongMenu
 import com.music.bitchord.data.model.SubscriptionState
 import com.music.bitchord.data.model.UiState
+import com.music.bitchord.data.unreleased.UnreleasedArtist
+import com.music.bitchord.data.unreleased.UnreleasedArtistState
+import com.music.bitchord.data.unreleased.UnreleasedDirectory
+import com.music.bitchord.data.unreleased.UnreleasedSearchState
+import com.music.bitchord.data.unreleased.UnreleasedTab
+import com.music.bitchord.data.unreleased.UnreleasedTracker
 import com.music.bitchord.data.model.UserPlaylist
 import com.music.bitchord.data.model.SearchHistoryEntity
 import com.music.bitchord.data.model.EntityType
@@ -92,6 +98,8 @@ import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -525,6 +533,38 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _searchLoadingMore = MutableStateFlow(false)
     val searchLoadingMore: StateFlow<Boolean> = _searchLoadingMore.asStateFlow()
+
+    /**
+     * What the search screen's Unreleased section is showing.
+     *
+     * Its own state rather than a row of the usual search results: an
+     * unreleased track is not a YouTube video, has no id to play and no
+     * rating to give, and the screen draws it differently.
+     */
+    private val _unreleasedSearch = MutableStateFlow<UnreleasedSearchState>(UnreleasedSearchState.Idle)
+    val unreleasedSearch: StateFlow<UnreleasedSearchState> = _unreleasedSearch.asStateFlow()
+
+    /** The unreleased tracks of the artist that is open, if one is. */
+    private val _unreleasedArtist = MutableStateFlow<UnreleasedArtistState>(UnreleasedArtistState.Idle)
+    val unreleasedArtist: StateFlow<UnreleasedArtistState> = _unreleasedArtist.asStateFlow()
+
+    /**
+     * The directory search in flight, if any.
+     *
+     * Kept so the next keystroke can cancel the one before it: two
+     * directory searches racing would leave the older answer on screen
+     * if it finished last.
+     */
+    private var unreleasedSearchJob: Job? = null
+
+    /**
+     * Which directory search is the current one.
+     *
+     * The job is cancelled when the query changes, but a cancelled answer
+     * that had already been fetched could still publish; this says which
+     * answer is wanted, so the older one knows it is not.
+     */
+    private var unreleasedSearchGeneration = 0
 
     /** Increments once per first-page request so the UI can reset its list. */
     private val _searchScrollReset = MutableStateFlow(0)
@@ -3903,7 +3943,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             searchSubmitted = false
             _suggestions.value = emptyList()
             _typeaheadResults.value = emptyList()
-            _results.value = null
+            if (_filter.value == SearchFilter.UNRELEASED) {
+                // The section's answer belongs to the query that was typed.
+                // With the field empty there is nothing to match, and the
+                // last answer would sit under an empty field.
+                searchUnreleased("")
+                // The pills stay up: a filter that hides itself when the
+                // field is cleared cannot be left.
+                _results.value = UiState.Success(emptyList())
+            } else {
+                _results.value = null
+            }
             // The list is about to switch from search results to recent
             // searches (or the empty state) — without this it can keep
             // whatever scroll offset the results list was left at, landing
@@ -3916,6 +3966,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         // The Library source answers from the device on every keystroke (see
         // [libraryResults]); YouTube's completions have nothing to add to it.
         if (_searchSource.value == SearchSource.LIBRARY) return
+        // Unreleased has no completions to offer: its answer is the list of
+        // artists whose names match, and that reads better while the query
+        // is being typed than after a submit. It is also the one filter that
+        // does not belong to a catalogue, so it answers the same way
+        // whichever source the page is pointed at.
+        if (_filter.value == SearchFilter.UNRELEASED) {
+            // YouTube's completions have nothing to say about a directory of
+            // trackers, and a leftover suggestion list would sit over the
+            // section's own answer.
+            _suggestions.value = emptyList()
+            _typeaheadResults.value = emptyList()
+            searchUnreleased(newValue)
+            return
+        }
         // Spotify's own completions are a different operation from YouTube
         // Music's, and YouTube Music's completions under a Spotify search
         // are answers from the wrong catalogue.
@@ -3952,7 +4016,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _typeaheadResults.value = emptyList()
         _searchScrollReset.value += 1
         when (source) {
-            SearchSource.LIBRARY -> loadLibrarySongs()
+            SearchSource.LIBRARY -> {
+                // The Library source has no filter tabs at all, so a filter
+                // carried into it is one the listener cannot see or leave.
+                if (_filter.value == SearchFilter.UNRELEASED) {
+                    _filter.value = SearchFilter.ALL
+                }
+                loadLibrarySongs()
+            }
             SearchSource.YOUTUBE -> submitSearch()
             SearchSource.SPOTIFY -> {
                 // Spotify has no videos tab, and a filter the request does
@@ -4005,6 +4076,192 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _filter.value = value
         searchSubmitted = true
         runSearch()
+    }
+
+    /**
+     * The Unreleased section's answer to a search.
+     *
+     * The directory is a list of the artists who have a tracker, and the
+     * query is matched against their names. No tracker is read here: they
+     * are megabytes each, and only an artist the listener picks is worth
+     * one.
+     *
+     * The answer follows the query as it is typed, so each keystroke
+     * replaces the last answer rather than queueing behind it: the
+     * previous search is cancelled, and a cancelled one publishes
+     * nothing.
+     */
+    fun searchUnreleased(query: String) {
+        val term = query.trim()
+        unreleasedSearchJob?.cancel()
+        if (term.isEmpty()) {
+            _unreleasedSearch.value = UnreleasedSearchState.Idle
+            return
+        }
+        // The filter tabs stay on screen because there is a result set: the
+        // section's rows are not YouTube's, but the tab that chose them
+        // still has to be there to leave.
+        _results.value = UiState.Success(emptyList())
+        val generation = ++unreleasedSearchGeneration
+        unreleasedSearchJob = viewModelScope.launch {
+            _unreleasedSearch.value = UnreleasedSearchState.Loading
+            val answer = UnreleasedDirectory.artists()
+            // A search that was superseded while the directory was being
+            // fetched must not publish over the newer one.
+            if (!isActive || generation != unreleasedSearchGeneration) return@launch
+            answer.fold(
+                onSuccess = { artists ->
+                    val rows = UnreleasedDirectory.search(artists, term)
+                    _unreleasedSearch.value = if (rows.isEmpty()) {
+                        UnreleasedSearchState.Error(text(R.string.unreleased_no_artist))
+                    } else {
+                        UnreleasedSearchState.Artists(rows)
+                    }
+                },
+                onFailure = { failure -> _unreleasedSearch.value = UnreleasedSearchState.Error(failure.friendly()) },
+            )
+        }
+    }
+
+    /** Opens an artist's unreleased tracks, from the search section. */
+    fun openUnreleasedArtist(artist: UnreleasedArtist) {
+        viewModelScope.launch { loadUnreleasedArtist(artist) }
+    }
+
+    /**
+     * Opens the unreleased tracks of the artist a page is about.
+     *
+     * The page knows the artist by the name YouTube Music uses, and the
+     * directory knows them by their own. The two are matched by name, and an
+     * artist with no tracker says so rather than showing an empty list.
+     */
+    fun openUnreleasedArtistNamed(name: String) {
+        viewModelScope.launch {
+            _unreleasedArtist.value = UnreleasedArtistState.Loading
+            val artists = UnreleasedDirectory.artists()
+            if (!isActive) return@launch
+            artists.fold(
+                onSuccess = { list ->
+                    val artist = UnreleasedDirectory.match(list, name)
+                    if (artist == null) {
+                        _unreleasedArtist.value = UnreleasedArtistState.Error(text(R.string.unreleased_no_tracker))
+                    } else {
+                        loadUnreleasedArtist(artist)
+                    }
+                },
+                onFailure = { failure -> _unreleasedArtist.value = UnreleasedArtistState.Error(failure.friendly()) },
+            )
+        }
+    }
+
+    /** Reads an artist's tracker and shows its unreleased tab. */
+    private suspend fun loadUnreleasedArtist(artist: UnreleasedArtist) {
+        _unreleasedArtist.value = UnreleasedArtistState.Loading
+        val meta = UnreleasedTracker.meta(artist.trackerId)
+        if (!currentCoroutineContext().isActive) return
+        meta.fold(
+            onSuccess = { tracker ->
+                val tab = tracker.unreleasedTab
+                if (tab == null) {
+                    _unreleasedArtist.value = UnreleasedArtistState.Error(text(R.string.unreleased_no_tab))
+                    return
+                }
+                val page = UnreleasedTracker.tab(artist.trackerId, tab.gid, limit = UNRELEASED_PAGE)
+                if (!currentCoroutineContext().isActive) return
+                page.fold(
+                    onSuccess = { rows ->
+                        _unreleasedArtist.value = UnreleasedArtistState.Tracks(
+                            artist = artist,
+                            trackerName = rows.trackerName.ifBlank { tracker.name },
+                            tabs = tracker.tabs,
+                            selected = tab,
+                            rows = rows.tracks,
+                            hasMore = rows.tracks.size < tab.count,
+                            tabNames = rows.tabNames,
+                        )
+                    },
+                    onFailure = { failure ->
+                        _unreleasedArtist.value = UnreleasedArtistState.Error(failure.friendly())
+                    },
+                )
+            },
+            onFailure = { failure -> _unreleasedArtist.value = UnreleasedArtistState.Error(failure.friendly()) },
+        )
+    }
+
+    /** Reads another tab of the open artist's tracker. */
+    fun selectUnreleasedTab(tab: UnreleasedTab) {
+        val current = _unreleasedArtist.value as? UnreleasedArtistState.Tracks ?: return
+        if (current.selected == tab) return
+        viewModelScope.launch {
+            _unreleasedArtist.value = current.copy(selected = tab, rows = emptyList(), loadingMore = true)
+            val answer = UnreleasedTracker.tab(current.artist.trackerId, tab.gid, limit = UNRELEASED_PAGE)
+            if (!isActive) return@launch
+            // The artist may have been closed, or another tab chosen, while
+            // the page was on its way. The answer belongs to the tab it was
+            // asked for, not to whatever is on screen now.
+            val still = _unreleasedArtist.value as? UnreleasedArtistState.Tracks ?: return@launch
+            if (still.selected != tab) return@launch
+            answer.fold(
+                onSuccess = { page ->
+                    _unreleasedArtist.value = still.copy(
+                        trackerName = page.trackerName.ifBlank { still.trackerName },
+                        selected = tab,
+                        rows = page.tracks,
+                        loadingMore = false,
+                        hasMore = page.tracks.size < tab.count,
+                        tabNames = page.tabNames.ifEmpty { still.tabNames },
+                    )
+                },
+                onFailure = { failure ->
+                    _unreleasedArtist.value = UnreleasedArtistState.Error(failure.friendly())
+                },
+            )
+        }
+    }
+
+    /** Reads the next page of the open tab. */
+    fun loadMoreUnreleasedTracks() {
+        val current = _unreleasedArtist.value as? UnreleasedArtistState.Tracks ?: return
+        if (current.loadingMore || !current.hasMore) return
+        viewModelScope.launch {
+            _unreleasedArtist.value = current.copy(loadingMore = true)
+            val offset = current.rows.size
+            val answer = UnreleasedTracker.tab(
+                current.artist.trackerId,
+                current.selected.gid,
+                limit = UNRELEASED_PAGE,
+                offset = offset,
+            )
+            if (!isActive) return@launch
+            val still = _unreleasedArtist.value as? UnreleasedArtistState.Tracks ?: return@launch
+            // Another tab was chosen under this page: its rows belong to a
+            // tab that is no longer open.
+            if (still.selected != current.selected) return@launch
+            answer.fold(
+                onSuccess = { page ->
+                    val rows = still.rows + page.tracks
+                    _unreleasedArtist.value = still.copy(
+                        rows = rows,
+                        loadingMore = false,
+                        hasMore = rows.size < still.selected.count,
+                    )
+                },
+                onFailure = { failure ->
+                    _unreleasedArtist.value = still.copy(loadingMore = false)
+                    com.music.bitchord.data.TrackLog.w(
+                        "BitChord",
+                        "unreleased: page at $offset of ${current.selected.slug} failed: ${failure.message}",
+                        about = current.artist.trackerId,
+                    )
+                },
+            )
+        }
+    }
+
+    /** Closes the artist that is open. */
+    fun closeUnreleasedArtist() {
+        _unreleasedArtist.value = UnreleasedArtistState.Idle
     }
 
     /**
@@ -4127,6 +4384,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 // account's library.
                 if (request.filter.requiresAuth && !_signedIn.value) {
                     _results.value = UiState.Error(text(R.string.library_sign_in_description))
+                    return@collectLatest
+                }
+                // Unreleased is not YouTube's: it answers from the public
+                // directory of unreleased trackers, and its rows are drawn by
+                // the search screen's own section. Nothing here is a video
+                // id, so none of the YouTube machinery below applies — and
+                // asking YouTube for it would answer with whatever matched
+                // the words, which is the opposite of what was asked for.
+                if (request.filter == SearchFilter.UNRELEASED) {
+                    // An empty answer, so the filter tabs stay on screen: a
+                    // filter that hides itself cannot be left.
+                    _results.value = UiState.Success(emptyList())
+                    searchUnreleased(request.query)
                     return@collectLatest
                 }
                 val key = cacheKey(request.query, request.filter, request.source)
@@ -6582,10 +6852,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun Throwable.friendly(): String = when {
+        // The app's own offline switch refuses the request before it leaves
+        // the device, and says so in the refusal.
+        message?.contains("offline mode", true) == true -> text(R.string.offline_mode_detected)
         message?.contains("resolve host", true) == true ||
             message?.contains("Unable to resolve", true) == true -> text(R.string.no_internet_connection)
         message?.contains("401") == true || message?.contains("403") == true ->
             text(R.string.youtube_request_rejected)
+        // The server answered, and what it answered was a fault of its own —
+        // a tracker whose sheet cannot be read, for one. The status line is
+        // noise to a listener.
+        message?.contains("Server error(", true) == true -> text(R.string.something_went_wrong)
         else -> message ?: text(R.string.something_went_wrong)
     }
 
@@ -6597,6 +6874,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 private const val LIBRARY_CREDENTIAL_RETRIES = 2
 
 private const val FLOW_MOOD_PLAYLISTS = 4
+
+/** How many rows of a tracker one page holds. */
+private const val UNRELEASED_PAGE = 50
 
 /** How many songs are taken from each of those playlists. */
 private const val FLOW_MOOD_PLAYLIST_SONGS = 60

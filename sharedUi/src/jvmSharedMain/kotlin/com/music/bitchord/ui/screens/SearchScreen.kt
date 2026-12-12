@@ -73,6 +73,8 @@ import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.model.isSameTrackAs
 import com.music.bitchord.data.model.UiState
 import com.music.bitchord.data.model.SearchHistoryEntity
+import com.music.bitchord.data.unreleased.UnreleasedArtist
+import com.music.bitchord.data.unreleased.UnreleasedSearchState
 import com.music.bitchord.data.model.EntityType
 import com.music.bitchord.ui.components.MessageState
 import com.music.bitchord.ui.components.LazyContent
@@ -162,6 +164,16 @@ fun SearchScreen(
      * about the results, and the switcher would just push them down.
      */
     sourceSwitcher: (@Composable () -> Unit)? = null,
+    /**
+     * The Unreleased section's answer, when the Unreleased filter is on.
+     *
+     * Null in the builds that do not offer it: the section is off unless the
+     * listener turns it on in the settings, and a filter that is not there
+     * must not leave a pill that leads to an empty answer.
+     */
+    unreleased: UnreleasedSearchState? = null,
+    /** An artist in the Unreleased section was tapped. */
+    onUnreleasedArtistClick: ((UnreleasedArtist) -> Unit)? = null,
 ) {
     val focusRequester = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
@@ -286,6 +298,15 @@ fun SearchScreen(
                         )
                     }
                 }
+                // The Unreleased section answers from the directory of
+                // unreleased trackers, so it draws its own rows: an
+                // unreleased track is not a YouTube video and has no id to
+                // play. It replaces the usual result list rather than
+                // joining it.
+                filter == SearchFilter.UNRELEASED -> unreleasedSearchSection(
+                    state = unreleased ?: UnreleasedSearchState.Idle,
+                    onArtistClick = onUnreleasedArtistClick,
+                )
                 results == null -> if (history.isEmpty()) {
                     item { MessageState(stringResource(Res.string.search_empty)) }
                 } else {

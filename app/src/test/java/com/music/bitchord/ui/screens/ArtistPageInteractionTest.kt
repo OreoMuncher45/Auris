@@ -194,6 +194,70 @@ class ArtistPageInteractionTest {
     }
 
     @Test
+    fun `the unreleased tracks row is there only when the section is switched on`() {
+        val host = MenuHostState()
+        compose.setContent {
+            MaterialTheme {
+                Box(Modifier.fillMaxSize()) { MenuHostOverlay(host) }
+            }
+        }
+        val label = context.getString(R.string.unreleased_tracks)
+
+        // Off: the item is not there at all, rather than there and refusing.
+        host.open(null) { close ->
+            ArtistOverflowRows(
+                albumsShelf = null,
+                singlesShelf = null,
+                artistIsAi = false,
+                onOpenShelf = {},
+                onToggleAiArtist = {},
+                onHideArtist = null,
+                onUnreleasedTracks = null,
+                close = close,
+            )
+        }
+        compose.waitForIdle()
+        compose.onNodeWithText(label).assertDoesNotExist()
+    }
+
+    @Test
+    fun `the unreleased tracks row opens that artist's tracks`() {
+        val host = MenuHostState()
+        val events = mutableListOf<String>()
+        compose.setContent {
+            MaterialTheme {
+                Box(Modifier.fillMaxSize()) { MenuHostOverlay(host) }
+            }
+        }
+
+        host.open(null) { close ->
+            ArtistOverflowRows(
+                albumsShelf = null,
+                singlesShelf = null,
+                artistIsAi = false,
+                onOpenShelf = {},
+                onToggleAiArtist = {},
+                onHideArtist = null,
+                onUnreleasedTracks = { events += "unreleased" },
+                close = {
+                    events += "dismiss"
+                    close()
+                },
+            )
+        }
+        compose.waitForIdle()
+
+        compose.onNodeWithText(context.getString(R.string.unreleased_tracks))
+            .assertIsDisplayed()
+            .performClick()
+        compose.waitForIdle()
+
+        // The row closes the menu before it acts, like every other row.
+        assertEquals(listOf("dismiss", "unreleased"), events)
+        assertNull("the row closed the shared menu", host.request)
+    }
+
+    @Test
     fun `an artist already marked as AI offers to remove that mark`() {
         val host = MenuHostState()
         compose.setContent {

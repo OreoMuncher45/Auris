@@ -7,6 +7,19 @@ Vassista PR stack carried on top. Generated from the combined branch; not a rele
 
 ## This build — the 3.4 test draft
 
+- **The Unreleased section, off until you turn it on.** Settings → Library
+  has a new **Unreleased search** switch, off by default. Turn it on and the
+  search page grows an **Unreleased** filter: type an artist's name and the
+  section answers with the artists who have an unreleased tracker, read from
+  the public ArtistGrid directory rather than from YouTube's catalogue. Open one
+  and their tracker appears — every row with its title, credits, era, leak date,
+  length, quality and notes, the tracker's own tabs along the top, and the
+  links to where the files are hosted. A link opens outside the app: a tracker
+  hosts no audio, and the app pulls nothing down. The same list is one tap away
+  from an artist page, where the **⋮** menu carries an **Unreleased tracks**
+  item. Nothing is fetched until it is asked for, the answer follows what is
+  typed rather than waiting for a submit, and turning the switch off again
+  takes the filter with it.
 - **The desktop's filter ride knows the two Automix personalities Android
   grew.** **Full range** and **Hard bass swap** had no desktop counterpart, and
   the desktop build stopped compiling on them. **Full range** now leaves both

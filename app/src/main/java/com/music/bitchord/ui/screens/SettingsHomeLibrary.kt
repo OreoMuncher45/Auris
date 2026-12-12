@@ -6,6 +6,7 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.NewReleases
 import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material.icons.rounded.Sort
 import androidx.compose.material.icons.rounded.ViewList
@@ -31,6 +32,7 @@ internal fun HomeLibrarySettings(
     val homeReplayVisible by AppSettings.homeReplayVisible.collectAsStateWithLifecycle()
     val blockedArtists by AppSettings.blockedArtists.collectAsStateWithLifecycle()
     val blockAi by AppSettings.blockAiMusic.collectAsStateWithLifecycle()
+    val unreleasedEnabled by AppSettings.unreleasedSearchEnabled.collectAsStateWithLifecycle()
     val librarySort by AppSettings.librarySort.collectAsStateWithLifecycle()
     val libraryReplayVisible by AppSettings.libraryReplayVisible.collectAsStateWithLifecycle()
     SearchableSettingsGroup(search, SettingsCategory.HOME_LIBRARY) {
@@ -56,6 +58,21 @@ internal fun HomeLibrarySettings(
                 title = importSpotifyTitle,
                 subtitle = stringResource(R.string.import_spotify_subtitle),
                 onClick = onImportSpotifyPlaylist,
+            )
+        }
+        val unreleasedTitle = stringResource(R.string.unreleased_search)
+        row(unreleasedTitle, "unreleased", "leaks", "tracker", "search") {
+            SettingsRow(
+                icon = Icons.Rounded.NewReleases,
+                title = unreleasedTitle,
+                subtitle = stringResource(R.string.unreleased_search_subtitle),
+                trailing = {
+                    SettingsSwitch(
+                        checked = unreleasedEnabled,
+                        onCheckedChange = AppSettings::setUnreleasedSearchEnabled,
+                    )
+                },
+                onClick = { AppSettings.setUnreleasedSearchEnabled(!unreleasedEnabled) },
             )
         }
         val blockedArtistsTitle = stringResource(R.string.blocked_artists)

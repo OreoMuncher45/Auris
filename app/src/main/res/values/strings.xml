@@ -1623,4 +1623,15 @@
     <string name="clear_all_cache_title">Clear all cache?</string>
     <string name="clear_all_cache_warning">The song cache, artwork, canvas clips, extension files and shared exports will be deleted. They refill as you use the app; nothing you downloaded is touched.</string>
     <string name="cache_cleared">Cache cleared</string>
+    <string name="unreleased_search">Unreleased music</string>
+    <string name="unreleased_search_subtitle">Adds an Unreleased section to search, and an artist\'s unreleased tracks to the artist menu</string>
+    <string name="unreleased_tracks">Unreleased tracks</string>
+    <string name="unreleased_no_artist">No artist with an unreleased tracker matches that search.</string>
+    <string name="unreleased_no_tracker">This artist has no unreleased tracker.</string>
+    <string name="unreleased_no_tab">This tracker has no tabs to read.</string>
+    <string name="unreleased_open_link">Open link</string>
+    <string name="unreleased_tracks_count">%1$d tracks</string>
+    <string name="unreleased_updated">Updated %1$s</string>
+    <string name="unreleased_load_more">Load more</string>
+    <string name="unreleased_no_tracks">This tab has no tracks in it.</string>
 </resources>

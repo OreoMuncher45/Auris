@@ -368,7 +368,11 @@ internal fun DesktopPageHost(
             // Library searches the signed-in account's own songs; signed out it
             // has nothing to answer with, so the pill isn't offered.
             availableFilters = SearchFilter.entries
-                .filter { !it.requiresAuth || youtubeSignedIn },
+                .filter { !it.requiresAuth || youtubeSignedIn }
+                // Unreleased answers from the public tracker directory,
+                // which the desktop's search does not have: a pill that
+                // would answer from YouTube instead is a pill that lies.
+                .filter { it != SearchFilter.UNRELEASED },
             results = when {
                 searchState.loading -> UiState.Loading
                 searchState.error != null -> UiState.Error(searchState.error!!)

@@ -321,4 +321,9 @@
     <string name="mixes_yours">המיקסים שלך</string>
     <string name="video_quality">Video quality</string>
     <string name="video_quality_auto">Auto</string>
+    <string name="unreleased_section">Unreleased</string>
+    <string name="unreleased_search_hint">Artists with unreleased tracks</string>
+    <string name="unreleased_loading">Loading unreleased trackers…</string>
+    <string name="unreleased_main_tracker">Main tracker</string>
+    <string name="unreleased_other_tracker">Alternative tracker</string>
 </resources>

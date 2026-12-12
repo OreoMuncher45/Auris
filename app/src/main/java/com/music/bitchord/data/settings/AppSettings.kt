@@ -830,6 +830,21 @@ object AppSettings {
     val podcastsEnabled = MutableStateFlow(true)
 
     /**
+     * Whether the search screen offers the **Unreleased** section.
+     *
+     * Off by default: the section answers from a public directory of
+     * unreleased trackers — sheets of titles, dates and links to files hosted
+     * elsewhere — and a listener who wants YouTube Music does not expect a
+     * search to bring that back. On, the search screen grows an Unreleased
+     * filter, and an artist page's overflow menu grows an item that lists
+     * that artist's unreleased tracks.
+     *
+     * Nothing is downloaded or indexed while this is off: the directory is
+     * fetched when the section is first used, not in the background.
+     */
+    val unreleasedSearchEnabled = MutableStateFlow(false)
+
+    /**
      * How strong the [liquidGlass] material is,
      * [MIN_LIQUID_GLASS_INTENSITY]..[MAX_LIQUID_GLASS_INTENSITY], multiplied
      * onto the glass engine's blur, refraction and vibrancy where the config
@@ -1819,6 +1834,7 @@ object AppSettings {
         liquidGlass.value = prefs.getBoolean(KEY_LIQUID_GLASS, false)
         foldingNavBar.value = prefs.getBoolean(KEY_FOLDING_NAV_BAR, true)
         podcastsEnabled.value = prefs.getBoolean(KEY_PODCASTS_ENABLED, true)
+        unreleasedSearchEnabled.value = prefs.getBoolean(KEY_UNRELEASED_SEARCH_ENABLED, false)
         liquidGlassIntensity.value = prefs.getFloat(KEY_LIQUID_GLASS_INTENSITY, 1f)
             .coerceIn(MIN_LIQUID_GLASS_INTENSITY, MAX_LIQUID_GLASS_INTENSITY)
         glassPerformance.value = prefs.getBoolean(KEY_GLASS_PERFORMANCE, false)
@@ -2536,6 +2552,12 @@ object AppSettings {
     fun setPodcastsEnabled(value: Boolean) {
         podcastsEnabled.value = value
         prefs.edit().putBoolean(KEY_PODCASTS_ENABLED, value).apply()
+    }
+
+    /** Turns the search screen's Unreleased section on or off. */
+    fun setUnreleasedSearchEnabled(value: Boolean) {
+        unreleasedSearchEnabled.value = value
+        prefs.edit().putBoolean(KEY_UNRELEASED_SEARCH_ENABLED, value).apply()
     }
 
     fun setLiquidGlassIntensity(value: Float) {
@@ -3443,6 +3465,7 @@ object AppSettings {
     private const val KEY_GLASS_PERFORMANCE = "glass_performance"
     private const val KEY_FOLDING_NAV_BAR = "folding_nav_bar"
     private const val KEY_PODCASTS_ENABLED = "podcasts_enabled"
+    private const val KEY_UNRELEASED_SEARCH_ENABLED = "unreleased_search_enabled"
     private const val KEY_LIQUID_GLASS_INTENSITY = "liquid_glass_intensity"
     private const val KEY_LYRICS_BLUR = "lyrics_blur"
     private const val KEY_LIVE_BLUR = "live_blur"

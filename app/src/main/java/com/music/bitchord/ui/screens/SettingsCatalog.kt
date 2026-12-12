@@ -138,6 +138,7 @@ object SettingsCatalog {
             "home_library.sort",
             "home_library.blocked_artists",
             "home_library.block_ai_music",
+            "home_library.unreleased_search",
         ),
         SettingsCategory.PODCASTS to listOf(
             "podcasts.enabled",

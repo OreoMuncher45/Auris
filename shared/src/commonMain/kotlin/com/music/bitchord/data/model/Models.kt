@@ -559,6 +559,14 @@ enum class SearchFilter(
     PODCASTS("Podcasts", null),
     /** Only the songs in the signed-in account's own YouTube Music library. */
     LIBRARY("Library", "agIYBA==", requiresAuth = true),
+    /**
+     * Not a YouTube filter — answered from the public directory of unreleased
+     * trackers, so it says which artists have one and lists what is in it.
+     *
+     * Off unless the listener turns it on in the settings; see
+     * [com.music.bitchord.data.settings.AppSettings.unreleasedSearchEnabled].
+     */
+    UNRELEASED("Unreleased", null),
 }
 
 /** A card in a home-feed carousel: either a track (videoId) or an album/playlist (browseId). */

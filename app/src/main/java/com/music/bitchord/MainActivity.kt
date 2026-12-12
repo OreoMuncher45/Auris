@@ -224,6 +224,7 @@ import com.music.bitchord.data.audiobook.AudiobookChapter
 import com.music.bitchord.ui.screens.QuickPicksScreen
 import com.music.bitchord.ui.screens.ContinueListeningScreen
 import com.music.bitchord.ui.screens.SettingsScreen
+import com.music.bitchord.ui.screens.UnreleasedTracksOverlay
 import com.music.bitchord.ui.screens.SourceEditorAlert
 import com.music.bitchord.ui.screens.SourcesScreen
 import com.music.bitchord.data.sources.TrackMatcher
@@ -911,6 +912,15 @@ internal fun BitChordApp(
             if (viewModel.filter.value == SearchFilter.PODCASTS) {
                 viewModel.onFilterChange(SearchFilter.ALL)
             }
+        }
+    }
+    // The Unreleased section switched off while it was the filter on screen:
+    // the pill goes with it, so the search cannot stay on a filter that is
+    // no longer offered.
+    val unreleasedEnabled by AppSettings.unreleasedSearchEnabled.collectAsStateWithLifecycle()
+    LaunchedEffect(unreleasedEnabled) {
+        if (!unreleasedEnabled && viewModel.filter.value == SearchFilter.UNRELEASED) {
+            viewModel.onFilterChange(SearchFilter.ALL)
         }
     }
     val flowStatusState = viewModel.flowStatus.collectAsStateWithLifecycle()
@@ -5470,6 +5480,13 @@ private fun RootPage(
     val likeStatuses by inputs.likeStatusesState
     val offlineActive by inputs.offlineActiveState
     val podcastsEnabled by inputs.podcastsEnabledState
+    // The Unreleased section is off unless the listener turns it on: no
+    // search filter, no artist-menu item, and nothing fetched. See
+    // AppSettings.unreleasedSearchEnabled.
+    val unreleasedEnabled by AppSettings.unreleasedSearchEnabled.collectAsStateWithLifecycle()
+    // The section's answer: the artists whose trackers hold unreleased
+    // tracks.
+    val unreleasedSearch by viewModel.unreleasedSearch.collectAsStateWithLifecycle()
     val query by inputs.queryState
     val refreshing by inputs.refreshingState
     val savedCollections by inputs.savedCollectionsState
@@ -6193,6 +6210,15 @@ private fun RootPage(
                 AppSettings.blockArtist(page.browseId, page.title)
                 viewModel.closeDetail()
             },
+            // The artist page's hidden menu item: the artist's unreleased
+            // tracks, from the public tracker directory. Only on an artist
+            // page, and only when the section is switched on — the item is
+            // not there at all when the feature is off.
+            onUnreleasedTracks = if (unreleasedEnabled && page.type == BrowseType.ARTIST) {
+                { viewModel.openUnreleasedArtistNamed(page.title) }
+            } else {
+                null
+            },
             onAddSuggested = { song -> viewModel.addSuggestedSong(page.browseId, song) },
             // Saving is one action on every catalogue. YouTube's save is
             // the account's, so a guest is not shown it; an Apple or
@@ -6442,7 +6468,10 @@ private fun RootPage(
             isPlaying = player.isPlaying,
             onFilterChange = viewModel::onFilterChange,
             // The podcasts filter goes with podcasts: a pill
-            // that only ever answers "nothing" is noise.
+            // that only ever answers "nothing" is noise. The
+            // Unreleased filter goes with the setting that turns
+            // the section on: it answers from the public tracker
+            // directory, which is off unless asked for.
             availableFilters = when {
                 // Spotify's catalogue has no videos and no
                 // shows, so a pill for either would be a pill
@@ -6465,6 +6494,10 @@ private fun RootPage(
                 podcastsEnabled -> com.music.bitchord.data.model.SearchFilter.entries
                 else -> com.music.bitchord.data.model.SearchFilter.entries
                     .filter { it != com.music.bitchord.data.model.SearchFilter.PODCASTS }
+            }.filter {
+                // Off is off: the pill is not offered, so the section
+                // cannot be reached from the search page at all.
+                it != com.music.bitchord.data.model.SearchFilter.UNRELEASED || unreleasedEnabled
             },
             results = results,
             loadingMore = searchLoadingMore,
@@ -6612,6 +6645,11 @@ private fun RootPage(
             },
             searchingLibrary = searchSource == SearchSource.LIBRARY,
             libraryResults = libraryResults,
+            // The Unreleased section: the artists whose trackers hold
+            // tracks that have not been released. Off unless the setting
+            // says otherwise, and then the pill is not offered at all.
+            unreleased = if (unreleasedEnabled) unreleasedSearch else null,
+            onUnreleasedArtistClick = { artist -> viewModel.openUnreleasedArtist(artist) },
             // The same queue opening the Local Music folder and
             // tapping the row there would give.
             onLibrarySongClick = { songs, index ->
@@ -6990,6 +7028,8 @@ private fun RootOverlays(
     smartDownloadPodcast: (Song?) -> Unit,
 ) {
     val context = LocalContext.current
+    // The artist's unreleased tracks, when one is open.
+    val unreleasedArtist by viewModel.unreleasedArtist.collectAsStateWithLifecycle()
     val listenBrainzToken by AppSettings.listenBrainzToken.collectAsStateWithLifecycle()
     val googleAccounts by viewModel.googleAccounts.collectAsStateWithLifecycle()
     val activeAccountId by viewModel.activeAccountId.collectAsStateWithLifecycle()
@@ -7935,6 +7975,19 @@ private fun RootOverlays(
             which = which,
             hazeState = hazeState,
             onDismiss = { sheets.discordDialog = null },
+        )
+    }
+
+    // The artist's unreleased tracks, over whatever page asked for them.
+    // The tracker hosts no audio: a row's link opens the file where it is
+    // hosted, outside the app.
+    if (unreleasedArtist != com.music.bitchord.data.unreleased.UnreleasedArtistState.Idle) {
+        UnreleasedTracksOverlay(
+            state = unreleasedArtist,
+            onSelectTab = viewModel::selectUnreleasedTab,
+            onLoadMore = viewModel::loadMoreUnreleasedTracks,
+            onOpenLink = { url -> openUnreleasedLink(context, url) },
+            onDismiss = viewModel::closeUnreleasedArtist,
         )
     }
 
@@ -9071,4 +9124,23 @@ private suspend fun LazyListState.scrollToTopSmoothly() {
     if (firstVisibleItemIndex == 0 && firstVisibleItemScrollOffset == 0) return
     if (firstVisibleItemIndex > SCROLL_TO_TOP_ANIMATED_ROWS) scrollToItem(SCROLL_TO_TOP_ANIMATED_ROWS)
     animateScrollToItem(0)
+}
+
+/**
+ * Opens a tracker's link where the file is hosted.
+ *
+ * The trackers hold links to files on other people's hosts; the app does
+ * not fetch or play them, so the link is handed to whatever the device
+ * opens links with. A device with nothing that can open it is not a crash
+ * worth taking the app down for.
+ */
+private fun openUnreleasedLink(context: Context, url: String) {
+    runCatching {
+        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+    }.onFailure { failure ->
+        com.music.bitchord.data.TrackLog.w(
+            "BitChord",
+            "unreleased: could not open ${Uri.parse(url).host}: ${failure.message}",
+        )
+    }
 }
