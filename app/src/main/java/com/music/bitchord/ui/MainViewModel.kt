@@ -1633,6 +1633,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private var likedSyncJob: Job? = null
 
     /**
+     * The in-flight load of each detail page, by browse id.
+     *
+     * Opening the same page again replaces its load rather than leaving the
+     * first one running beside it. That mattered most offline on a big
+     * downloaded playlist: each open started another verified walk over the
+     * same hundreds of files, and each new one had to share the disk and the
+     * thread pool with the ones before it — so the page took longer every time
+     * it was opened. One load per page at a time, always the newest.
+     */
+    private val detailLoadJobs = mutableMapOf<String, Job>()
+
+    /**
      * Loads the account state behind an opening track menu — the library
      * tokens, and any rating the response happens to state.
      *
@@ -4675,6 +4687,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             opening = opened,
         )
         viewModelScope.launch {
+            // One load per page at a time. A previous load of this same page
+            // (its verified walk still running, its network phase still in
+            // flight) is dropped rather than left to compete with this one —
+            // which is what made every re-open slower than the last.
+            coroutineContext[Job]?.let { detailLoadJobs.put(browseId, it)?.cancel() }
             var sections = emptyList<HomeShelf>()
             // Callers that open an artist from a track — the player, the
             // long-press menu — only have that track's cover art and its full
@@ -4711,7 +4728,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             // start cannot read "nothing downloaded" and send a local page
             // down the verified path or, worse, the network.
             withTimeoutOrNull(INDEX_READY_WAIT_MS) { Downloads.awaitIndexReady() }
-            val downloadedId = downloadedCollectionId(browseId)
+            val downloadedId = downloadedRecordKey(browseId)
             val isLocalId = browseId.startsWith("local:")
             // A release downloaded whole — opened by its YouTube id from the
             // Playlists shelf or a search hit, or by the page id the On Device
@@ -5249,6 +5266,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun reloadLocalDetail(browseId: String) {
         viewModelScope.launch {
+            coroutineContext[Job]?.let { detailLoadJobs.put("reload:$browseId", it)?.cancel() }
             val context = getApplication<Application>()
             // The record is what a downloaded page is read from; a reload that
             // ran before the index was on disk would replace rows that are
@@ -5351,22 +5369,32 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * The collection [browseId] names, in saved order — the record's own answer.
+     * The download record [browseId] names, or null when it names none.
      *
-     * No disk I/O, which is the entire point: the verified listing this used to
-     * call opens a file descriptor per track, and it was awaited *before* the
-     * page painted anything, so a downloaded playlist showed a spinner for as
-     * long as the verification took — and again on the next cold start, because
-     * the memo behind it is per process. Paint these rows, then let the
-     * verified pass replace them and drop anything that is no longer there.
+     * Two id shapes reach a downloaded release. One is its YouTube id — the
+     * Playlists shelf, a search hit, `VL<id>`. The other is the page id the On
+     * Device shelf builds, [Downloads.pageIdFor] `local:playlist:<record>`,
+     * which shares the namespace the listener's own playlists use. Both have
+     * to resolve here or the zero-I/O snapshot below is skipped for one of
+     * them — which is exactly the minute-long open.
      */
-    private fun downloadedCollectionId(browseId: String): String? {
-        val bare = browseId.removePrefix("VL")
+    private fun downloadedRecordKey(browseId: String): String? {
+        val bare = (Downloads.recordIdOf(browseId) ?: browseId.removePrefix("local:playlist:"))
+            .removePrefix("VL")
         return Downloads.collections.value.keys.firstOrNull { it.removePrefix("VL") == bare }
     }
 
+    /**
+     * The collection's own rows, in saved order — no disk I/O.
+     *
+     * The entire point: the verified listing opens a file descriptor per track,
+     * and it used to be awaited *before* the page painted anything, so a
+     * downloaded playlist showed a spinner for as long as the verification
+     * took. Paint these rows, then let the verified pass replace them and drop
+     * anything that is no longer there.
+     */
     private fun snapshotOf(browseId: String): List<Song> {
-        val id = downloadedCollectionId(browseId) ?: return emptyList()
+        val id = downloadedRecordKey(browseId) ?: return emptyList()
         return Downloads.snapshotCollectionSongs(id)
     }
 

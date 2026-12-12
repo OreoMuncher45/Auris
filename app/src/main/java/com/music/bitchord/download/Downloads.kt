@@ -29,6 +29,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -1450,6 +1451,10 @@ object Downloads {
         val migratedFormatByUri = mutableMapOf<String, String>()
 
         for ((_, meta) in metaMap) {
+            // A cancelled walk stops at the next row rather than running to the
+            // end of a thousand-file library after its caller is gone. The loop
+            // itself never suspends, so nothing else would notice.
+            coroutineContext.ensureActive()
             // A downloaded music video and the catalogue track it resolved to
             // are deliberately recorded as two ids for one file. Verify and
             // materialise that file once, not once per alias.
@@ -1584,6 +1589,9 @@ object Downloads {
             val seenUris = HashSet<String>()
 
             record.videoIds.mapNotNull { videoId ->
+                // See [verifiedDownloadedSongs]: a cancelled collection walk
+                // must stop, or every re-open leaves another full pass running.
+                coroutineContext.ensureActive()
                 val uriString = saved[videoId] ?: metadata[videoId]?.uri ?: return@mapNotNull null
                 if (!seenUris.add(uriString)) return@mapNotNull null
                 val uri = uriString.toUri()
