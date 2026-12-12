@@ -322,8 +322,11 @@
     <string name="video_quality">Video quality</string>
     <string name="video_quality_auto">Auto</string>
     <string name="unreleased_section">Unreleased</string>
-    <string name="unreleased_search_hint">Artists with unreleased tracks</string>
+    <string name="unreleased_search_hint">Artistas e faixas com áudio inédito</string>
     <string name="unreleased_loading">Loading unreleased trackers…</string>
     <string name="unreleased_main_tracker">Main tracker</string>
     <string name="unreleased_other_tracker">Alternative tracker</string>
+    <string name="unreleased_artists_section">Artistas</string>
+    <string name="unreleased_tracks_section">Faixas</string>
+    <string name="unreleased_searching_tracks">Lendo faixas do rastreador…</string>
 </resources>

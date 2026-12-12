@@ -1752,4 +1752,8 @@
     <string name="unreleased_updated">Updated %1$s</string>
     <string name="unreleased_load_more">Load more</string>
     <string name="unreleased_no_tracks">This tab has no tracks in it.</string>
+    <string name="unreleased_no_match">इस खोज से कोई अनरिलीज़्ड ट्रैक या कलाकार मेल नहीं खाता।</string>
+    <string name="unreleased_no_track_match">इस टैब में कोई ट्रैक इस खोज से मेल नहीं खाता।</string>
+    <string name="unreleased_search_tracks_hint">इस टैब के ट्रैक खोजें</string>
+    <string name="unreleased_reading_tab">पूरा टैब पढ़ा जा रहा है…</string>
 </resources>

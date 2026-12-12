@@ -322,8 +322,11 @@
     <string name="video_quality">Video quality</string>
     <string name="video_quality_auto">Auto</string>
     <string name="unreleased_section">Unreleased</string>
-    <string name="unreleased_search_hint">Artists with unreleased tracks</string>
+    <string name="unreleased_search_hint">含未发布音频的艺人与曲目</string>
     <string name="unreleased_loading">Loading unreleased trackers…</string>
     <string name="unreleased_main_tracker">Main tracker</string>
     <string name="unreleased_other_tracker">Alternative tracker</string>
+    <string name="unreleased_artists_section">艺人</string>
+    <string name="unreleased_tracks_section">曲目</string>
+    <string name="unreleased_searching_tracks">正在读取追踪器曲目…</string>
 </resources>

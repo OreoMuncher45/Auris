@@ -1709,4 +1709,8 @@
     <string name="unreleased_updated">Updated %1$s</string>
     <string name="unreleased_load_more">Load more</string>
     <string name="unreleased_no_tracks">This tab has no tracks in it.</string>
+    <string name="unreleased_no_match">Bu aramayla eşleşen yayımlanmamış parça veya sanatçı yok.</string>
+    <string name="unreleased_no_track_match">Bu sekmede bu aramayla eşleşen parça yok.</string>
+    <string name="unreleased_search_tracks_hint">Bu sekmenin parçalarını ara</string>
+    <string name="unreleased_reading_tab">Tüm sekme okunuyor…</string>
 </resources>

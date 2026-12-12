@@ -1757,4 +1757,8 @@
     <string name="unreleased_updated">Updated %1$s</string>
     <string name="unreleased_load_more">Load more</string>
     <string name="unreleased_no_tracks">This tab has no tracks in it.</string>
+    <string name="unreleased_no_match">Nenhuma faixa ou artista inédito corresponde a essa pesquisa.</string>
+    <string name="unreleased_no_track_match">Nenhuma faixa nesta aba corresponde a essa pesquisa.</string>
+    <string name="unreleased_search_tracks_hint">Pesquisar faixas desta aba</string>
+    <string name="unreleased_reading_tab">Lendo toda a aba…</string>
 </resources>

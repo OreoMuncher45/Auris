@@ -1729,4 +1729,8 @@
     <string name="unreleased_updated">Updated %1$s</string>
     <string name="unreleased_load_more">Load more</string>
     <string name="unreleased_no_tracks">This tab has no tracks in it.</string>
+    <string name="unreleased_no_match">没有与该搜索匹配的未发布曲目或艺人。</string>
+    <string name="unreleased_no_track_match">此标签页中没有与该搜索匹配的曲目。</string>
+    <string name="unreleased_search_tracks_hint">搜索此标签页的曲目</string>
+    <string name="unreleased_reading_tab">正在读取整个标签页…</string>
 </resources>

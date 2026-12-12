@@ -1784,4 +1784,8 @@
     <string name="unreleased_updated">Updated %1$s</string>
     <string name="unreleased_load_more">Load more</string>
     <string name="unreleased_no_tracks">This tab has no tracks in it.</string>
+    <string name="unreleased_no_match">По этому запросу не найдено неизданных треков или исполнителей.</string>
+    <string name="unreleased_no_track_match">В этой вкладке нет треков, соответствующих запросу.</string>
+    <string name="unreleased_search_tracks_hint">Поиск треков этой вкладки</string>
+    <string name="unreleased_reading_tab">Чтение всей вкладки…</string>
 </resources>
