@@ -179,6 +179,111 @@ class DesktopTransitionFilterTest {
         assertTrue(DesktopTransitionRide.echoLevel(plan, 1.25f) < 0.5f)
     }
 
+    @Test
+    fun `full range leaves both sides of the blend alone`() {
+        val plan = TransitionPlan(
+            transitionStyle = TransitionStyle.DJ_FILTER,
+            filterVariant = FilterTransitionVariant.FULL_RANGE,
+            transitionBeats = 8,
+            fadeSeconds = 4.0,
+        )
+        val outgoing = TransitionFilter().apply { configure(channels, rate) }
+        val incoming = TransitionFilter().apply { configure(channels, rate) }
+
+        DesktopTransitionRide.aim(plan, progress = 0.5f, outgoing = outgoing, incoming = incoming)
+        repeat(400) {
+            outgoing.advance()
+            incoming.advance()
+        }
+
+        // "Full range" is the listener saying no filter move here: both tracks
+        // keep the whole spectrum, so neither side is touched at all.
+        assertTrue(!outgoing.active && !incoming.active, "full range filtered the blend anyway")
+        assertTrue(outgoing.parked && incoming.parked, "full range left a filter engaged")
+    }
+
+    @Test
+    fun `full range rides the faders as a plain crossfade`() {
+        val plan = TransitionPlan(
+            transitionStyle = TransitionStyle.DJ_FILTER,
+            filterVariant = FilterTransitionVariant.FULL_RANGE,
+            transitionBeats = 8,
+            fadeSeconds = 4.0,
+        )
+        val result = FloatArray(2)
+
+        DesktopTransitionRide.gains(plan, 0.5f, result)
+
+        // Nothing is taken out of the spectrum, so the faders are the equal
+        // power pair every other transition falls back to.
+        val power = result[0] * result[0] + result[1] * result[1]
+        assertTrue(abs(power - 1f) < 1e-3f, "full range did not ride the plain pair: $power")
+    }
+
+    @Test
+    fun `the hard swap hands the low end over in one switch`() {
+        val plan = TransitionPlan(
+            transitionStyle = TransitionStyle.DJ_FILTER,
+            filterVariant = FilterTransitionVariant.HARD_BASS_SWAP,
+            transitionBeats = 8,
+            fadeSeconds = 4.0,
+        )
+        val bass = tone(80.0, 0.4)
+
+        // Before the swap the outgoing track has the low end and the incoming
+        // one has none of it.
+        val early = sides(plan, 0.2f)
+        assertTrue(
+            rms(run(early.first, bass)) > rms(run(early.second, bass)),
+            "before the swap the incoming track already had the low end",
+        )
+
+        // After it, the other way round.
+        val late = sides(plan, 0.8f)
+        assertTrue(
+            rms(run(late.second, bass)) > rms(run(late.first, bass)),
+            "after the swap the outgoing track still had the low end",
+        )
+    }
+
+    @Test
+    fun `the hard swap switches the low end rather than fading it`() {
+        val plan = TransitionPlan(
+            transitionStyle = TransitionStyle.DJ_FILTER,
+            filterVariant = FilterTransitionVariant.HARD_BASS_SWAP,
+            transitionBeats = 8,
+            fadeSeconds = 4.0,
+        )
+        val bass = tone(80.0, 0.4)
+        val plain = rms(bass)
+
+        // A hair before the swap the incoming track has none of the low end;
+        // a hair after it, all of it. Nothing in between: the low end is
+        // wholly on one deck at any instant, so two kicks never sound at once.
+        val before = rms(run(sides(plan, 0.49f).second, bass))
+        val after = rms(run(sides(plan, 0.51f).second, bass))
+        assertTrue(before < plain * 0.2f, "the incoming low end was fading in rather than switching: $before")
+        assertTrue(after > plain * 0.8f, "the incoming low end did not arrive whole: $after")
+    }
+
+    @Test
+    fun `the hard swap brings the incoming track in early`() {
+        val plan = TransitionPlan(
+            transitionStyle = TransitionStyle.DJ_FILTER,
+            filterVariant = FilterTransitionVariant.HARD_BASS_SWAP,
+            transitionBeats = 8,
+            fadeSeconds = 4.0,
+        )
+        val result = FloatArray(2)
+
+        // Half way to the swap point the incoming track is already well up,
+        // and the outgoing one is still at full: the low end changes hands
+        // at the swap, not at the end of the blend.
+        DesktopTransitionRide.gains(plan, 0.25f, result)
+        assertTrue(result[1] > 0.6f, "the incoming track waited too long: ${result[1]}")
+        assertTrue(result[0] > 0.99f, "the outgoing track faded before the swap: ${result[0]}")
+    }
+
     /** The two filters as the ride aims them at [progress], glided to target. */
     private fun sides(plan: TransitionPlan, progress: Float): Pair<TransitionFilter, TransitionFilter> {
         val outgoing = TransitionFilter().apply { configure(channels, rate) }

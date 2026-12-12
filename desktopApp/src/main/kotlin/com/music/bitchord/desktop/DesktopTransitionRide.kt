@@ -19,6 +19,13 @@ internal object DesktopTransitionRide {
         when (plan.transitionStyle) {
             TransitionStyle.DJ_FILTER -> when (plan.filterVariant) {
                 FilterTransitionVariant.BASS_HANDOFF -> fallbackBassHandoff(plan, progress, outgoing, incoming)
+                FilterTransitionVariant.HARD_BASS_SWAP -> hardBassSwap(plan, progress, outgoing, incoming)
+                // The listener's way of saying "no filter move here": both tracks keep their full
+                // range, and the blend is a plain crossfade.
+                FilterTransitionVariant.FULL_RANGE -> {
+                    outgoing.open()
+                    incoming.open()
+                }
                 FilterTransitionVariant.SWEEP,
                 FilterTransitionVariant.ECHO_RIDE,
                 -> filterSweep(plan, progress, outgoing, incoming)
@@ -88,10 +95,20 @@ internal object DesktopTransitionRide {
                 styledOut = if (p <= swap) 1f else fall((p - swap) / (1f - swap))
             }
             TransitionStyle.DJ_FILTER -> when (plan.filterVariant) {
-                FilterTransitionVariant.BASS_HANDOFF -> {
+                // The handoff and the hard swap both ride the faders against
+                // the point the low end changes hands.
+                FilterTransitionVariant.BASS_HANDOFF,
+                FilterTransitionVariant.HARD_BASS_SWAP,
+                -> {
                     val swap = filterSwapAt(plan).toFloat()
                     styledOut = if (p <= swap) 1f else fall((p - swap) / (1f - swap))
                     styledIn = rise(p / swap)
+                }
+                // Nothing is taken out of the spectrum, so the faders are the
+                // plain pair.
+                FilterTransitionVariant.FULL_RANGE -> {
+                    styledOut = fall(p)
+                    styledIn = rise(p)
                 }
                 // The delay owns the outgoing fade: the deck fader must carry its repeats.
                 FilterTransitionVariant.ECHO_RIDE -> {
@@ -252,6 +269,25 @@ internal object DesktopTransitionRide {
     }
 
     /**
+     * Hands the low end over in one switch, the way a DJ drops a record in.
+     *
+     * Not a fade and not a glide: the low end is wholly on one deck until the
+     * swap point and wholly on the other after it, so no two kicks sound at
+     * once and neither of them goes silent.
+     */
+    private fun hardBassSwap(
+        plan: TransitionPlan,
+        progress: Float,
+        outgoing: TransitionFilter,
+        incoming: TransitionFilter,
+    ) {
+        val swapAt = filterSwapAt(plan)
+        val handover = if (progress >= swapAt) 1.0 else 0.0
+        outgoing.setCutoffs(TransitionFilter.OPEN_HZ, bassCutoff(handover))
+        incoming.setCutoffs(TransitionFilter.OPEN_HZ, bassCutoff(1.0 - handover))
+    }
+
+    /**
      * The outgoing track's low-pass through a beat-matched blend: open until [BLEND_EXIT_FROM],
      * then closing by the end.
      */
@@ -279,8 +315,10 @@ internal object DesktopTransitionRide {
     private fun filterSwapAt(plan: TransitionPlan): Double = onBar(
         plan,
         when (plan.filterVariant) {
+            FilterTransitionVariant.FULL_RANGE -> FILTER_BASS_SWAP_AT
             FilterTransitionVariant.SWEEP -> FILTER_BASS_SWAP_AT
             FilterTransitionVariant.BASS_HANDOFF -> 0.43
+            FilterTransitionVariant.HARD_BASS_SWAP -> FILTER_BASS_SWAP_AT
             FilterTransitionVariant.ECHO_RIDE -> 0.58
         },
     )

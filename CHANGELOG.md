@@ -7,6 +7,12 @@ Vassista PR stack carried on top. Generated from the combined branch; not a rele
 
 ## This build — the 3.4 test draft
 
+- **The desktop's filter ride knows the two Automix personalities Android
+  grew.** **Full range** and **Hard bass swap** had no desktop counterpart, and
+  the desktop build stopped compiling on them. **Full range** now leaves both
+  sides of the blend alone, and **Hard bass swap** hands the low end over in
+  one switch — wholly on one deck until the swap point, wholly on the other
+  after it — so two kicks never sound at once and neither of them goes silent.
 - **A like stays liked.** A tap fills the heart at once, and the write behind it
   now says so when it fails instead of quietly putting the heart back: one
   quiet retry first (the connection and the session both fail once and work a
