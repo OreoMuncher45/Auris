@@ -283,6 +283,7 @@ import com.music.bitchord.data.model.PLAYER_ART_PX
 import com.music.bitchord.data.model.PlaylistPrivacy
 import com.music.bitchord.data.model.ROW_ART_PX
 import com.music.bitchord.data.model.SearchFilter
+import com.music.bitchord.data.unreleased.UnreleasedArtistState
 import com.music.bitchord.data.model.SearchResult
 import com.music.bitchord.data.model.ShelfItem
 import com.music.bitchord.data.model.PlaybackSourceType
@@ -519,6 +520,8 @@ fun BitChordDesktopApp(onRequestExit: () -> Unit = {}) {
     DesktopUpdatePrompt()
     var destination by remember { mutableStateOf(DesktopDestination.LISTEN_NOW) }
     val searchState = remember { DesktopSearchState() }
+    // The Unreleased section's own state: its search, and the tracker card an artist row opens.
+    val unreleased = remember { DesktopUnreleasedController(scope) }
     val pages = remember { DesktopPagesState(persistence) }
     // What has been searched before.
     val searchHistory by DesktopSearchHistory.recent.collectAsState()
@@ -1166,6 +1169,23 @@ fun BitChordDesktopApp(onRequestExit: () -> Unit = {}) {
      * not want them. On clears the seed first, so the station is fetched again for the track
      * already playing rather than being refused as one this seed has been loaded for.
      */
+    /**
+     * The Unreleased section's switch. Off takes the filter with it, and closes
+     * any tracker card the section had open — the same rule as the phone.
+     */
+    fun setUnreleasedSearch(enabled: Boolean) {
+        settings.unreleasedSearch = enabled
+        persistence.saveBoolean("unreleased_search_enabled", enabled)
+        if (enabled) return
+        unreleased.clear()
+        if (searchState.filter == SearchFilter.UNRELEASED) {
+            searchState.filter = SearchFilter.ALL
+            searchState.rows = emptyList()
+            searchState.committed = false
+            searchState.error = null
+        }
+    }
+
     fun setAutoplay(enabled: Boolean) {
         if (DesktopListenTogether.state.value.controlsLocked) return
         settings.autoplay = enabled
@@ -1932,6 +1952,17 @@ fun BitChordDesktopApp(onRequestExit: () -> Unit = {}) {
     /** Typing, from the page's field or the sidebar's: the typeahead follows, and an empty field goes back to recents. */
     fun editQuery(text: String) {
         searchState.query = text
+        // Unreleased answers from the trackers, not from YouTube: its rows are
+        // drawn as they are typed, and a YouTube completion above them would
+        // replace the section with suggestions for a different catalogue.
+        if (searchState.filter == SearchFilter.UNRELEASED) {
+            searchState.typing = false
+            searchState.suggestions = emptyList()
+            searchState.typeahead = emptyList()
+            searchState.committed = text.isNotBlank()
+            unreleased.search(text)
+            return
+        }
         searchState.typing = true
         if (text.isBlank()) {
             searchState.committed = false
@@ -1946,6 +1977,16 @@ fun BitChordDesktopApp(onRequestExit: () -> Unit = {}) {
         destination = DesktopDestination.SEARCH
         searchState.typing = false
         searchState.suggestions = emptyList()
+        // The Unreleased filter has no YouTube result page to submit for: the
+        // section answers from the directory and the trackers, as it does
+        // while the query is being typed.
+        if (searchState.filter == SearchFilter.UNRELEASED) {
+            searchState.typeahead = emptyList()
+            searchState.committed = true
+            searchState.scrollReset++
+            unreleased.search(searchState.query)
+            return
+        }
         // Submitting is picking the first track the typeahead offered, as on the phone — or, with
         // none, the first the results bring back.
         val typedHit = searchState.typeahead.firstNotNullOfOrNull { row ->
@@ -3137,6 +3178,26 @@ fun BitChordDesktopApp(onRequestExit: () -> Unit = {}) {
                         sourceConfigs = sourceConfigs,
                         actions = dialogActions,
                     )
+                    // The artist's tracker, over the search page that asked for it.
+                    if (unreleased.artist != UnreleasedArtistState.Idle) {
+                        DesktopUnreleasedTracksDialog(
+                            state = unreleased.artist,
+                            onSelectTab = unreleased::selectTab,
+                            onLoadMore = unreleased::loadMore,
+                            onQueryChange = unreleased::queryTab,
+                            onPlayTracks = { songs, index ->
+                                playSongs(
+                                    songs,
+                                    index,
+                                    DesktopQueueSource(
+                                        DesktopStrings["unreleased_tracks", "Unreleased tracks"],
+                                        PlaybackSourceType.SEARCH,
+                                    ),
+                                )
+                            },
+                            onDismiss = unreleased::close,
+                        )
+                    }
                 },
             ) { contentPadding ->
                 // What the page area may ask of the window; see DesktopPageActions.
@@ -3235,6 +3296,7 @@ fun BitChordDesktopApp(onRequestExit: () -> Unit = {}) {
                             onSourceConfigsChange = { sourceConfigs = it },
                             onSourceStatus = { id, status -> sourceStatus = sourceStatus + (id to status) },
                             onAutoplayChange = ::setAutoplay,
+                            onUnreleasedSearchChange = ::setUnreleasedSearch,
                             onShuffleChange = ::setShuffle,
                             onSleepTimerCycle = ::cycleSleepTimer,
                             onLocalMusicChanged = { localMusicRevision++ },
@@ -3247,6 +3309,7 @@ fun BitChordDesktopApp(onRequestExit: () -> Unit = {}) {
                             overlays = overlays,
                             settings = settings,
                             searchState = searchState,
+                            unreleased = unreleased,
                             lists = pageLists,
                             actions = pageActions,
                             openMenu = openMenu,
@@ -4714,6 +4777,8 @@ internal fun DesktopSettingsScreen(
     onTestSource: (DesktopSourceConfig) -> Unit,
     onOpenIntegrations: () -> Unit,
     onOpenLicenses: () -> Unit,
+    unreleasedSearch: Boolean,
+    onUnreleasedSearchChange: (Boolean) -> Unit,
 ) {
     var editingSource by remember { mutableStateOf<DesktopSourceConfig?>(null) }
     val sourceProbeKey = sourceConfigs
@@ -5136,6 +5201,15 @@ internal fun DesktopSettingsScreen(
             }
             if (section == DesktopSettingsSection.MISCELLANEOUS) item {
                 SettingsGroup(DesktopStrings["miscellaneous", "Miscellaneous"]) {
+                    SettingsToggle(
+                        DesktopStrings["unreleased_search", "Unreleased music"],
+                        DesktopStrings[
+                            "unreleased_search_subtitle",
+                            "Adds an Unreleased section to search, and an artist's unreleased tracks to the artist menu",
+                        ],
+                        unreleasedSearch,
+                        onUnreleasedSearchChange,
+                    )
                     SettingsToggle(
                         DesktopStrings["d_dont_repeat_songs_in_current_session", "Don\u2019t repeat songs in current session"],
                         DesktopStrings["d_autoplay_wont_suggest_a_song_already_played_or_suggested", "AutoPlay won\u2019t suggest a song already played or suggested this session"],

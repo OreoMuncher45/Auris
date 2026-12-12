@@ -78,7 +78,6 @@ import com.music.bitchord.data.model.ShelfItem
 import com.music.bitchord.data.model.yourMixes
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.model.SongMenu
-import com.music.bitchord.data.model.songOrNull
 import com.music.bitchord.data.model.SubscriptionState
 import com.music.bitchord.data.model.UiState
 import com.music.bitchord.data.unreleased.UnreleasedArtist
@@ -87,7 +86,7 @@ import com.music.bitchord.data.unreleased.UnreleasedDirectory
 import com.music.bitchord.data.unreleased.UnreleasedSearchState
 import com.music.bitchord.data.unreleased.UnreleasedTab
 import com.music.bitchord.data.unreleased.UnreleasedTrackHit
-import com.music.bitchord.data.unreleased.matches
+import com.music.bitchord.data.unreleased.UnreleasedTrackSearch
 import com.music.bitchord.data.unreleased.UnreleasedTracker
 import com.music.bitchord.data.model.UserPlaylist
 import com.music.bitchord.data.model.SearchHistoryEntity
@@ -4092,10 +4091,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * that makes the section usable for finding a song rather than only its
      * author.
      *
-     * A whole tracker is megabytes, so the track half is bounded: at most
-     * [UNRELEASED_TRACKERS_SEARCHED] trackers, and only when the query is not
-     * simply an artist's exact name. The artist answer is published first, so
-     * an artist search stays as quick as it was.
+     * A whole tracker is megabytes, so the track half is bounded — at most
+     * [UnreleasedTrackSearch.MAX_TRACKERS] trackers, and only when the query
+     * is not simply an artist's exact name. The artist answer is published
+     * first, so an artist search stays as quick as it was.
      *
      * The answer follows the query as it is typed, so each keystroke
      * replaces the last answer rather than queueing behind it: the
@@ -4125,14 +4124,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 return@launch
             }
             val named = UnreleasedDirectory.search(all, term)
-            // Whether this query is an artist's own name. Then its tracks
-            // are not what was asked for, and reading a ten-thousand-row
-            // sheet to find rows that contain the artist's name is waste.
-            val exactArtist = named.any {
-                UnreleasedDirectory.normalize(it.name) == UnreleasedDirectory.normalize(term)
-            }
-            val readsTracks = !exactArtist && (named.isEmpty() || term.any { it.isWhitespace() })
-            if (!readsTracks) {
+            if (!UnreleasedTrackSearch.readsTracks(named, term)) {
                 _unreleasedSearch.value = if (named.isEmpty()) {
                     UnreleasedSearchState.Error(text(R.string.unreleased_no_artist))
                 } else {
@@ -4179,65 +4171,30 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     ): List<UnreleasedArtist> {
         val rows = YtMusicRepository.search(term, SearchFilter.SONGS).getOrNull().orEmpty()
         if (rows.isEmpty()) return emptyList()
-        val names = LinkedHashSet<String>()
-        rows.forEach { row ->
-            val song = row.songOrNull() ?: return@forEach
-            song.artist.split(ARTIST_SPLIT)
-                .map { it.trim() }
-                .filter { it.isNotEmpty() }
-                .forEach {
-                    if (names.size < UNRELEASED_ARTISTS_FROM_YOUTUBE) names.add(it)
-                }
-        }
-        return names.mapNotNull { name -> UnreleasedDirectory.match(all, name) }
+        return UnreleasedTrackSearch.artistNames(rows)
+            .mapNotNull { name -> UnreleasedDirectory.match(all, name) }
     }
 
     /**
-     * The rows in [artists]' trackers that match [term].
-     *
-     * Bounded twice: only the first [UNRELEASED_TRACKERS_SEARCHED] trackers
-     * with working links are read, and the answer stops at
-     * [UNRELEASED_TRACK_HITS]. A search is a question, not an archive, and a
-     * tracker's own order is the best rank it has.
+     * The rows in [artists]' trackers that match [term], through the search
+     * the desktop shares — see [UnreleasedTrackSearch.hits].
      */
     private suspend fun readUnreleasedTrackHits(
         artists: List<UnreleasedArtist>,
         term: String,
         generation: Int,
-    ): List<UnreleasedTrackHit> {
-        val candidates = artists
-            .filter { it.linksWork }
-            .sortedByDescending { it.best }
-            .distinctBy { it.trackerId }
-            .take(UNRELEASED_TRACKERS_SEARCHED)
-        val hits = mutableListOf<UnreleasedTrackHit>()
-        for (artist in candidates) {
-            if (hits.size >= UNRELEASED_TRACK_HITS) break
-            if (!currentCoroutineContext().isActive || generation != unreleasedSearchGeneration) break
-            val meta = UnreleasedTracker.meta(artist.trackerId).getOrNull() ?: continue
-            val tab = meta.unreleasedTab ?: continue
-            val rows = UnreleasedTracker.allTracks(artist.trackerId, tab.gid).getOrElse { failure ->
-                com.music.bitchord.data.TrackLog.w(
-                    "BitChord",
-                    "unreleased: search in ${artist.name} failed: ${failure.message}",
-                    about = artist.trackerId,
-                )
-                continue
-            }
-            if (!currentCoroutineContext().isActive || generation != unreleasedSearchGeneration) break
-            rows.asSequence()
-                .filter { it.matches(term) }
-                .take(UNRELEASED_TRACK_HITS - hits.size)
-                .forEach { track ->
-                    hits += UnreleasedTrackHit(
-                        artist = artist,
-                        trackerName = meta.name,
-                        track = track,
-                    )
-                }
-        }
-        return hits
-    }
+    ): List<UnreleasedTrackHit> = UnreleasedTrackSearch.hits(
+        artists = artists,
+        term = term,
+        isActive = { generation == unreleasedSearchGeneration },
+        onError = { artist, failure ->
+            com.music.bitchord.data.TrackLog.w(
+                "BitChord",
+                "unreleased: search in ${artist.name} failed: ${failure.message}",
+                about = artist.trackerId,
+            )
+        },
+    )
 
     /** Opens an artist's unreleased tracks, from the search section. */
     fun openUnreleasedArtist(artist: UnreleasedArtist) {
@@ -7047,18 +7004,6 @@ private const val UNRELEASED_PAGE = 50
 
 /** How long the unreleased search waits for typing to stop before reading a tracker. */
 private const val UNRELEASED_TRACK_SEARCH_DEBOUNCE_MS = 400L
-
-/** How many trackers one unreleased track search may read. */
-private const val UNRELEASED_TRACKERS_SEARCHED = 2
-
-/** How many rows one unreleased track search keeps. */
-private const val UNRELEASED_TRACK_HITS = 40
-
-/** How many artist names YouTube's answer may contribute to a track search. */
-private const val UNRELEASED_ARTISTS_FROM_YOUTUBE = 5
-
-/** The separators a collaboration's credit uses; see [com.music.bitchord.data.sources.TrackMatcher]. */
-private val ARTIST_SPLIT = Regex("""\s*(?:[,&/;]|\band\b|\bfeat\.?\b|\bft\.?\b|\bwith\b)\s*""")
 
 /** How many songs are taken from each of those playlists. */
 private const val FLOW_MOOD_PLAYLIST_SONGS = 60

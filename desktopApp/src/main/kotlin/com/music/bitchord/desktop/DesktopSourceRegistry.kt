@@ -320,6 +320,13 @@ internal object DesktopSourceRegistry {
         quality: String?,
         excludedSourceId: String? = null,
     ): Result<DesktopLiveResolution> = runCatching {
+        // A row that is already an address — a podcast episode, or an unreleased
+        // tracker's file — has nothing to race: no source owns it and YouTube has
+        // no id to look up. [resolve] plays it where it lies, so playback takes
+        // the same door rather than asking the sources to match a URL by title.
+        if (song.videoId.startsWith("http://") || song.videoId.startsWith("https://")) {
+            return@runCatching DesktopLiveResolution(resolve(song, quality, excludedSourceId).getOrThrow())
+        }
         val available = playbackAdapters(quality)
         val owned = available.any { it.owns(song) } ||
             DesktopModuleSource.parseTrack(song.videoId) != null ||

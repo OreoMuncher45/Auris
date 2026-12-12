@@ -56,6 +56,7 @@ internal fun DesktopSettingsHost(
     onSourceConfigsChange: (List<DesktopSourceConfig>) -> Unit,
     onSourceStatus: (id: String, status: String) -> Unit,
     onAutoplayChange: (Boolean) -> Unit,
+    onUnreleasedSearchChange: (Boolean) -> Unit,
     onShuffleChange: (Boolean) -> Unit,
     onSleepTimerCycle: () -> Unit,
     onLocalMusicChanged: () -> Unit,
@@ -276,6 +277,8 @@ internal fun DesktopSettingsHost(
                 },
                 onOpenIntegrations = { overlays.settingsPage = DesktopSettingsPage.INTEGRATIONS },
                 onOpenLicenses = { overlays.settingsPage = DesktopSettingsPage.LICENSES },
+                unreleasedSearch = settings.unreleasedSearch,
+                onUnreleasedSearchChange = onUnreleasedSearchChange,
             )
             DesktopSettingsPage.EQUALIZER -> DesktopEqualizerDialog(onDismiss = onBack)
             DesktopSettingsPage.AUDIO_OUTPUT -> DesktopAudioOutputDialog(onDismiss = onBack)
