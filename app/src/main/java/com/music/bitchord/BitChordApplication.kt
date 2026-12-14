@@ -448,6 +448,7 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory, Configu
             "bitchord_podcast_library", // PodcastLibrary
             "bitchord_local_playlists", // LocalPlaylistStore, from AppSettings.init
             "bitchord_saved_releases", // SavedReleaseStore, from AppSettings.init
+            "bitchord_unreleased_catalogue", // UnreleasedCatalogueStore, from AppSettings.init
             "bitchord_listen_together", // ListenTogether
             "bitchord_last_played", // LastPlayed
             "bitchord_party_queue_stash", // PartyPersonalQueueStash
