@@ -329,4 +329,6 @@
     <string name="unreleased_artists_section">Artistas</string>
     <string name="unreleased_tracks_section">Canciones</string>
     <string name="unreleased_searching_tracks">Leyendo canciones del tracker…</string>
+    <string name="unreleased_catalogue">Unreleased</string>
+    <string name="unreleased_catalogue_empty">Los tracks unreleased que guardes aparecen aquí. Mantén pulsado uno en la sección Unreleased para guardarlo.</string>
 </resources>

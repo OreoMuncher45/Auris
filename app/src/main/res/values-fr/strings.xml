@@ -1757,4 +1757,8 @@
     <string name="unreleased_no_track_match">Aucun titre de cet onglet ne correspond à cette recherche.</string>
     <string name="unreleased_search_tracks_hint">Rechercher les titres de cet onglet</string>
     <string name="unreleased_reading_tab">Lecture de tout l’onglet…</string>
+    <string name="save_to_unreleased">Garder dans unreleased</string>
+    <string name="remove_from_unreleased">Retirer d’unreleased</string>
+    <string name="unreleased_saved">Garder dans ton catalogue unreleased</string>
+    <string name="unreleased_removed">Retiré de ton catalogue unreleased</string>
 </resources>

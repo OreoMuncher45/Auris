@@ -517,6 +517,9 @@ fun BitChordDesktopApp(onRequestExit: () -> Unit = {}) {
     var personalPlayingStash by remember { mutableStateOf(false) }
     val persistence = remember { DesktopPersistence() }
     val settings = remember { DesktopAppSettings(persistence) }
+    // The listener's own catalogue of unreleased tracks: read once, when the
+    // window opens, like every other saved list on the desktop.
+    remember { DesktopUnreleasedCatalogue.load() }
     DesktopUpdatePrompt()
     var destination by remember { mutableStateOf(DesktopDestination.LISTEN_NOW) }
     val searchState = remember { DesktopSearchState() }
@@ -3185,6 +3188,7 @@ fun BitChordDesktopApp(onRequestExit: () -> Unit = {}) {
                             onSelectTab = unreleased::selectTab,
                             onLoadMore = unreleased::loadMore,
                             onQueryChange = unreleased::queryTab,
+                            onTrackLongPress = { song -> openMenu(song) },
                             onPlayTracks = { songs, index ->
                                 playSongs(
                                     songs,

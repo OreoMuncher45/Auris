@@ -1713,4 +1713,8 @@
     <string name="unreleased_no_track_match">Bu sekmede bu aramayla eşleşen parça yok.</string>
     <string name="unreleased_search_tracks_hint">Bu sekmenin parçalarını ara</string>
     <string name="unreleased_reading_tab">Tüm sekme okunuyor…</string>
+    <string name="save_to_unreleased">Unreleased içinde sakla</string>
+    <string name="remove_from_unreleased">Unreleased’dan kaldır</string>
+    <string name="unreleased_saved">Unreleased kataloğuna kaydedildi</string>
+    <string name="unreleased_removed">Unreleased kataloğundan kaldırıldı</string>
 </resources>

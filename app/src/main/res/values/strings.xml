@@ -1635,6 +1635,10 @@
     <string name="unreleased_updated">Updated %1$s</string>
     <string name="unreleased_load_more">Load more</string>
     <string name="unreleased_no_tracks">This tab has no tracks in it.</string>
+    <string name="save_to_unreleased">Keep in unreleased</string>
+    <string name="remove_from_unreleased">Remove from unreleased</string>
+    <string name="unreleased_saved">Kept in your unreleased catalogue</string>
+    <string name="unreleased_removed">Removed from your unreleased catalogue</string>
     <string name="unreleased_no_track_match">No track in this tab matches that search.</string>
     <string name="unreleased_search_tracks_hint">Search this tab\'s tracks</string>
     <string name="unreleased_reading_tab">Reading the whole tab…</string>

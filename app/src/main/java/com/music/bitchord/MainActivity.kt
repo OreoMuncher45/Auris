@@ -4015,6 +4015,11 @@ internal fun BitChordApp(
             // A History row carries YouTube's own "remove from history" token,
             // and only a menu opened there may spend it.
             val historyToken = song.feedbackToken?.takeIf { sheets.songMenu.fromHistory && !fromPlayer }
+            // The listener's own catalogue of unreleased tracks: which of these
+            // rows are already kept, so the menu can offer to take one back
+            // out rather than to keep it twice.
+            val unreleasedCatalogue by com.music.bitchord.data.unreleased.UnreleasedCatalogue.entries
+                .collectAsStateWithLifecycle()
             SongActionsSheet(
                 song = song,
                 presentation = presentation,
@@ -4116,6 +4121,27 @@ internal fun BitChordApp(
                         viewModel.reloadLocalDetail(folder.browseId)
                     }
                 },
+                // The unreleased catalogue: the listener's own list of tracker
+                // rows worth keeping. Offered for a track that came from a
+                // tracker, signed in or not — it lives on the device.
+                onSaveUnreleased = if (
+                    song.playbackSource == com.music.bitchord.data.unreleased.UNRELEASED_PLAYBACK_SOURCE
+                ) {
+                    {
+                        sheets.songMenu.song = null
+                        val saved = com.music.bitchord.data.unreleased.UnreleasedCatalogue.toggle(song)
+                        Toast.makeText(
+                            context,
+                            context.getString(
+                                if (saved) R.string.unreleased_saved else R.string.unreleased_removed,
+                            ),
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    }
+                } else {
+                    null
+                },
+                unreleasedSaved = unreleasedCatalogue.any { it.id == song.videoId },
                 onOpenAlbum = { id ->
                     openPage(
                         id,
@@ -5427,6 +5453,10 @@ internal fun BitChordApp(
             },
             onSignedIn = { nav.selectedTab = TAB_LIBRARY },
             onOpenSettings = { nav.showSettings = true },
+            // Holding an unreleased track opens the same menu any other song's
+            // hold opens; the overlays are drawn over the page, so the menu
+            // has to be opened from here.
+            onOpenSongMenu = { song -> openSongMenu(song) },
             showQueueNotice = showQueueNotice,
             tracks = TrackListActions(
                 play = play,
@@ -5487,6 +5517,10 @@ private fun RootPage(
     // The section's answer: the artists whose trackers hold unreleased
     // tracks.
     val unreleasedSearch by viewModel.unreleasedSearch.collectAsStateWithLifecycle()
+    // The listener's own catalogue of unreleased tracks: what they have kept,
+    // and which of the rows on screen are already in it.
+    val unreleasedCatalogue by com.music.bitchord.data.unreleased.UnreleasedCatalogue.entries
+        .collectAsStateWithLifecycle()
     val query by inputs.queryState
     val refreshing by inputs.refreshingState
     val savedCollections by inputs.savedCollectionsState
@@ -6650,6 +6684,8 @@ private fun RootPage(
             // says otherwise, and then the pill is not offered at all.
             unreleased = if (unreleasedEnabled) unreleasedSearch else null,
             onUnreleasedArtistClick = { artist -> viewModel.openUnreleasedArtist(artist) },
+            onUnreleasedTrackLongPress = { song -> pageActions.openSongMenu(song) },
+            unreleasedSavedIds = unreleasedCatalogue.map { it.id }.toSet(),
             onUnreleasedTrackClick = { songs, index ->
                 pageActions.playFrom(
                     songs,
@@ -6728,6 +6764,28 @@ private fun RootPage(
                 inputs.savedPlaylistItems + inputs.localPlaylistItems
             },
             savedAlbums = inputs.savedAlbumItems,
+            // The listener's own catalogue of unreleased tracks: a segment of
+            // its own, beside the folders and the downloads, because a tracker
+            // row is none of those things — it is a row somebody else keeps.
+            // The segment stays while the catalogue has anything in it, even
+            // if the search switch is off: a track that was kept should not
+            // become unreachable.
+            showUnreleasedSegment = unreleasedEnabled || unreleasedCatalogue.isNotEmpty(),
+            unreleasedTracks = unreleasedCatalogue,
+            onUnreleasedTrackClick = { song, index ->
+                val songs = unreleasedCatalogue.map { it.toSong() }
+                val at = songs.indexOfFirst { it.videoId == song.videoId }.takeIf { it >= 0 } ?: index
+                pageActions.playFrom(
+                    songs,
+                    at,
+                    QueueSource(
+                        context.getString(R.string.unreleased_tracks),
+                        PlaybackSourceType.BROWSE,
+                        "unreleased:catalogue",
+                    ),
+                )
+            },
+            onUnreleasedTrackLongPress = { song -> pageActions.openSongMenu(song) },
             podcastShelves = remember(podcastsEnabled, podcastLikedShelf, podcastLaterShelf) {
                 if (podcastsEnabled) {
                     listOfNotNull(podcastLikedShelf, podcastLaterShelf)
@@ -7037,6 +7095,8 @@ private fun RootOverlays(
     showQueueNotice: (String) -> Unit,
     tracks: TrackListActions,
     smartDownloadPodcast: (Song?) -> Unit,
+    /** Opens a track's menu — the sheet every other song's hold opens. */
+    onOpenSongMenu: (Song) -> Unit,
 ) {
     val context = LocalContext.current
     // The artist's unreleased tracks, when one is open.
@@ -7048,6 +7108,26 @@ private fun RootOverlays(
     val playlists by viewModel.playlists.collectAsStateWithLifecycle()
     val playlistsLoading by viewModel.playlistsLoading.collectAsStateWithLifecycle()
     // ---- Album / playlist detail ----
+    // The artist's unreleased tracks, over whatever page asked for them.
+    // A row whose tracker link names audio plays here like any other queue
+    // row; a row that only has a news link or a picture stays a link.
+    //
+    // Drawn before the track menu rather than after it: holding a row here
+    // opens that menu, and a menu drawn under this card would be a menu the
+    // listener cannot see.
+    if (unreleasedArtist != com.music.bitchord.data.unreleased.UnreleasedArtistState.Idle) {
+        UnreleasedTracksOverlay(
+            state = unreleasedArtist,
+            onSelectTab = viewModel::selectUnreleasedTab,
+            onLoadMore = viewModel::loadMoreUnreleasedTracks,
+            onQueryChange = viewModel::searchUnreleasedTab,
+            onPlayTracks = { songs, index -> tracks.play(songs, index) },
+            onTrackLongPress = onOpenSongMenu,
+            onOpenLink = { url -> openUnreleasedLink(context, url) },
+            onDismiss = viewModel::closeUnreleasedArtist,
+        )
+    }
+
     // ---- Track actions ----
     // One body for every frame of the track menu: hung off the ⋮ that was
     // tapped, and the popup a held row lifts into. Every callback below is
@@ -7986,21 +8066,6 @@ private fun RootOverlays(
             which = which,
             hazeState = hazeState,
             onDismiss = { sheets.discordDialog = null },
-        )
-    }
-
-    // The artist's unreleased tracks, over whatever page asked for them.
-    // A row whose tracker link names audio plays here like any other queue
-    // row; a row that only has a news link or a picture stays a link.
-    if (unreleasedArtist != com.music.bitchord.data.unreleased.UnreleasedArtistState.Idle) {
-        UnreleasedTracksOverlay(
-            state = unreleasedArtist,
-            onSelectTab = viewModel::selectUnreleasedTab,
-            onLoadMore = viewModel::loadMoreUnreleasedTracks,
-            onQueryChange = viewModel::searchUnreleasedTab,
-            onPlayTracks = { songs, index -> tracks.play(songs, index) },
-            onOpenLink = { url -> openUnreleasedLink(context, url) },
-            onDismiss = viewModel::closeUnreleasedArtist,
         )
     }
 

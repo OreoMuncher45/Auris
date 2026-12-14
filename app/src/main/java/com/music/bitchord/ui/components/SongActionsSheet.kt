@@ -46,6 +46,8 @@ import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material.icons.rounded.SurroundSound
+import androidx.compose.material.icons.rounded.BookmarkAdd
+import androidx.compose.material.icons.rounded.BookmarkRemove
 import androidx.compose.material.icons.rounded.PlaylistRemove
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.ThumbDown
@@ -165,6 +167,17 @@ fun SongActionsSheet(
      * hides the row.
      */
     onRemoveFromFolder: (() -> Unit)? = null,
+    /**
+     * Keeps this track in the listener's own unreleased catalogue, or takes
+     * it back out. Null hides the row — only a track that came from a tracker
+     * has a place in that catalogue.
+     *
+     * The catalogue is on the device, like a folder, so the row is offered
+     * whether or not anyone is signed in.
+     */
+    onSaveUnreleased: (() -> Unit)? = null,
+    /** Whether the track is in the unreleased catalogue already. */
+    unreleasedSaved: Boolean = false,
     /**
      * Takes this track out of the song cache. Null hides the row — the caller
      * passes one only while the cache actually holds some of it.
@@ -421,6 +434,18 @@ fun SongActionsSheet(
             ActionRow(
                 icon = Icons.Rounded.PlaylistRemove,
                 label = stringResource(R.string.remove_from_folder),
+                accent = palette.accent,
+                onClick = it,
+            )
+        }
+        // The unreleased catalogue: the listener's own list of tracker rows
+        // worth keeping, kept on the device beside the folders.
+        onSaveUnreleased?.let {
+            ActionRow(
+                icon = if (unreleasedSaved) Icons.Rounded.BookmarkRemove else Icons.Rounded.BookmarkAdd,
+                label = stringResource(
+                    if (unreleasedSaved) R.string.remove_from_unreleased else R.string.save_to_unreleased,
+                ),
                 accent = palette.accent,
                 onClick = it,
             )

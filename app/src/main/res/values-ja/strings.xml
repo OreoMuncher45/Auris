@@ -1734,4 +1734,8 @@
     <string name="unreleased_no_track_match">このタブにその検索に一致するトラックはありません。</string>
     <string name="unreleased_search_tracks_hint">このタブのトラックを検索</string>
     <string name="unreleased_reading_tab">タブ全体を読み込んでいます…</string>
+    <string name="save_to_unreleased">Unreleased に保存</string>
+    <string name="remove_from_unreleased">Unreleased から削除</string>
+    <string name="unreleased_saved">Unreleased カタログに保存しました</string>
+    <string name="unreleased_removed">Unreleased カタログから削除しました</string>
 </resources>

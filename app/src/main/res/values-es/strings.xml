@@ -1728,4 +1728,8 @@
     <string name="unreleased_no_track_match">Ninguna canción de esta pestaña coincide con esa búsqueda.</string>
     <string name="unreleased_search_tracks_hint">Buscar canciones de esta pestaña</string>
     <string name="unreleased_reading_tab">Leyendo toda la pestaña…</string>
+    <string name="save_to_unreleased">Guardar en unreleased</string>
+    <string name="remove_from_unreleased">Quitar de unreleased</string>
+    <string name="unreleased_saved">Guardado en tu catálogo de unreleased</string>
+    <string name="unreleased_removed">Eliminado de tu catálogo de unreleased</string>
 </resources>

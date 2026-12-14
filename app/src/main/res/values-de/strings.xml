@@ -1756,4 +1756,8 @@
     <string name="unreleased_no_track_match">Kein Titel in diesem Tab entspricht dieser Suche.</string>
     <string name="unreleased_search_tracks_hint">Titel dieses Tabs suchen</string>
     <string name="unreleased_reading_tab">Der ganze Tab wird gelesen…</string>
+    <string name="save_to_unreleased">In Unreleased behalten</string>
+    <string name="remove_from_unreleased">Aus Unreleased entfernen</string>
+    <string name="unreleased_saved">In deinem Unreleased-Katalog gespeichert</string>
+    <string name="unreleased_removed">Aus deinem Unreleased-Katalog entfernt</string>
 </resources>

@@ -1695,4 +1695,8 @@
     <string name="unreleased_no_track_match">Nessun brano in questa scheda corrisponde a questa ricerca.</string>
     <string name="unreleased_search_tracks_hint">Cerca i brani di questa scheda</string>
     <string name="unreleased_reading_tab">Lettura dell’intera scheda…</string>
+    <string name="save_to_unreleased">Salva in unreleased</string>
+    <string name="remove_from_unreleased">Rimuovi da unreleased</string>
+    <string name="unreleased_saved">Salvato nel tuo catalogo unreleased</string>
+    <string name="unreleased_removed">Rimosso dal tuo catalogo unreleased</string>
 </resources>

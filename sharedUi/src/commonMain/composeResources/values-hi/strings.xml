@@ -329,4 +329,6 @@
     <string name="unreleased_artists_section">कलाकार</string>
     <string name="unreleased_tracks_section">ट्रैक</string>
     <string name="unreleased_searching_tracks">ट्रैकर के ट्रैक पढ़े जा रहे हैं…</string>
+    <string name="unreleased_catalogue">Unreleased</string>
+    <string name="unreleased_catalogue_empty">आपके द्वारा रखे गए Unreleased ट्रैक यहाँ दिखते हैं। किसी ट्रैक को रखने के लिए Unreleased सेक्शन में उसे देर तक दबाएँ।</string>
 </resources>

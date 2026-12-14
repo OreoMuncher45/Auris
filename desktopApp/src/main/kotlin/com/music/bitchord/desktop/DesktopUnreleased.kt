@@ -48,6 +48,7 @@ import com.music.bitchord.data.unreleased.UnreleasedTrack
 import com.music.bitchord.data.unreleased.UnreleasedTrackSearch
 import com.music.bitchord.data.unreleased.UnreleasedTracker
 import com.music.bitchord.data.unreleased.toSong
+import com.music.bitchord.ui.components.contextClick
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -290,6 +291,8 @@ internal fun DesktopUnreleasedTracksDialog(
     onLoadMore: () -> Unit,
     onQueryChange: (String) -> Unit,
     onPlayTracks: (List<Song>, Int) -> Unit,
+    /** Right-clicking a track opens the same menu any other song's does. */
+    onTrackLongPress: (Song) -> Unit,
     onDismiss: () -> Unit,
 ) {
     DesktopDialogPanel(onDismiss = onDismiss, maxWidth = 720) {
@@ -355,7 +358,11 @@ internal fun DesktopUnreleasedTracksDialog(
                 )
                 val rows = state.visibleRows
                 val playable = rows.mapNotNull { track ->
-                    track.toSong(state.artistName)?.let { song -> track to song }
+                    track.toSong(
+                        artist = state.artistName,
+                        tracker = state.trackerName,
+                        trackerId = state.artist.trackerId,
+                    )?.let { song -> track to song }
                 }
                 if (rows.isEmpty() && !state.loadingMore && !state.loadingAll) {
                     Text(
@@ -372,11 +379,13 @@ internal fun DesktopUnreleasedTracksDialog(
                 LazyColumn(Modifier.fillMaxWidth().heightIn(max = 460.dp)) {
                     itemsIndexed(rows, key = { index, row -> "$index:${row.title}" }) { index, track ->
                         val playIndex = playable.indexOfFirst { it.first === track }
+                        val song = playable.getOrNull(playIndex)?.second
                         DesktopUnreleasedTrackRow(
                             track = track,
                             onPlay = playIndex.takeIf { it >= 0 }?.let { at ->
                                 { onPlayTracks(playable.map { it.second }, at) }
                             },
+                            onLongPress = song?.let { held -> { onTrackLongPress(held) } },
                         )
                         if (index < rows.lastIndex) {
                             HorizontalDivider(
@@ -464,11 +473,16 @@ private fun DesktopUnreleasedHeader(title: String, subtitle: String?, onDismiss:
 
 /** One tracker row: what the sheet says, and the file behind it when there is one. */
 @Composable
-private fun DesktopUnreleasedTrackRow(track: UnreleasedTrack, onPlay: (() -> Unit)?) {
+private fun DesktopUnreleasedTrackRow(
+    track: UnreleasedTrack,
+    onPlay: (() -> Unit)?,
+    onLongPress: (() -> Unit)? = null,
+) {
     Row(
         Modifier
             .fillMaxWidth()
             .let { row -> if (onPlay != null) row.desktopRowClickable(onClick = onPlay) else row }
+            .contextClick(onLongPress)
             .padding(horizontal = 20.dp, vertical = 10.dp),
         verticalAlignment = Alignment.Top,
     ) {

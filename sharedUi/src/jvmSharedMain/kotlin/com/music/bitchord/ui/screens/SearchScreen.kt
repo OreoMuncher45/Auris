@@ -176,6 +176,10 @@ fun SearchScreen(
     onUnreleasedArtistClick: ((UnreleasedArtist) -> Unit)? = null,
     /** A playable track in the Unreleased section was tapped. */
     onUnreleasedTrackClick: ((List<Song>, Int) -> Unit)? = null,
+    /** A playable track in the Unreleased section was held. */
+    onUnreleasedTrackLongPress: ((Song) -> Unit)? = null,
+    /** The unreleased tracks already in the listener's own catalogue. */
+    unreleasedSavedIds: Set<String> = emptySet(),
 ) {
     val focusRequester = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
@@ -309,6 +313,8 @@ fun SearchScreen(
                     state = unreleased ?: UnreleasedSearchState.Idle,
                     onArtistClick = onUnreleasedArtistClick,
                     onTrackClick = onUnreleasedTrackClick,
+                    onTrackLongPress = onUnreleasedTrackLongPress,
+                    savedTrackIds = unreleasedSavedIds,
                 )
                 results == null -> if (history.isEmpty()) {
                     item { MessageState(stringResource(Res.string.search_empty)) }

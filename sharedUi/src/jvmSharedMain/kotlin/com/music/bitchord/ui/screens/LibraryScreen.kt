@@ -66,7 +66,9 @@ import com.music.bitchord.data.model.LibraryPage
 import com.music.bitchord.data.model.ROW_ART_PX
 import com.music.bitchord.data.model.artworkAt
 import com.music.bitchord.data.model.ShelfItem
+import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.model.UiState
+import com.music.bitchord.data.unreleased.UnreleasedSavedTrack
 import com.music.bitchord.data.settings.LibrarySort
 import com.music.bitchord.ui.AppUi
 import coil3.compose.AsyncImage
@@ -107,12 +109,17 @@ import com.music.bitchord.ui.components.librarySkeleton
  *
  * The playlists come first: they are what a signed-in listener came to this
  * page for, and the device's own folders are the fallback for everyone else.
+ *
+ * The Unreleased segment is the listener's own catalogue of tracker rows they
+ * kept, and it is only there when the feature is on — a tab for something
+ * empty is a tab that says nothing.
  */
 enum class LibrarySegment {
     Playlists,
     Device,
     Artists,
     Albums,
+    Unreleased,
 }
 
 /**
@@ -198,6 +205,23 @@ fun LibraryScreen(
      */
     segment: LibrarySegment? = null,
     onSegmentChange: ((LibrarySegment) -> Unit)? = null,
+    /**
+     * Whether the Unreleased segment is offered at all.
+     *
+     * Off unless the listener turned the Unreleased feature on: the segment
+     * holds the tracker rows they kept, and a tab for an empty catalogue says
+     * nothing they did not already know.
+     */
+    showUnreleasedSegment: Boolean = false,
+    /**
+     * The listener's own unreleased catalogue: the tracker rows they kept,
+     * newest first.
+     */
+    unreleasedTracks: List<UnreleasedSavedTrack> = emptyList(),
+    /** A saved unreleased track was tapped: it plays as any other queue row. */
+    onUnreleasedTrackClick: ((Song, Int) -> Unit)? = null,
+    /** A saved unreleased track was held: the same menu any other song has. */
+    onUnreleasedTrackLongPress: ((Song) -> Unit)? = null,
 ) {
     val pinnedPlaylists by AppUi.host.pinnedPlaylists.collectAsStateWithLifecycle()
     val onDevice = stringResource(Res.string.on_device)
@@ -250,6 +274,7 @@ fun LibraryScreen(
                     selected = currentSegment,
                     onSelect = { setSegment(it) },
                     onCreate = onNewFolder,
+                    showUnreleased = showUnreleasedSegment,
                     modifier = Modifier.padding(horizontal = PAGE_GUTTER, vertical = 6.dp),
                 )
             }
@@ -380,6 +405,45 @@ fun LibraryScreen(
                         item(key = "empty:albums", contentType = LazyContent.MESSAGE) { LibraryEmptySegment() }
                     }
                 }
+
+                LibrarySegment.Unreleased -> {
+                    // The listener's own catalogue of tracker rows they kept.
+                    // The segment's own search filters it, like every other
+                    // segment's.
+                    val kept = unreleasedTracks.filter { entry ->
+                        query.isBlank() || listOfNotNull(
+                            entry.title,
+                            entry.artist,
+                            entry.tracker,
+                            entry.era,
+                        ).any { it.contains(query.trim(), ignoreCase = true) }
+                    }
+                    if (kept.isEmpty()) {
+                        item(key = "empty:unreleased", contentType = LazyContent.MESSAGE) {
+                            Text(
+                                text = if (unreleasedTracks.isEmpty()) {
+                                    stringResource(Res.string.unreleased_catalogue_empty)
+                                } else {
+                                    stringResource(Res.string.library_empty_segment)
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = PAGE_GUTTER, vertical = 26.dp),
+                            )
+                        }
+                    } else {
+                        itemsIndexed(
+                            kept,
+                            key = { _, entry -> "unreleased:${entry.id}" },
+                        ) { index, entry ->
+                            UnreleasedSavedRow(
+                                entry = entry,
+                                onClick = { onUnreleasedTrackClick?.invoke(entry.toSong(), index) },
+                                onLongPress = { onUnreleasedTrackLongPress?.invoke(entry.toSong()) },
+                            )
+                        }
+                    }
+                }
             }
 
             if (!signedIn) {
@@ -427,14 +491,18 @@ private fun LibrarySegmentBar(
     selected: LibrarySegment,
     onSelect: (LibrarySegment) -> Unit,
     onCreate: () -> Unit,
+    showUnreleased: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    val labels = listOf(
-        stringResource(Res.string.playlists),
-        stringResource(Res.string.on_device),
-        stringResource(Res.string.artists),
-        stringResource(Res.string.albums),
-    )
+    // The segment and its label together, so a segment that is not offered
+    // takes its label with it.
+    val segments = buildList {
+        add(LibrarySegment.Playlists to stringResource(Res.string.playlists))
+        add(LibrarySegment.Device to stringResource(Res.string.on_device))
+        add(LibrarySegment.Artists to stringResource(Res.string.artists))
+        add(LibrarySegment.Albums to stringResource(Res.string.albums))
+        if (showUnreleased) add(LibrarySegment.Unreleased to stringResource(Res.string.unreleased_catalogue))
+    }
     Row(
         modifier = modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -446,8 +514,7 @@ private fun LibrarySegmentBar(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            labels.forEachIndexed { index, label ->
-                val value = LibrarySegment.entries[index]
+            segments.forEach { (value, label) ->
                 val chosen = value == selected
                 Text(
                     text = label,
@@ -496,6 +563,64 @@ private fun LibraryEmptySegment() {
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.padding(horizontal = PAGE_GUTTER, vertical = 26.dp),
     )
+}
+
+/**
+ * One row of the listener's own unreleased catalogue.
+ *
+ * A tracker row has no sleeve of its own, so the artist's photograph stands
+ * in for one, and the line under the title says which sheet the row came
+ * from — the sheet is what makes "Hell Of A Life [V2]" mean anything later.
+ *
+ * Holding the row opens the same menu any other song's hold opens.
+ */
+@Composable
+private fun UnreleasedSavedRow(
+    entry: UnreleasedSavedTrack,
+    onClick: () -> Unit,
+    onLongPress: () -> Unit,
+) {
+    val facts = listOfNotNull(
+        entry.artist.takeIf { it.isNotBlank() },
+        entry.tracker,
+        entry.era,
+        entry.durationText,
+    )
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .longPressMenuClickable(onClick = onClick, onLongClick = onLongPress)
+            .padding(horizontal = PAGE_GUTTER, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        AsyncImage(
+            model = entry.coverUrl,
+            contentDescription = null,
+            modifier = Modifier
+                .size(52.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant),
+        )
+        Spacer(Modifier.width(14.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = entry.title,
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onBackground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (facts.isNotEmpty()) {
+                Text(
+                    text = facts.joinToString(" · "),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
 }
 
 /** One of the Library's folder rows: the page [item] opens, behind [icon]. */

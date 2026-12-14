@@ -143,8 +143,18 @@ object UnreleasedDirectory {
             .filter { it.isLetterOrDigit() }
 
     /** The artist's photograph, when the directory has one. */
-    fun imageUrl(artist: UnreleasedArtist): String =
-        "$ASSET_BASE/${artist.name.lowercase().filter { it.isLetterOrDigit() }}.webp"
+    fun imageUrl(artist: UnreleasedArtist): String = imageUrlFor(artist.name)
+
+    /**
+     * The artist's photograph, by name.
+     *
+     * The directory's portraits are named after the artist, so a track played
+     * from a tracker can carry one even when the sheet gave the row no cover
+     * of its own — which is most rows, and leaves the player and the saved
+     * catalogue with something to draw.
+     */
+    fun imageUrlFor(name: String): String =
+        "$ASSET_BASE/${name.lowercase().filter { it.isLetterOrDigit() }}.webp"
 
     /**
      * The artist's name as a person writes it, without the tracker notes the

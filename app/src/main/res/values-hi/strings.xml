@@ -1756,4 +1756,8 @@
     <string name="unreleased_no_track_match">इस टैब में कोई ट्रैक इस खोज से मेल नहीं खाता।</string>
     <string name="unreleased_search_tracks_hint">इस टैब के ट्रैक खोजें</string>
     <string name="unreleased_reading_tab">पूरा टैब पढ़ा जा रहा है…</string>
+    <string name="save_to_unreleased">Unreleased में रखें</string>
+    <string name="remove_from_unreleased">Unreleased से हटाएँ</string>
+    <string name="unreleased_saved">आपकी Unreleased सूची में सहेजा गया</string>
+    <string name="unreleased_removed">आपकी Unreleased सूची से हटाया गया</string>
 </resources>

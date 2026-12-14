@@ -329,4 +329,6 @@
     <string name="unreleased_artists_section">Artis</string>
     <string name="unreleased_tracks_section">Trek</string>
     <string name="unreleased_searching_tracks">Membaca trek pelacak…</string>
+    <string name="unreleased_catalogue">Unreleased</string>
+    <string name="unreleased_catalogue_empty">Trek unreleased yang Anda simpan muncul di sini. Tahan satu trek di bagian Unreleased untuk menyimpannya.</string>
 </resources>

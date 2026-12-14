@@ -329,4 +329,6 @@
     <string name="unreleased_artists_section">Artistas</string>
     <string name="unreleased_tracks_section">Faixas</string>
     <string name="unreleased_searching_tracks">Lendo faixas do rastreador…</string>
+    <string name="unreleased_catalogue">Unreleased</string>
+    <string name="unreleased_catalogue_empty">As faixas unreleased que guardares aparecem aqui. Mantém uma faixa premida na secção Unreleased para a guardar.</string>
 </resources>

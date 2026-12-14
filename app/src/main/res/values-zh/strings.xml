@@ -1733,4 +1733,8 @@
     <string name="unreleased_no_track_match">此标签页中没有与该搜索匹配的曲目。</string>
     <string name="unreleased_search_tracks_hint">搜索此标签页的曲目</string>
     <string name="unreleased_reading_tab">正在读取整个标签页…</string>
+    <string name="save_to_unreleased">保留到 unreleased</string>
+    <string name="remove_from_unreleased">从 unreleased 移除</string>
+    <string name="unreleased_saved">已保存在你的 unreleased 收藏中</string>
+    <string name="unreleased_removed">已从你的 unreleased 收藏中移除</string>
 </resources>

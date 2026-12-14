@@ -1673,4 +1673,8 @@
     <string name="unreleased_no_track_match">Không có bản nhạc nào trong thẻ này khớp với tìm kiếm này.</string>
     <string name="unreleased_search_tracks_hint">Tìm bản nhạc trong thẻ này</string>
     <string name="unreleased_reading_tab">Đang đọc toàn bộ thẻ…</string>
+    <string name="save_to_unreleased">Lưu vào unreleased</string>
+    <string name="remove_from_unreleased">Xóa khỏi unreleased</string>
+    <string name="unreleased_saved">Đã lưu vào danh mục unreleased của bạn</string>
+    <string name="unreleased_removed">Đã xóa khỏi danh mục unreleased của bạn</string>
 </resources>

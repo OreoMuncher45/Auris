@@ -329,4 +329,6 @@
     <string name="unreleased_artists_section">アーティスト</string>
     <string name="unreleased_tracks_section">トラック</string>
     <string name="unreleased_searching_tracks">トラッカーのトラックを読み込んでいます…</string>
+    <string name="unreleased_catalogue">Unreleased</string>
+    <string name="unreleased_catalogue_empty">保存した Unreleased トラックはここに表示されます。Unreleased セクションでトラックを長押しすると保存できます。</string>
 </resources>

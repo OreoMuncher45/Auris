@@ -1739,4 +1739,8 @@
     <string name="unreleased_no_track_match">ไม่มีเพลงในแท็บนี้ตรงกับการค้นหานี้</string>
     <string name="unreleased_search_tracks_hint">ค้นหาเพลงในแท็บนี้</string>
     <string name="unreleased_reading_tab">กำลังอ่านทั้งแท็บ…</string>
+    <string name="save_to_unreleased">เก็บใน unreleased</string>
+    <string name="remove_from_unreleased">นำออกจาก unreleased</string>
+    <string name="unreleased_saved">เก็บไว้ในแคตตาล็อก unreleased ของคุณ</string>
+    <string name="unreleased_removed">นำออกจากแคตตาล็อก unreleased ของคุณแล้ว</string>
 </resources>

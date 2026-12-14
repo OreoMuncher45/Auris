@@ -329,4 +329,6 @@
     <string name="unreleased_artists_section">Artisti</string>
     <string name="unreleased_tracks_section">Brani</string>
     <string name="unreleased_searching_tracks">Lettura dei brani del tracker…</string>
+    <string name="unreleased_catalogue">Unreleased</string>
+    <string name="unreleased_catalogue_empty">I brani unreleased che tieni sono elencati qui. Tieni premuto un brano nella sezione Unreleased per salvarlo.</string>
 </resources>

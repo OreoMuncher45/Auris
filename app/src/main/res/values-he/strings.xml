@@ -1761,4 +1761,8 @@
     <string name="unreleased_no_track_match">אין רצועה בלשונית הזו שמתאימה לחיפוש הזה.</string>
     <string name="unreleased_search_tracks_hint">חיפוש רצועות בלשונית הזו</string>
     <string name="unreleased_reading_tab">קורא את כל הלשונית…</string>
+    <string name="save_to_unreleased">שמירה ב-unreleased</string>
+    <string name="remove_from_unreleased">הסרה מ-unreleased</string>
+    <string name="unreleased_saved">נשמר בקטלוג ה-unreleased שלך</string>
+    <string name="unreleased_removed">הוסר מקטלוג ה-unreleased שלך</string>
 </resources>

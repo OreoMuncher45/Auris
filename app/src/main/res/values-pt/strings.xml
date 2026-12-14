@@ -1761,4 +1761,8 @@
     <string name="unreleased_no_track_match">Nenhuma faixa nesta aba corresponde a essa pesquisa.</string>
     <string name="unreleased_search_tracks_hint">Pesquisar faixas desta aba</string>
     <string name="unreleased_reading_tab">Lendo toda a aba…</string>
+    <string name="save_to_unreleased">Guardar em unreleased</string>
+    <string name="remove_from_unreleased">Remover de unreleased</string>
+    <string name="unreleased_saved">Guardado no seu catálogo de unreleased</string>
+    <string name="unreleased_removed">Removido do seu catálogo de unreleased</string>
 </resources>

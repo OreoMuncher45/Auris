@@ -329,4 +329,6 @@
     <string name="unreleased_artists_section">אמנים</string>
     <string name="unreleased_tracks_section">רצועות</string>
     <string name="unreleased_searching_tracks">קורא רצועות מהמעקב…</string>
+    <string name="unreleased_catalogue">Unreleased</string>
+    <string name="unreleased_catalogue_empty">הרצועות ה-unreleased שתשמור מופיעות כאן. החזק רצועה במקטע Unreleased כדי לשמור אותה.</string>
 </resources>

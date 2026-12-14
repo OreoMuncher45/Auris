@@ -53,6 +53,7 @@ import com.music.bitchord.data.unreleased.UnreleasedTrack
 import com.music.bitchord.data.unreleased.toSong
 import com.music.bitchord.ui.components.MessageState
 import com.music.bitchord.ui.components.PAGE_GUTTER
+import com.music.bitchord.ui.components.longPressMenuClickable
 import com.music.bitchord.ui.components.SCRIM_COLOR
 import com.music.bitchord.ui.components.menu.HostedDialog
 import com.music.bitchord.ui.components.menu.LocalDialogHost
@@ -82,6 +83,8 @@ fun UnreleasedTracksOverlay(
     onLoadMore: () -> Unit,
     onQueryChange: (String) -> Unit,
     onPlayTracks: (List<Song>, Int) -> Unit,
+    /** Holding a track opens the same menu any other song's hold opens. */
+    onTrackLongPress: (Song) -> Unit,
     onOpenLink: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -94,6 +97,7 @@ fun UnreleasedTracksOverlay(
                 onLoadMore = onLoadMore,
                 onQueryChange = onQueryChange,
                 onPlayTracks = onPlayTracks,
+                onTrackLongPress = onTrackLongPress,
                 onOpenLink = onOpenLink,
                 onDismiss = onDismiss,
             )
@@ -106,6 +110,7 @@ fun UnreleasedTracksOverlay(
         onLoadMore = onLoadMore,
         onQueryChange = onQueryChange,
         onPlayTracks = onPlayTracks,
+        onTrackLongPress = onTrackLongPress,
         onOpenLink = onOpenLink,
         onDismiss = onDismiss,
     )
@@ -119,6 +124,7 @@ private fun UnreleasedTracksCard(
     onLoadMore: () -> Unit,
     onQueryChange: (String) -> Unit,
     onPlayTracks: (List<Song>, Int) -> Unit,
+    onTrackLongPress: (Song) -> Unit,
     onOpenLink: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -177,6 +183,7 @@ private fun UnreleasedTracksCard(
                     onLoadMore = onLoadMore,
                     onQueryChange = onQueryChange,
                     onPlayTracks = onPlayTracks,
+                    onTrackLongPress = onTrackLongPress,
                     onOpenLink = onOpenLink,
                     onDismiss = onDismiss,
                 )
@@ -234,6 +241,7 @@ private fun UnreleasedTracksList(
     onLoadMore: () -> Unit,
     onQueryChange: (String) -> Unit,
     onPlayTracks: (List<Song>, Int) -> Unit,
+    onTrackLongPress: (Song) -> Unit,
     onOpenLink: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -278,7 +286,11 @@ private fun UnreleasedTracksList(
         // The playable rows, in the order the card draws them. A row without
         // audio is still a row; it just has nothing to start.
         val playable = rows.mapNotNull { track ->
-            track.toSong(state.artistName)?.let { song -> track to song }
+            track.toSong(
+                artist = state.artistName,
+                tracker = state.trackerName,
+                trackerId = state.artist.trackerId,
+            )?.let { song -> track to song }
         }
         if (rows.isEmpty() && !state.loadingMore && !state.loadingAll) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -300,11 +312,13 @@ private fun UnreleasedTracksList(
                 key = { index, row -> "$index:${row.title}" },
             ) { index, track ->
                 val playIndex = playable.indexOfFirst { it.first === track }
+                val song = playable.getOrNull(playIndex)?.second
                 UnreleasedTrackRow(
                     track = track,
                     onPlay = playIndex.takeIf { it >= 0 }?.let { at ->
                         { onPlayTracks(playable.map { it.second }, at) }
                     },
+                    onLongPress = song?.let { held -> { onTrackLongPress(held) } },
                     onOpenLink = onOpenLink,
                 )
                 if (index < rows.lastIndex) {
@@ -423,13 +437,18 @@ private fun UnreleasedTabRow(
 private fun UnreleasedTrackRow(
     track: UnreleasedTrack,
     onPlay: (() -> Unit)?,
+    onLongPress: (() -> Unit)? = null,
     onOpenLink: (String) -> Unit,
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .let { row ->
-                if (onPlay != null) row.clickable(onClick = onPlay) else row
+                if (onPlay != null) {
+                    row.longPressMenuClickable(onClick = onPlay, onLongClick = onLongPress)
+                } else {
+                    row
+                }
             }
             .padding(horizontal = PAGE_GUTTER, vertical = 10.dp),
         verticalAlignment = Alignment.Top,

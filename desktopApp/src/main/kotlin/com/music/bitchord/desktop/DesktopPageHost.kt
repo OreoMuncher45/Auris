@@ -463,6 +463,10 @@ internal fun DesktopPageHost(
             showField = false,
             unreleased = if (settings.unreleasedSearch) unreleased.search else null,
             onUnreleasedArtistClick = { artist -> unreleased.open(artist) },
+            // Right-clicking an unreleased track opens the same menu any other
+            // song's right-click opens.
+            onUnreleasedTrackLongPress = { song -> openMenu(song) },
+            unreleasedSavedIds = DesktopUnreleasedCatalogue.entries.map { it.id }.toSet(),
             onUnreleasedTrackClick = { songs, index ->
                 playSongs(
                     songs,
@@ -533,6 +537,26 @@ internal fun DesktopPageHost(
             contentPadding = sharedPagePadding,
             links = libraryLinks,
             deviceItems = libraryDeviceItems,
+            // The listener's own catalogue of unreleased tracks: a segment of
+            // its own, beside the folders and the downloads. It stays while
+            // the catalogue has anything in it, even if the search switch is
+            // off — a track that was kept should not become unreachable.
+            showUnreleasedSegment = settings.unreleasedSearch ||
+                DesktopUnreleasedCatalogue.entries.isNotEmpty(),
+            unreleasedTracks = DesktopUnreleasedCatalogue.entries,
+            onUnreleasedTrackClick = { song, index ->
+                val songs = DesktopUnreleasedCatalogue.entries.map { it.toSong() }
+                val at = songs.indexOfFirst { it.videoId == song.videoId }.takeIf { it >= 0 } ?: index
+                playSongs(
+                    songs,
+                    at,
+                    DesktopQueueSource(
+                        DesktopStrings["unreleased_tracks", "Unreleased tracks"],
+                        PlaybackSourceType.SEARCH,
+                    ),
+                )
+            },
+            onUnreleasedTrackLongPress = { song -> openMenu(song) },
             showTitle = false,
         )
         destination == DesktopDestination.HISTORY -> DesktopHistoryPage(

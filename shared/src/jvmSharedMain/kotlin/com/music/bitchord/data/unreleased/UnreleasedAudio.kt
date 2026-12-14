@@ -71,14 +71,33 @@ internal fun audioLink(link: String): UnreleasedAudio? {
  * when it is a real runtime, because a track's "N/A" or "?:??" is a statement
  * about the sheet rather than about the recording. [artist] is the directory's
  * name for whoever keeps the tracker.
+ *
+ * The row's provenance — which sheet it came from — is recorded against the
+ * song's id, so the menu can save the track without being handed the row
+ * again; see [UnreleasedSongs].
  */
-fun UnreleasedTrack.toSong(artist: String): Song? {
+fun UnreleasedTrack.toSong(
+    artist: String,
+    tracker: String? = null,
+    trackerId: String? = null,
+): Song? {
     val audio = playableAudio() ?: return null
+    val cover = eraCover?.takeIf { it.isNotBlank() }
+        ?: UnreleasedDirectory.imageUrlFor(artist)
+    UnreleasedSongs.register(
+        audio.id,
+        UnreleasedSongMeta(
+            tracker = tracker,
+            trackerId = trackerId,
+            era = era,
+            coverUrl = cover,
+        ),
+    )
     return Song(
         videoId = audio.id,
         title = title,
         artist = artist,
-        thumbnailUrl = eraCover,
+        thumbnailUrl = cover,
         durationText = durationText(),
         albumName = era,
         playbackSource = UNRELEASED_PLAYBACK_SOURCE,

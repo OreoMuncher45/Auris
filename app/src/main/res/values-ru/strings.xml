@@ -1788,4 +1788,8 @@
     <string name="unreleased_no_track_match">В этой вкладке нет треков, соответствующих запросу.</string>
     <string name="unreleased_search_tracks_hint">Поиск треков этой вкладки</string>
     <string name="unreleased_reading_tab">Чтение всей вкладки…</string>
+    <string name="save_to_unreleased">Сохранить в unreleased</string>
+    <string name="remove_from_unreleased">Убрать из unreleased</string>
+    <string name="unreleased_saved">Сохранено в вашем каталоге unreleased</string>
+    <string name="unreleased_removed">Убрано из вашего каталога unreleased</string>
 </resources>

@@ -329,4 +329,6 @@
     <string name="unreleased_artists_section">Sanatçılar</string>
     <string name="unreleased_tracks_section">Parçalar</string>
     <string name="unreleased_searching_tracks">İzleyicideki parçalar okunuyor…</string>
+    <string name="unreleased_catalogue">Unreleased</string>
+    <string name="unreleased_catalogue_empty">Unreleased’da tuttuğunuz parçalar burada listelenir. Bir parçayı Unreleased bölümünde basılı tutarak kaydedebilirsiniz.</string>
 </resources>

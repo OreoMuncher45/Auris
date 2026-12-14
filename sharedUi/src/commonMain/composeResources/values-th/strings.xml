@@ -329,4 +329,6 @@
     <string name="unreleased_artists_section">ศิลปิน</string>
     <string name="unreleased_tracks_section">เพลง</string>
     <string name="unreleased_searching_tracks">กำลังอ่านเพลงจากตัวติดตาม…</string>
+    <string name="unreleased_catalogue">Unreleased</string>
+    <string name="unreleased_catalogue_empty">เพลง unreleased ที่คุณเก็บไว้จะแสดงที่นี่ แตะค้างที่เพลงในส่วน Unreleased เพื่อเก็บไว้</string>
 </resources>

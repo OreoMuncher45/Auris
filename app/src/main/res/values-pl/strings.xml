@@ -1796,4 +1796,8 @@
     <string name="unreleased_no_track_match">Żaden utwór w tej karcie nie pasuje do tego wyszukiwania.</string>
     <string name="unreleased_search_tracks_hint">Szukaj utworów w tej karcie</string>
     <string name="unreleased_reading_tab">Odczytywanie całej karty…</string>
+    <string name="save_to_unreleased">Zachowaj w unreleased</string>
+    <string name="remove_from_unreleased">Usuń z unreleased</string>
+    <string name="unreleased_saved">Zapisano w Twoim katalogu unreleased</string>
+    <string name="unreleased_removed">Usunięto z Twojego katalogu unreleased</string>
 </resources>

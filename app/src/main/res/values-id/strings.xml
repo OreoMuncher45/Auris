@@ -1733,4 +1733,8 @@
     <string name="unreleased_no_track_match">Tidak ada trek di tab ini yang cocok dengan pencarian itu.</string>
     <string name="unreleased_search_tracks_hint">Cari trek di tab ini</string>
     <string name="unreleased_reading_tab">Membaca seluruh tab…</string>
+    <string name="save_to_unreleased">Simpan di unreleased</string>
+    <string name="remove_from_unreleased">Hapus dari unreleased</string>
+    <string name="unreleased_saved">Disimpan di katalog unreleased Anda</string>
+    <string name="unreleased_removed">Dihapus dari katalog unreleased Anda</string>
 </resources>

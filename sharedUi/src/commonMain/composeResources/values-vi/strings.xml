@@ -329,4 +329,6 @@
     <string name="unreleased_artists_section">Nghệ sĩ</string>
     <string name="unreleased_tracks_section">Bản nhạc</string>
     <string name="unreleased_searching_tracks">Đang đọc bản nhạc từ trình theo dõi…</string>
+    <string name="unreleased_catalogue">Unreleased</string>
+    <string name="unreleased_catalogue_empty">Các bản nhạc unreleased bạn giữ sẽ hiện ở đây. Giữ một bản nhạc trong mục Unreleased để lưu lại.</string>
 </resources>

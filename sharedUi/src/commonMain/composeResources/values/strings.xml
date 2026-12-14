@@ -328,6 +328,8 @@
     <string name="unreleased_section">Unreleased</string>
     <string name="unreleased_artists_section">Artists</string>
     <string name="unreleased_tracks_section">Tracks</string>
+    <string name="unreleased_catalogue">Unreleased</string>
+    <string name="unreleased_catalogue_empty">Unreleased tracks you keep are listed here. Hold one in the Unreleased section to keep it.</string>
     <string name="unreleased_searching_tracks">Reading tracker tracks…</string>
     <string name="unreleased_search_hint">Artists and tracks with unreleased audio</string>
     <string name="unreleased_loading">Loading unreleased trackers…</string>

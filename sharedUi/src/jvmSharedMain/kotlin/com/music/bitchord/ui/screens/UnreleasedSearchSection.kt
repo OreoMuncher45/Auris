@@ -1,7 +1,9 @@
 package com.music.bitchord.ui.screens
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -14,6 +16,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -43,6 +46,8 @@ import com.music.bitchord.sharedui.resources.unreleased_searching_tracks
 import com.music.bitchord.sharedui.resources.unreleased_tracks_section
 import com.music.bitchord.ui.components.MessageState
 import com.music.bitchord.ui.components.PAGE_GUTTER
+import com.music.bitchord.ui.components.contextClick
+import com.music.bitchord.ui.components.longPressMenuClickable
 import org.jetbrains.compose.resources.stringResource
 
 /**
@@ -58,10 +63,15 @@ import org.jetbrains.compose.resources.stringResource
  * author: "Hell Of A Life" is nobody's name, and used to answer "no artists"
  * while seven versions of the track sat in Kanye West's tracker.
  */
+@OptIn(ExperimentalFoundationApi::class)
 internal fun LazyListScope.unreleasedSearchSection(
     state: UnreleasedSearchState,
     onArtistClick: ((UnreleasedArtist) -> Unit)?,
     onTrackClick: ((List<Song>, Int) -> Unit)?,
+    /** Holding a track opens the same menu any other song's hold opens. */
+    onTrackLongPress: ((Song) -> Unit)? = null,
+    /** The tracks already in the listener's own unreleased catalogue. */
+    savedTrackIds: Set<String> = emptySet(),
 ) {
     when (state) {
         UnreleasedSearchState.Idle -> item(key = "unreleased:idle") {
@@ -75,7 +85,11 @@ internal fun LazyListScope.unreleasedSearchSection(
         }
         is UnreleasedSearchState.Results -> {
             val playable = state.tracks.mapNotNull { hit ->
-                hit.track.toSong(hit.artistName)?.let { song -> hit to song }
+                hit.track.toSong(
+                    artist = hit.artistName,
+                    tracker = hit.trackerName,
+                    trackerId = hit.artist.trackerId,
+                )?.let { song -> hit to song }
             }
             if (playable.isNotEmpty()) {
                 item(key = "unreleased:tracks:header") {
@@ -89,9 +103,11 @@ internal fun LazyListScope.unreleasedSearchSection(
                 ) { index, (hit, song) ->
                     UnreleasedTrackResultRow(
                         hit = hit,
+                        saved = song.videoId in savedTrackIds,
                         onPlay = {
                             onTrackClick?.invoke(playable.map { it.second }, index)
                         },
+                        onLongPress = { onTrackLongPress?.invoke(song) },
                     )
                 }
             }
@@ -157,17 +173,25 @@ private fun UnreleasedSectionHeader(title: String) {
  *
  * The cover is the era's when the sheet has one, and the artist's photograph
  * otherwise — an unreleased track rarely has a release to be pictured yet.
+ *
+ * Holding the row opens the same menu any other song's hold opens: queue it,
+ * play it next, put it in a folder, keep it in the listener's own unreleased
+ * catalogue.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun UnreleasedTrackResultRow(
     hit: UnreleasedTrackHit,
     onPlay: () -> Unit,
+    onLongPress: (() -> Unit)? = null,
+    saved: Boolean = false,
 ) {
     val track = hit.track
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onPlay)
+            .longPressMenuClickable(onClick = onPlay, onLongClick = onLongPress)
+            .contextClick(onLongPress)
             .padding(horizontal = PAGE_GUTTER, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -201,6 +225,17 @@ private fun UnreleasedTrackResultRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+        }
+        // The catalogue says which of these the listener has already kept, so
+        // the same track found twice does not look like two different finds.
+        if (saved) {
+            Icon(
+                imageVector = Icons.Rounded.Bookmark,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(18.dp),
+            )
+            Spacer(Modifier.width(6.dp))
         }
         Icon(
             imageVector = Icons.Rounded.PlayArrow,
