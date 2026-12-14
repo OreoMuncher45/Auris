@@ -1,12 +1,10 @@
 package com.music.bitchord.desktop
 
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.unreleased.UNRELEASED_PLAYBACK_SOURCE
+import com.music.bitchord.data.unreleased.UnreleasedCatalogue
 import com.music.bitchord.data.unreleased.UnreleasedSavedTrack
-import com.music.bitchord.data.unreleased.UnreleasedSongs
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -16,12 +14,15 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
 
 /**
- * The desktop's own catalogue of unreleased tracks.
+ * The desktop's own copy of the listener's unreleased catalogue.
  *
  * The phone keeps the same list in its own store; both are the listener's
  * device, and a tracker row kept on one is kept on the other as far as the
  * app is concerned. What is kept is the row — with the sheet it came from —
  * not the file, which stays where its uploader put it.
+ *
+ * The rules are the shared [UnreleasedCatalogue]'s; this is the device's copy
+ * of them, written as one JSON document and read back when the window opens.
  */
 internal object DesktopUnreleasedCatalogue {
 
@@ -29,14 +30,37 @@ internal object DesktopUnreleasedCatalogue {
 
     private val json = Json { ignoreUnknownKeys = true }
 
-    /** The kept rows, newest first. Read by the Library's segment. */
-    var entries by mutableStateOf<List<UnreleasedSavedTrack>>(emptyList())
-        private set
+    private val catalogue = UnreleasedCatalogue()
+
+    /** The kept rows, newest first. */
+    val entries: StateFlow<List<UnreleasedSavedTrack>> = catalogue.entries
 
     /** Reads the catalogue off the device, once, when the window opens. */
     fun load() {
-        entries = decode(DesktopPersistence().string(KEY_ENTRIES))
+        catalogue.replace(decode(DesktopPersistence().string(KEY_ENTRIES)))
     }
+
+    /** Whether the track with this id is already kept. */
+    fun isSaved(id: String): Boolean = catalogue.isSaved(id)
+
+    /**
+     * Keeps the track, or takes it back out. Returns true when the track is
+     * kept afterwards.
+     */
+    fun toggle(song: Song): Boolean {
+        val kept = catalogue.toggle(song)
+        persist()
+        return kept
+    }
+
+    /** Takes a saved row out of the catalogue. */
+    fun remove(id: String) {
+        catalogue.remove(id)
+        persist()
+    }
+
+    /** Whether a song came from a tracker, and so has a place in the catalogue. */
+    fun isUnreleased(song: Song): Boolean = song.playbackSource == UNRELEASED_PLAYBACK_SOURCE
 
     /** The rows a stored catalogue holds, and nothing else. */
     fun decode(raw: String): List<UnreleasedSavedTrack> {
@@ -78,48 +102,9 @@ internal object DesktopUnreleasedCatalogue {
         },
     ).toString()
 
-    /** Whether the track with this id is already kept. */
-    fun isSaved(id: String): Boolean = entries.any { it.id == id }
-
-    /**
-     * Keeps the track, or takes it back out. Returns true when the track is
-     * kept afterwards.
-     */
-    fun toggle(song: Song): Boolean {
-        if (isSaved(song.videoId)) {
-            remove(song.videoId)
-            return false
-        }
-        val meta = UnreleasedSongs.metaFor(song.videoId)
-        val entry = UnreleasedSavedTrack(
-            id = song.videoId,
-            title = song.title,
-            artist = song.artist,
-            tracker = meta?.tracker,
-            trackerId = meta?.trackerId,
-            era = song.albumName ?: meta?.era,
-            coverUrl = song.thumbnailUrl ?: meta?.coverUrl,
-            durationText = song.durationText,
-            savedAt = System.currentTimeMillis(),
-        )
-        entries = listOf(entry) + entries
-        persist()
-        return true
-    }
-
-    /** Takes a saved row out of the catalogue. */
-    fun remove(id: String) {
-        if (entries.none { it.id == id }) return
-        entries = entries.filterNot { it.id == id }
-        persist()
-    }
-
     private fun persist() {
-        DesktopPersistence().saveString(KEY_ENTRIES, encode(entries))
+        DesktopPersistence().saveString(KEY_ENTRIES, encode(catalogue.entries.value))
     }
-
-    /** Whether a song came from a tracker, and so has a place in the catalogue. */
-    fun isUnreleased(song: Song): Boolean = song.playbackSource == UNRELEASED_PLAYBACK_SOURCE
 
     private fun JsonObject.string(key: String): String? =
         (this[key] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }

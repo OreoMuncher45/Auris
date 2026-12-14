@@ -1629,7 +1629,7 @@ object AppSettings {
         // The listener's own catalogue of unreleased tracks: read once, here,
         // so the Library's Unreleased segment and the tracks' menu agree about
         // what is already saved.
-        com.music.bitchord.data.unreleased.UnreleasedCatalogue.init(context)
+        com.music.bitchord.data.unreleased.UnreleasedCatalogueStore.init(context)
         // The listener's own Automix choices, kept with the songs. Initialized
         // here because this is the first point at which the app has a place to
         // keep files, and a choice that forgets itself when the app closes is

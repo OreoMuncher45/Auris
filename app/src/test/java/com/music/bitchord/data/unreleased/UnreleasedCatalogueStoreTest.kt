@@ -14,7 +14,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 /**
- * The listener's own catalogue of unreleased tracks.
+ * The device's copy of the unreleased catalogue.
  *
  * A tracker row is somebody else's sheet, read over the network. Keeping one
  * means writing the row to the device with the sheet it came from, so it can
@@ -23,14 +23,14 @@ import org.robolectric.annotation.Config
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Application::class)
-class UnreleasedCatalogueTest {
+class UnreleasedCatalogueStoreTest {
 
     private val context: Context get() = ApplicationProvider.getApplicationContext()
 
     @Before
     fun clear() {
-        UnreleasedCatalogue.init(context)
-        UnreleasedCatalogue.clear()
+        UnreleasedCatalogueStore.init(context)
+        UnreleasedCatalogueStore.clear()
     }
 
     private fun song(
@@ -49,11 +49,11 @@ class UnreleasedCatalogueTest {
 
     @Test
     fun keepingATrackPutsItInTheCatalogue() {
-        val saved = UnreleasedCatalogue.toggle(song())
+        val saved = UnreleasedCatalogueStore.toggle(song())
 
         assertTrue(saved)
-        assertEquals(1, UnreleasedCatalogue.entries.value.size)
-        val entry = UnreleasedCatalogue.entries.value.first()
+        assertEquals(1, UnreleasedCatalogueStore.entries.value.size)
+        val entry = UnreleasedCatalogueStore.entries.value.first()
         assertEquals("Hell Of A Life [V2]", entry.title)
         assertEquals("Kanye West", entry.artist)
         assertEquals("https://example.com/cover.jpg", entry.coverUrl)
@@ -62,21 +62,21 @@ class UnreleasedCatalogueTest {
     }
 
     @Test
-    fun keepingTheSameTrackTwiceKeepsOneRow() {
-        UnreleasedCatalogue.toggle(song())
-        val second = UnreleasedCatalogue.toggle(song())
+    fun keepingTheSameTrackTwiceTakesItBackOut() {
+        UnreleasedCatalogueStore.toggle(song())
+        val second = UnreleasedCatalogueStore.toggle(song())
 
         assertFalse(second)
-        assertEquals(1, UnreleasedCatalogue.entries.value.size)
+        assertTrue(UnreleasedCatalogueStore.entries.value.isEmpty())
     }
 
     @Test
     fun removingATrackTakesItOut() {
-        UnreleasedCatalogue.toggle(song())
-        val removed = UnreleasedCatalogue.toggle(song())
+        UnreleasedCatalogueStore.toggle(song())
+        val removed = UnreleasedCatalogueStore.toggle(song())
 
         assertFalse(removed)
-        assertTrue(UnreleasedCatalogue.entries.value.isEmpty())
+        assertTrue(UnreleasedCatalogueStore.entries.value.isEmpty())
     }
 
     @Test
@@ -90,22 +90,22 @@ class UnreleasedCatalogueTest {
             ),
         )
 
-        UnreleasedCatalogue.toggle(song())
+        UnreleasedCatalogueStore.toggle(song())
 
-        val entry = UnreleasedCatalogue.entries.value.first()
+        val entry = UnreleasedCatalogueStore.entries.value.first()
         assertEquals("Copy of Suzy Tracker WE LOVE MILO", entry.tracker)
         assertEquals("12nGHPPh5dVTfLuBLVQYzC3QgPxKfvp-jgCoNccvEasM", entry.trackerId)
     }
 
     @Test
     fun theCatalogueSurvivesTheAppStartingAgain() {
-        UnreleasedCatalogue.toggle(song())
+        UnreleasedCatalogueStore.toggle(song())
 
         // The store reads its rows off the device when it starts, so a second
         // read has to find what the first one wrote.
-        UnreleasedCatalogue.init(context)
+        UnreleasedCatalogueStore.init(context)
 
-        assertEquals(1, UnreleasedCatalogue.entries.value.size)
-        assertEquals("Hell Of A Life [V2]", UnreleasedCatalogue.entries.value.first().title)
+        assertEquals(1, UnreleasedCatalogueStore.entries.value.size)
+        assertEquals("Hell Of A Life [V2]", UnreleasedCatalogueStore.entries.value.first().title)
     }
 }

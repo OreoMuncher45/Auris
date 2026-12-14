@@ -4018,7 +4018,7 @@ internal fun BitChordApp(
             // The listener's own catalogue of unreleased tracks: which of these
             // rows are already kept, so the menu can offer to take one back
             // out rather than to keep it twice.
-            val unreleasedCatalogue by com.music.bitchord.data.unreleased.UnreleasedCatalogue.entries
+            val unreleasedCatalogue by com.music.bitchord.data.unreleased.UnreleasedCatalogueStore.entries
                 .collectAsStateWithLifecycle()
             SongActionsSheet(
                 song = song,
@@ -4129,7 +4129,7 @@ internal fun BitChordApp(
                 ) {
                     {
                         sheets.songMenu.song = null
-                        val saved = com.music.bitchord.data.unreleased.UnreleasedCatalogue.toggle(song)
+                        val saved = com.music.bitchord.data.unreleased.UnreleasedCatalogueStore.toggle(song)
                         Toast.makeText(
                             context,
                             context.getString(
@@ -5519,7 +5519,7 @@ private fun RootPage(
     val unreleasedSearch by viewModel.unreleasedSearch.collectAsStateWithLifecycle()
     // The listener's own catalogue of unreleased tracks: what they have kept,
     // and which of the rows on screen are already in it.
-    val unreleasedCatalogue by com.music.bitchord.data.unreleased.UnreleasedCatalogue.entries
+    val unreleasedCatalogue by com.music.bitchord.data.unreleased.UnreleasedCatalogueStore.entries
         .collectAsStateWithLifecycle()
     val query by inputs.queryState
     val refreshing by inputs.refreshingState

@@ -17,6 +17,8 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -131,6 +133,8 @@ internal fun DesktopPageHost(
     libraryLinks: List<LibraryLink>,
     libraryDeviceItems: List<ShelfItem>,
 ) {
+    // The listener's own catalogue of unreleased tracks: what they have kept.
+    val unreleasedEntries by DesktopUnreleasedCatalogue.entries.collectAsState()
     // Desktop pages start at the same top edge as Library. Only preserve space for the floating
     // player/navigation bar at the bottom in compact windows.
     val sharedPagePadding = PaddingValues(bottom = contentPadding.calculateBottomPadding())
@@ -466,7 +470,7 @@ internal fun DesktopPageHost(
             // Right-clicking an unreleased track opens the same menu any other
             // song's right-click opens.
             onUnreleasedTrackLongPress = { song -> openMenu(song) },
-            unreleasedSavedIds = DesktopUnreleasedCatalogue.entries.map { it.id }.toSet(),
+            unreleasedSavedIds = unreleasedEntries.map { it.id }.toSet(),
             onUnreleasedTrackClick = { songs, index ->
                 playSongs(
                     songs,
@@ -541,11 +545,10 @@ internal fun DesktopPageHost(
             // its own, beside the folders and the downloads. It stays while
             // the catalogue has anything in it, even if the search switch is
             // off — a track that was kept should not become unreachable.
-            showUnreleasedSegment = settings.unreleasedSearch ||
-                DesktopUnreleasedCatalogue.entries.isNotEmpty(),
-            unreleasedTracks = DesktopUnreleasedCatalogue.entries,
+            showUnreleasedSegment = settings.unreleasedSearch || unreleasedEntries.isNotEmpty(),
+            unreleasedTracks = unreleasedEntries,
             onUnreleasedTrackClick = { song, index ->
-                val songs = DesktopUnreleasedCatalogue.entries.map { it.toSong() }
+                val songs = unreleasedEntries.map { it.toSong() }
                 val at = songs.indexOfFirst { it.videoId == song.videoId }.takeIf { it >= 0 } ?: index
                 playSongs(
                     songs,
