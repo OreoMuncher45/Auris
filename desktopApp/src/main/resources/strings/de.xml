@@ -136,7 +136,6 @@
     <string name="animated_cover_cellular">Animiertes Cover bei mobilen Daten abspielen</string>
     <string name="replay">Replay</string>
     <string name="replay_subtitle">Deine meistgehörten Songs, Künstler, Alben und Genres</string>
-    <string name="work_out_genres">Genres ermitteln</string>
     <string name="export_data">Daten exportieren</string>
     <string name="export_data_subtitle">Einstellungen und Hörverlauf als eine JSON-Datei</string>
     <string name="import_data">Daten importieren</string>
@@ -391,9 +390,6 @@
         <item quantity="other">Protokoll kopiert · %1$d Zeilen</item>
     </plurals>
     <string name="integrate_spotify_canvas">Spotify Canvas einrichten</string>
-    <string name="lastfm_login">Last.fm-Anmeldung</string>
-    <string name="lastfm_login_description">Melde dich mit deinem Last.fm-Konto an, um Scrobbling zu aktivieren.</string>
-    <string name="lastfm_now_playing_subtitle">Aktualisiert Last.fm mit dem, was du gerade hörst</string>
     <string name="lead_with_song">Mit dem Song beginnen</string>
     <string name="lead_with_song_subtitle">Setzt den Titel statt des Künstlers in die fett gedruckte Zeile</string>
     <string name="like">Gefällt mir</string>
@@ -442,10 +438,6 @@
     <string name="scrobble_delay">Scrobble-Verzögerung</string>
     <string name="scrobble_delay_subtitle">Wie weit in einen Song hinein gescrobbelt wird</string>
     <string name="scrobble_timing">Scrobble-Zeitpunkt</string>
-    <string name="scrobble_tracks">Titel scrobbeln</string>
-    <string name="scrobble_tracks_subtitle">Zeichnet Wiedergaben in deiner Last.fm-Timeline auf</string>
-    <string name="scrobbling_footer">Scrobble deine Wiedergaben zu Last.fm und ListenBrainz.</string>
-    <string name="scrobbling_paused_footer">Last.fm und ListenBrainz sind für diese Version pausiert und kehren später zurück. Bestehende Verbindungen bleiben gespeichert.</string>
     <string name="search_this_folder">Diesen Ordner durchsuchen</string>
     <string name="search_this_list">Diese Liste durchsuchen</string>
     <string name="second_button">Zweite Schaltfläche</string>
@@ -594,8 +586,6 @@
     <string name="no_lyrics_sources_enabled">Keine. Songtexte werden nicht abgerufen.</string>
     <string name="song_cache_large_subtitle">Behält bis zu %1$s heruntergeladenes Audio auf dem Speicher. Das kann einen spürbaren Teil deines freien Speicherplatzes beanspruchen.</string>
     <string name="song_cache_limit_subtitle">Behält heruntergeladenes Audio auf dem Speicher für sofortiges Springen und Wiederholen</string>
-    <string name="replay_genres_enabled_subtitle">Fragt Last.fm nach den Genres eines Künstlers. Nur der Künstlername wird gesendet.</string>
-    <string name="replay_genres_disabled_subtitle">Das Replay-Genre-Diagramm bleibt ausgeblendet, solange dies deaktiviert ist</string>
     <string name="swipe_plays_next">Ein gewischter Song wird als Nächstes gespielt</string>
     <string name="swipe_adds_to_queue">Wenn deaktiviert, fügt Wischen den Song ans Ende der Warteschlange hinzu</string>
     <string name="import_backup_warning">Dies ersetzt die Einstellungen und den Hörverlauf dieses Geräts durch den Inhalt der Datei. Exportiere zuerst die aktuellen Daten, wenn du sie behalten möchtest.</string>

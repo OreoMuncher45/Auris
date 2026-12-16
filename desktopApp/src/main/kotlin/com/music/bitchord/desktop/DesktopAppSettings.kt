@@ -55,5 +55,8 @@ internal class DesktopAppSettings(persistence: DesktopPersistence) {
     var lyricsOrder by mutableStateOf(persistence.lyricsSourceOrder())
     var lyricsOn by mutableStateOf(persistence.lyricsEnabledSources())
     var fullBleedArtwork by mutableStateOf(persistence.boolean("full_bleed_artwork", false))
+    // Off until the listener asks for it, as on the phone: the section reads public
+    // artist trackers rather than YouTube's catalogue.
+    var unreleasedSearch by mutableStateOf(persistence.boolean("unreleased_search_enabled", false))
     var audioQuality by mutableStateOf(persistence.audioQuality())
 }

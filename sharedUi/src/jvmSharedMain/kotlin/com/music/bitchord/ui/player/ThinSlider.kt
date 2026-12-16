@@ -19,20 +19,28 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
@@ -40,12 +48,16 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.music.bitchord.data.settings.MixBlend
+import com.music.bitchord.ui.motion.velocityLean
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -67,6 +79,14 @@ fun ThinSlider(
     onValueChange: (Float) -> Unit,
     modifier: Modifier = Modifier,
     onValueChangeFinished: (() -> Unit)? = null,
+    /**
+     * The label of the floating bubble shown above the bar while it is being
+     * dragged — the time under the finger, the level under the cursor.
+     *
+     * Null leaves the bar bare. The bubble tilts with the speed of the drag:
+     * a fast scrub throws it forward and it swings back as the drag slows.
+     */
+    scrubBubbleLabel: ((Float) -> String)? = null,
     /**
      * Sends the same travelling sheen across the bar while a version swap is crossfading.
      * Kept separate from [loading]: a mix is playback feedback, not a wait state. An Automix
@@ -138,6 +158,11 @@ fun ThinSlider(
     markerColor: Color = Color.White.copy(alpha = 0.5f),
 ) {
     var dragging by remember { mutableStateOf(false) }
+    // How fast the bar is being dragged, in pixels per second. Read by the
+    // floating bubble, which leans with it.
+    var dragVelocity by remember { mutableFloatStateOf(0f) }
+    // The bar's own width, so the floating bubble can sit over the finger.
+    var barWidth by remember { mutableIntStateOf(0) }
     val height by animateDpAsState(
         targetValue = if (dragging) activeHeight else idleHeight,
         animationSpec = spring(
@@ -196,6 +221,7 @@ fun ThinSlider(
             .fillMaxWidth()
             // Generous invisible touch target — the visible bar is only ~7dp.
             .height(activeHeight + touchPadding)
+            .onSizeChanged { barWidth = it.width }
             // One gesture loop for both taps and drags. Two separate detectors
             // — a drag one plus a tap one — meant taps never landed: the drag
             // detector took the pointer and a tap has no drag to report.
@@ -217,19 +243,13 @@ fun ThinSlider(
                         dragging = true
                         onValueChange(atDown)
                     }
-                    // One long-press clock for the whole hold, counted from the
-                    // press, so events that arrive while it is held do not
-                    // restart it.
-                    val holdDeadline = down.uptimeMillis + viewConfiguration.longPressTimeoutMillis
-                    var lastUptime = down.uptimeMillis
-                    val slop = viewConfiguration.touchSlop
                     var released = false
                     while (!released) {
                         // Waiting on the long-press clock only until the
                         // gesture has declared itself. A hold that never moves
                         // produces no events, so the timeout is the long-press.
                         val event = if (canOpenPanel && !panelOpened && !scrubbing) {
-                            withTimeoutOrNull((holdDeadline - lastUptime).coerceAtLeast(0L)) { awaitPointerEvent() }
+                            withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) { awaitPointerEvent() }
                         } else {
                             awaitPointerEvent()
                         }
@@ -239,7 +259,6 @@ fun ThinSlider(
                             continue
                         }
                         val pointer = event.changes.firstOrNull { it.id == down.id } ?: break
-                        lastUptime = pointer.uptimeMillis
                         if (!pointer.pressed) {
                             pointer.consume()
                             released = true
@@ -252,13 +271,8 @@ fun ThinSlider(
                             continue
                         }
                         if (pointer.positionChanged()) {
+                            dragVelocity = pointer.position.x - (pointer.previousPosition?.x ?: pointer.position.x)
                             if (!scrubbing) {
-                                // A finger that has not left the touch slop is
-                                // still holding, not scrubbing.
-                                if ((pointer.position - down.position).getDistanceSquared() <= slop * slop) {
-                                    pointer.consume()
-                                    continue
-                                }
                                 // Moved before the hold resolved: a scrub after
                                 // all, and the long-press is off.
                                 scrubbing = true
@@ -270,6 +284,7 @@ fun ThinSlider(
                     }
 
                     dragging = false
+                    dragVelocity = 0f
                     // A hold that opened the panel is not a finished seek: the
                     // listener never asked to move the playhead.
                     if (!panelOpened) onValueChangeFinished?.invoke()
@@ -344,6 +359,29 @@ fun ThinSlider(
                     cornerRadius = radius,
                 )
             }
+        }
+        // The floating value, while the bar is being dragged. It leans with
+        // the drag: a fast scrub throws it forward, and it swings back as the
+        // drag slows.
+        val bubbleLabel = scrubBubbleLabel
+        if (bubbleLabel != null && dragging) {
+            val fraction = value.coerceIn(0f, 1f)
+            ScrubBubble(
+                text = bubbleLabel(fraction),
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .offset {
+                        val width = barWidth
+                        val bubble = 56.dp.toPx()
+                        IntOffset(
+                            x = (width * fraction - bubble / 2f)
+                                .toInt()
+                                .coerceIn(0, (width - bubble).toInt().coerceAtLeast(0)),
+                            y = 0,
+                        )
+                    },
+                lean = { dragVelocity },
+            )
         }
         // Composed only while switching or mixing. The infinite animation therefore costs no
         // frames during ordinary playback, and AnimatedVisibility lets it leave gracefully.
@@ -563,6 +601,38 @@ private fun MixSheen(height: Dp, color: Color) {
             // with: a plain rect bared square corners wherever the sweep
             // crossed the rounded ends.
             cornerRadius = CornerRadius(size.height / 2f),
+        )
+    }
+}
+
+/**
+ * The floating value above a slider being dragged.
+ *
+ * It tilts into the drag and swings back when the drag slows, which is what
+ * makes a fast scrub read as a fast scrub rather than as the value quietly
+ * changing. The lean is a rotation about the bubble's own foot, so it swings
+ * from where it is rather than sliding sideways.
+ */
+@Composable
+private fun ScrubBubble(
+    text: String,
+    lean: () -> Float,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier
+            .width(56.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(Color.Black.copy(alpha = 0.72f))
+            .padding(vertical = 3.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall,
+            color = Color.White,
+            maxLines = 1,
+            modifier = Modifier.velocityLean(lean, max = 14f),
         )
     }
 }

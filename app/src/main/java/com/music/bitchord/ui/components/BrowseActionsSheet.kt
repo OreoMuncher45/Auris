@@ -1,5 +1,24 @@
 package com.music.bitchord.ui.components
 
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.text.style.TextOverflow
+import com.music.bitchord.ui.components.menu.MenuTokens
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Column
@@ -105,6 +124,11 @@ data class LocalCollectionActions(
     val title: String,
     val onRename: (String) -> Unit,
     val onDelete: () -> Unit,
+    /**
+     * False for a playlist imported onto the device rather than a folder: the
+     * same two rows, worded as the account's playlist rows are.
+     */
+    val isFolder: Boolean = true,
 )
 
 /**
@@ -293,18 +317,29 @@ fun BrowseActionsSheet(
             // the one collection here whose loss cannot be undone by tapping
             // the same row again.
             localCollection?.let { local ->
-                ActionRow(Icons.Rounded.Edit, stringResource(R.string.rename_folder)) {
-                    onAskForName(renameFolderHeading, local.title, local.onRename)
+                ActionRow(
+                    Icons.Rounded.Edit,
+                    stringResource(if (local.isFolder) R.string.rename_folder else R.string.rename),
+                ) {
+                    onAskForName(
+                        if (local.isFolder) renameFolderHeading else renamePlaylistHeading,
+                        local.title,
+                        local.onRename,
+                    )
                 }
                 if (confirmingLocalDelete) {
-                    ActionRow(
-                        icon = Icons.Rounded.DeleteForever,
-                        label = stringResource(R.string.delete_folder_confirmation, target.title),
-                        tint = MaterialTheme.colorScheme.error,
-                        onClick = local.onDelete,
+                    HoldToDeleteRow(
+                        label = stringResource(
+                            if (local.isFolder) R.string.delete_folder_confirmation else R.string.delete_playlist_confirmation,
+                            target.title,
+                        ),
+                        onConfirm = local.onDelete,
                     )
                 } else {
-                    ActionRow(Icons.Rounded.Delete, stringResource(R.string.delete_folder)) {
+                    ActionRow(
+                        Icons.Rounded.Delete,
+                        stringResource(if (local.isFolder) R.string.delete_folder else R.string.delete_playlist),
+                    ) {
                         confirmingLocalDelete = true
                     }
                 }
@@ -314,11 +349,9 @@ fun BrowseActionsSheet(
             }
             if (onDelete != null) {
                 if (confirmingDelete) {
-                    ActionRow(
-                        icon = Icons.Rounded.DeleteForever,
+                    HoldToDeleteRow(
                         label = stringResource(R.string.delete_playlist_confirmation, target.title),
-                        tint = MaterialTheme.colorScheme.error,
-                        onClick = onDelete,
+                        onConfirm = onDelete,
                     )
                 } else {
                     ActionRow(Icons.Rounded.Delete, stringResource(R.string.delete_playlist)) { confirmingDelete = true }
@@ -326,11 +359,9 @@ fun BrowseActionsSheet(
             }
             if (onDeleteDownload != null) {
                 if (confirmingDeleteDownload) {
-                    ActionRow(
-                        icon = Icons.Rounded.DeleteForever,
+                    HoldToDeleteRow(
                         label = stringResource(R.string.delete_download_confirmation, target.title),
-                        tint = MaterialTheme.colorScheme.error,
-                        onClick = onDeleteDownload,
+                        onConfirm = onDeleteDownload,
                     )
                 } else {
                     ActionRow(Icons.Rounded.Delete, stringResource(R.string.delete_download)) {
@@ -350,3 +381,94 @@ private fun BrowseType.localizedOpenLabel(): String = when (this) {
     BrowseType.PODCAST -> stringResource(R.string.open)
     BrowseType.OTHER -> stringResource(R.string.open)
 }
+
+/**
+ * A delete confirmation that only fires if it is held.
+ *
+ * The row it replaces was a second tap — the same gesture as the first, and
+ * one that a thumb already moving can land by accident. A hold is a different
+ * gesture from a tap: the fill sweeps across the row, and letting go early
+ * drains it back, so the row says how far the hold got.
+ */
+@Composable
+private fun HoldToDeleteRow(
+    label: String,
+    onConfirm: () -> Unit,
+) {
+    val error = MaterialTheme.colorScheme.error
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val progress = remember { androidx.compose.animation.core.Animatable(0f) }
+    var job by remember { mutableStateOf<Job?>(null) }
+    val scope = rememberCoroutineScope()
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                        val change = event.changes.firstOrNull() ?: continue
+                        if (change.pressed) {
+                            if (job == null) {
+                                job = scope.launch {
+                                    progress.animateTo(
+                                        targetValue = 1f,
+                                        animationSpec = androidx.compose.animation.core.tween(
+                                            durationMillis = HOLD_TO_DELETE_MS,
+                                            easing = androidx.compose.animation.core.LinearEasing,
+                                        ),
+                                    )
+                                    onConfirm()
+                                    progress.animateTo(0f, com.music.bitchord.ui.motion.Motion.drain)
+                                    job = null
+                                }
+                            }
+                        } else {
+                            job?.cancel()
+                            job = null
+                            if (progress.value > 0f) {
+                                scope.launch {
+                                    progress.animateTo(0f, com.music.bitchord.ui.motion.Motion.drain)
+                                }
+                            }
+                        }
+                        change.consume()
+                    }
+                }
+            },
+    ) {
+        // The fill, behind the label.
+        Canvas(Modifier.matchParentSize()) {
+            val p = progress.value.coerceIn(0f, 1f)
+            if (p > 0f) drawRect(error.copy(alpha = 0.26f), size = Size(size.width * p, size.height))
+        }
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(
+                    horizontal = MenuTokens.SheetRowPaddingH,
+                    vertical = MenuTokens.SheetRowPaddingV,
+                ),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.DeleteForever,
+                contentDescription = null,
+                tint = error,
+                modifier = Modifier.size(MenuTokens.SheetIcon),
+            )
+            Spacer(Modifier.width(MenuTokens.IconGap))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyLarge,
+                color = error,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+/** How long a delete has to be held. Longer than a tap, by design. */
+private const val HOLD_TO_DELETE_MS = 900

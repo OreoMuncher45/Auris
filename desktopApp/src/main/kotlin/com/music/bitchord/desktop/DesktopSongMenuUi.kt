@@ -29,10 +29,11 @@ import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Bedtime
+import androidx.compose.material.icons.rounded.BookmarkAdd
+import androidx.compose.material.icons.rounded.BookmarkRemove
 import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.Person
-import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.ThumbDown
 import androidx.compose.material.icons.rounded.ThumbDownOffAlt
@@ -193,8 +194,9 @@ internal fun DesktopSongMenu(
     val liked = likeStatus == LikeStatus.LIKE
     val disliked = likeStatus == LikeStatus.DISLIKE
     // A local file or a finished download has no YouTube identity behind it to rate, queue into a
-    // playlist, fetch again, or share a link for.
-    val isOffline = song.localUri != null
+    // playlist, fetch again, or share a link for. A track played from a tracker row's own file is
+    // the same case: its address is its identity, and YouTube knows nothing about it.
+    val isOffline = song.localUri != null || song.videoId.startsWith("http")
 
     DesktopMenuSurface(onDismiss = onDismiss) {
         if (pickingSleepTimer) {
@@ -272,9 +274,37 @@ internal fun DesktopSongMenu(
                 onClick = onDownload,
             )
         }
-        DesktopMenuRow(Icons.Rounded.Radio, DesktopStrings["start_radio", "Start radio"], onClick = onStartRadio)
+        DesktopMenuRow(BitChordIcons.TabRadio, DesktopStrings["start_radio", "Start radio"], onClick = onStartRadio)
         DesktopMenuRow(Icons.AutoMirrored.Rounded.PlaylistPlay, DesktopStrings["play_next", "Play next"], onClick = onPlayNext)
         DesktopMenuRow(Icons.AutoMirrored.Rounded.QueueMusic, DesktopStrings["add_to_queue", "Add to queue"], onClick = onAddToQueue)
+        // The listener's own catalogue of tracker rows they kept. Only a track
+        // that came from a tracker has a place in it, and the row says which
+        // of the two it will do.
+        if (DesktopUnreleasedCatalogue.isUnreleased(song)) {
+            DesktopMenuRow(
+                icon = if (DesktopUnreleasedCatalogue.isSaved(song.videoId)) {
+                    Icons.Rounded.BookmarkRemove
+                } else {
+                    Icons.Rounded.BookmarkAdd
+                },
+                label = DesktopStrings[
+                    if (DesktopUnreleasedCatalogue.isSaved(song.videoId)) {
+                        "remove_from_unreleased"
+                    } else {
+                        "save_to_unreleased"
+                    },
+                    if (DesktopUnreleasedCatalogue.isSaved(song.videoId)) {
+                        "Remove from unreleased"
+                    } else {
+                        "Keep in unreleased"
+                    },
+                ],
+                onClick = {
+                    DesktopUnreleasedCatalogue.toggle(song)
+                    onDismiss()
+                },
+            )
+        }
 
         val albumId = song.albumId
         val artistId = song.artistId

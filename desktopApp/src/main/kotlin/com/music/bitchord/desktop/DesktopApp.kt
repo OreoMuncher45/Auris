@@ -1,6 +1,8 @@
 package com.music.bitchord.desktop
 
 import androidx.compose.foundation.lazy.LazyListState
+import com.music.bitchord.ui.motion.Reveal
+import com.music.bitchord.ui.motion.SquashSwitch
 import com.music.bitchord.ui.components.LocalShelfRowChrome
 import com.music.bitchord.ui.components.ShelfRowChrome
 import com.music.bitchord.ui.components.ShelfRow
@@ -283,6 +285,7 @@ import com.music.bitchord.data.model.PLAYER_ART_PX
 import com.music.bitchord.data.model.PlaylistPrivacy
 import com.music.bitchord.data.model.ROW_ART_PX
 import com.music.bitchord.data.model.SearchFilter
+import com.music.bitchord.data.unreleased.UnreleasedArtistState
 import com.music.bitchord.data.model.SearchResult
 import com.music.bitchord.data.model.ShelfItem
 import com.music.bitchord.data.model.PlaybackSourceType
@@ -516,9 +519,14 @@ fun BitChordDesktopApp(onRequestExit: () -> Unit = {}) {
     var personalPlayingStash by remember { mutableStateOf(false) }
     val persistence = remember { DesktopPersistence() }
     val settings = remember { DesktopAppSettings(persistence) }
+    // The listener's own catalogue of unreleased tracks: read once, when the
+    // window opens, like every other saved list on the desktop.
+    remember { DesktopUnreleasedCatalogue.load() }
     DesktopUpdatePrompt()
     var destination by remember { mutableStateOf(DesktopDestination.LISTEN_NOW) }
     val searchState = remember { DesktopSearchState() }
+    // The Unreleased section's own state: its search, and the tracker card an artist row opens.
+    val unreleased = remember { DesktopUnreleasedController(scope) }
     val pages = remember { DesktopPagesState(persistence) }
     // What has been searched before.
     val searchHistory by DesktopSearchHistory.recent.collectAsState()
@@ -1166,6 +1174,23 @@ fun BitChordDesktopApp(onRequestExit: () -> Unit = {}) {
      * not want them. On clears the seed first, so the station is fetched again for the track
      * already playing rather than being refused as one this seed has been loaded for.
      */
+    /**
+     * The Unreleased section's switch. Off takes the filter with it, and closes
+     * any tracker card the section had open — the same rule as the phone.
+     */
+    fun setUnreleasedSearch(enabled: Boolean) {
+        settings.unreleasedSearch = enabled
+        persistence.saveBoolean("unreleased_search_enabled", enabled)
+        if (enabled) return
+        unreleased.clear()
+        if (searchState.filter == SearchFilter.UNRELEASED) {
+            searchState.filter = SearchFilter.ALL
+            searchState.rows = emptyList()
+            searchState.committed = false
+            searchState.error = null
+        }
+    }
+
     fun setAutoplay(enabled: Boolean) {
         if (DesktopListenTogether.state.value.controlsLocked) return
         settings.autoplay = enabled
@@ -1602,8 +1627,10 @@ fun BitChordDesktopApp(onRequestExit: () -> Unit = {}) {
         playbackEngine.state.collect {
             // The audio thread's own timestamp, not this collector's: it runs on the UI thread and
             // gets to a reading as late as the UI is busy.
-            playerPosition.report(it.positionMs, it.positionSampledAtNanos)
+            // The seek count first: report() publishes it with the reading, so a
+            // seek's landing position must not go out under the count before it.
             playerPosition.seeks = it.seeks
+            playerPosition.report(it.positionMs, it.positionSampledAtNanos, it.isPlaying)
             playerPosition.advancing = !it.awaitingAudio
         }
     }
@@ -1930,6 +1957,17 @@ fun BitChordDesktopApp(onRequestExit: () -> Unit = {}) {
     /** Typing, from the page's field or the sidebar's: the typeahead follows, and an empty field goes back to recents. */
     fun editQuery(text: String) {
         searchState.query = text
+        // Unreleased answers from the trackers, not from YouTube: its rows are
+        // drawn as they are typed, and a YouTube completion above them would
+        // replace the section with suggestions for a different catalogue.
+        if (searchState.filter == SearchFilter.UNRELEASED) {
+            searchState.typing = false
+            searchState.suggestions = emptyList()
+            searchState.typeahead = emptyList()
+            searchState.committed = text.isNotBlank()
+            unreleased.search(text)
+            return
+        }
         searchState.typing = true
         if (text.isBlank()) {
             searchState.committed = false
@@ -1944,6 +1982,16 @@ fun BitChordDesktopApp(onRequestExit: () -> Unit = {}) {
         destination = DesktopDestination.SEARCH
         searchState.typing = false
         searchState.suggestions = emptyList()
+        // The Unreleased filter has no YouTube result page to submit for: the
+        // section answers from the directory and the trackers, as it does
+        // while the query is being typed.
+        if (searchState.filter == SearchFilter.UNRELEASED) {
+            searchState.typeahead = emptyList()
+            searchState.committed = true
+            searchState.scrollReset++
+            unreleased.search(searchState.query)
+            return
+        }
         // Submitting is picking the first track the typeahead offered, as on the phone — or, with
         // none, the first the results bring back.
         val typedHit = searchState.typeahead.firstNotNullOfOrNull { row ->
@@ -1958,10 +2006,15 @@ fun BitChordDesktopApp(onRequestExit: () -> Unit = {}) {
         searchState.scrollReset++
         searchState.loading = true
         searchState.error = null
+        val query = searchState.query
+        val filter = searchState.filter
+        // A Library answer is the account's; one asked as an account since left must not land.
+        val ticket = searchState.begin(filter)
         scope.launch {
             try {
-                DesktopMusicSources.search(searchState.query, searchState.filter).fold(
+                DesktopMusicSources.search(query, filter).fold(
                     onSuccess = { rows ->
+                        if (!searchState.owns(ticket)) return@fold
                         searchState.rows = rows
                         if (typedHit == null) {
                             rows.firstNotNullOfOrNull { row ->
@@ -1973,15 +2026,16 @@ fun BitChordDesktopApp(onRequestExit: () -> Unit = {}) {
                             }?.let(::recordSongSearch)
                         }
                     },
-                    onFailure = { searchState.error = it.message ?: "Search failed" },
+                    onFailure = { if (searchState.owns(ticket)) searchState.error = it.message ?: "Search failed" },
                 )
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Throwable) {
-                searchState.error = failure.message ?: "Search failed"
+                if (searchState.owns(ticket)) searchState.error = failure.message ?: "Search failed"
             } finally {
                 // OBS and other desktop capture tools can briefly interrupt focus/coroutines.
-                searchState.loading = false
+                // A superseded search leaves the flag to the one that replaced it.
+                if (searchState.owns(ticket)) searchState.loading = false
             }
         }
     }
@@ -2287,6 +2341,18 @@ fun BitChordDesktopApp(onRequestExit: () -> Unit = {}) {
     LaunchedEffect(account.youtubeSignedIn, account.activeAccountId) {
         val identity = "${DesktopYouTubeAuth.isSignedIn}/${DesktopAccounts.activeAccountId()}"
         if (homeIdentity != null && identity != homeIdentity) loadHome()
+    }
+
+    // A Library search is the account's own songs: signing out or switching account or channel
+    // drops it, in flight or on screen. Keyed on the identity alone, so a library reload (which
+    // bumps the session revision) leaves it be; the first run is the identity it was asked as.
+    var searchIdentity by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(account.youtubeSignedIn, account.activeAccountId, account.activeProfileId) {
+        val identity = "${account.youtubeSignedIn}/${account.activeAccountId}/${account.activeProfileId}"
+        if (searchIdentity != null && identity != searchIdentity) {
+            searchState.onListenerChanged(signedIn = account.youtubeSignedIn)
+        }
+        searchIdentity = identity
     }
 
     // The mark on a downloaded row, for the shared pages.
@@ -2930,7 +2996,7 @@ fun BitChordDesktopApp(onRequestExit: () -> Unit = {}) {
                             // A page of Settings steps back the way the back button does, unless
                             // one of its prompts is up over it.
                             overlays.settingsPage != null &&
-                                !overlays.lastfmLogin && !overlays.listenBrainzToken && !overlays.discordToken -> {
+                                !overlays.listenBrainzToken && !overlays.discordToken -> {
                                 goBack()
                                 true
                             }
@@ -3117,6 +3183,27 @@ fun BitChordDesktopApp(onRequestExit: () -> Unit = {}) {
                         sourceConfigs = sourceConfigs,
                         actions = dialogActions,
                     )
+                    // The artist's tracker, over the search page that asked for it.
+                    if (unreleased.artist != UnreleasedArtistState.Idle) {
+                        DesktopUnreleasedTracksDialog(
+                            state = unreleased.artist,
+                            onSelectTab = unreleased::selectTab,
+                            onLoadMore = unreleased::loadMore,
+                            onQueryChange = unreleased::queryTab,
+                            onTrackLongPress = { song -> openMenu(song) },
+                            onPlayTracks = { songs, index ->
+                                playSongs(
+                                    songs,
+                                    index,
+                                    DesktopQueueSource(
+                                        DesktopStrings["unreleased_tracks", "Unreleased tracks"],
+                                        PlaybackSourceType.SEARCH,
+                                    ),
+                                )
+                            },
+                            onDismiss = unreleased::close,
+                        )
+                    }
                 },
             ) { contentPadding ->
                 // What the page area may ask of the window; see DesktopPageActions.
@@ -3215,6 +3302,7 @@ fun BitChordDesktopApp(onRequestExit: () -> Unit = {}) {
                             onSourceConfigsChange = { sourceConfigs = it },
                             onSourceStatus = { id, status -> sourceStatus = sourceStatus + (id to status) },
                             onAutoplayChange = ::setAutoplay,
+                            onUnreleasedSearchChange = ::setUnreleasedSearch,
                             onShuffleChange = ::setShuffle,
                             onSleepTimerCycle = ::cycleSleepTimer,
                             onLocalMusicChanged = { localMusicRevision++ },
@@ -3227,6 +3315,7 @@ fun BitChordDesktopApp(onRequestExit: () -> Unit = {}) {
                             overlays = overlays,
                             settings = settings,
                             searchState = searchState,
+                            unreleased = unreleased,
                             lists = pageLists,
                             actions = pageActions,
                             openMenu = openMenu,
@@ -3642,7 +3731,7 @@ private fun DesktopSidebar(
             DesktopSidebarItem(Icons.Rounded.Podcasts, "Podcasts", destination == DesktopDestination.PODCASTS) {
                 onDestinationSelected(DesktopDestination.PODCASTS)
             }
-            DesktopSidebarItem(BitChordIcons.Library, "Library", destination == DesktopDestination.LIBRARY) {
+            DesktopSidebarItem(BitChordIcons.TabLibrary, "Library", destination == DesktopDestination.LIBRARY) {
                 onDestinationSelected(DesktopDestination.LIBRARY)
             }
             DesktopSidebarItem(BitChordIcons.Search, "Search", destination == DesktopDestination.SEARCH) {
@@ -3781,7 +3870,7 @@ private fun DesktopFloatingNavigation(
     val tabs = listOf(
         DesktopDestination.LISTEN_NOW to (BitChordIcons.Play to "Play"),
         DesktopDestination.EXPLORE to (BitChordIcons.Explore to "Explore"),
-        DesktopDestination.LIBRARY to (BitChordIcons.Library to "Library"),
+        DesktopDestination.LIBRARY to (BitChordIcons.TabLibrary to "Library"),
         DesktopDestination.SEARCH to (BitChordIcons.Search to "Search"),
     )
     val selected = tabs.firstOrNull { it.first == destination }?.first ?: DesktopDestination.LIBRARY
@@ -4348,8 +4437,8 @@ internal fun DesktopHistoryPage(
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             if (history.isEmpty()) item { DesktopEmptyPage(BitChordIcons.Clock, "Nothing played yet", "Songs you play will show up here.") }
-            else items(history, key = Song::videoId) {
-                DesktopSongRow(
+            else itemsIndexed(history, key = { _, song -> song.videoId }) { index, it ->
+                Reveal(key = it.videoId, index = index) { DesktopSongRow(
                     song = it,
                     liked = false,
                     onClick = onSongClick,
@@ -4359,7 +4448,7 @@ internal fun DesktopHistoryPage(
                     downloaded = it.videoId in downloadedIds,
                     downloadInProgress = it.videoId in downloadInProgress,
                     menu = menu,
-                )
+                ) }
             }
         }
     }
@@ -4528,15 +4617,17 @@ private fun DesktopLibrarySongContent(
             contentPadding = pagePadding(bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            items(songs, key = Song::videoId) { song ->
-                DesktopSongRow(
-                    song,
-                    liked = false,
-                    onClick = onSongClick,
-                    onToggleLike = null,
-                    downloaded = song.localPath != null,
-                    menu = menu,
-                )
+            itemsIndexed(songs, key = { _, song -> song.videoId }) { index, song ->
+                Reveal(key = song.videoId, index = index) {
+                    DesktopSongRow(
+                        song,
+                        liked = false,
+                        onClick = onSongClick,
+                        onToggleLike = null,
+                        downloaded = song.localPath != null,
+                        menu = menu,
+                    )
+                }
             }
         }
     }
@@ -4694,6 +4785,8 @@ internal fun DesktopSettingsScreen(
     onTestSource: (DesktopSourceConfig) -> Unit,
     onOpenIntegrations: () -> Unit,
     onOpenLicenses: () -> Unit,
+    unreleasedSearch: Boolean,
+    onUnreleasedSearchChange: (Boolean) -> Unit,
 ) {
     var editingSource by remember { mutableStateOf<DesktopSourceConfig?>(null) }
     val sourceProbeKey = sourceConfigs
@@ -5117,6 +5210,15 @@ internal fun DesktopSettingsScreen(
             if (section == DesktopSettingsSection.MISCELLANEOUS) item {
                 SettingsGroup(DesktopStrings["miscellaneous", "Miscellaneous"]) {
                     SettingsToggle(
+                        DesktopStrings["unreleased_search", "Unreleased music"],
+                        DesktopStrings[
+                            "unreleased_search_subtitle",
+                            "Adds an Unreleased section to search, and an artist's unreleased tracks to the artist menu",
+                        ],
+                        unreleasedSearch,
+                        onUnreleasedSearchChange,
+                    )
+                    SettingsToggle(
                         DesktopStrings["d_dont_repeat_songs_in_current_session", "Don\u2019t repeat songs in current session"],
                         DesktopStrings["d_autoplay_wont_suggest_a_song_already_played_or_suggested", "AutoPlay won\u2019t suggest a song already played or suggested this session"],
                         dontRepeatSuggestions,
@@ -5291,7 +5393,7 @@ internal fun DesktopSettingsScreen(
                     SettingsRow(
                         Icons.Rounded.Share,
                         DesktopStrings["account_integrations", "Account & integrations"],
-                        DesktopStrings["d_discord_rich_presence_last_fm_and_listenbrainz", "Discord rich presence, Last.fm and ListenBrainz"],
+                        DesktopStrings["d_discord_rich_presence_and_listenbrainz", "Discord rich presence and ListenBrainz"],
                         onOpenIntegrations,
                     )
                 }
@@ -6620,7 +6722,15 @@ private fun SettingsToggle(title: String, subtitle: String, checked: Boolean, on
             Text(subtitle, color = DesktopSecondary, style = MaterialTheme.typography.bodyMedium, maxLines = 3)
         }
         Spacer(Modifier.width(18.dp))
-        Switch(checked = checked, onCheckedChange = onCheckedChange, colors = desktopSwitchColors())
+        // The same switch the phone draws: its knob stretches as it travels
+        // and snaps back when it lands.
+        SquashSwitch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            trackOn = DesktopAccent,
+            trackOff = Color.White.copy(alpha = 0.18f),
+            knobColor = Color.White,
+        )
     }
 }
 

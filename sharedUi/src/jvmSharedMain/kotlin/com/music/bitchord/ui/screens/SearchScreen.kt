@@ -73,15 +73,20 @@ import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.model.isSameTrackAs
 import com.music.bitchord.data.model.UiState
 import com.music.bitchord.data.model.SearchHistoryEntity
+import com.music.bitchord.data.unreleased.UnreleasedArtist
+import com.music.bitchord.data.unreleased.UnreleasedSearchState
 import com.music.bitchord.data.model.EntityType
 import com.music.bitchord.ui.components.MessageState
 import com.music.bitchord.ui.components.LazyContent
 import com.music.bitchord.ui.components.PAGE_GUTTER
+import com.music.bitchord.ui.motion.GlidePillTabs
+import com.music.bitchord.ui.motion.MotionCrossfade
 import com.music.bitchord.ui.components.RowMoreButton
 import com.music.bitchord.ui.components.PlayingAccent
 import com.music.bitchord.ui.components.ROW_DIVIDER_INSET
 import com.music.bitchord.ui.components.SearchField
 import com.music.bitchord.ui.components.SongRow
+import com.music.bitchord.ui.components.SwipeToQueueBox
 import com.music.bitchord.ui.components.SearchPlayingBars
 import com.music.bitchord.ui.components.thumbnailBorder
 import com.music.bitchord.ui.components.songListSkeleton
@@ -161,6 +166,22 @@ fun SearchScreen(
      * about the results, and the switcher would just push them down.
      */
     sourceSwitcher: (@Composable () -> Unit)? = null,
+    /**
+     * The Unreleased section's answer, when the Unreleased filter is on.
+     *
+     * Null in the builds that do not offer it: the section is off unless the
+     * listener turns it on in the settings, and a filter that is not there
+     * must not leave a pill that leads to an empty answer.
+     */
+    unreleased: UnreleasedSearchState? = null,
+    /** An artist in the Unreleased section was tapped. */
+    onUnreleasedArtistClick: ((UnreleasedArtist) -> Unit)? = null,
+    /** A playable track in the Unreleased section was tapped. */
+    onUnreleasedTrackClick: ((List<Song>, Int) -> Unit)? = null,
+    /** A playable track in the Unreleased section was held. */
+    onUnreleasedTrackLongPress: ((Song) -> Unit)? = null,
+    /** The unreleased tracks already in the listener's own catalogue. */
+    unreleasedSavedIds: Set<String> = emptySet(),
 ) {
     val focusRequester = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
@@ -245,9 +266,19 @@ fun SearchScreen(
             }
         }
 
-        LazyColumn(
-            state = listState,
+        // The handoff: the skeleton fades as the results settle over it, so
+        // the list reads as having arrived rather than as having replaced
+        // something else. The two halves get their own list states: a
+        // LazyListState belongs to one list, and both exist for the length of
+        // the crossfade.
+        val skeletonState = remember { LazyListState() }
+        MotionCrossfade(
+            targetState = results is UiState.Loading,
             modifier = Modifier.weight(1f).fillMaxWidth(),
+        ) { loading ->
+        LazyColumn(
+            state = if (loading) skeletonState else listState,
+            modifier = Modifier.fillMaxWidth(),
             contentPadding = PaddingValues(bottom = contentPadding.calculateBottomPadding()),
         ) {
             when {
@@ -276,6 +307,7 @@ fun SearchScreen(
                             typeaheadResults = typeaheadResults,
                             onSongClick = { song -> onTopResultPlay(song) },
                             onSongLongPress = onTypeaheadLongPress,
+                            onSongSwipe = onSongSwipe,
                             onBrowseClick = { item ->
                                 onBrowseClick(item)
                             },
@@ -284,6 +316,18 @@ fun SearchScreen(
                         )
                     }
                 }
+                // The Unreleased section answers from the directory of
+                // unreleased trackers, so it draws its own rows: an
+                // unreleased track is not a YouTube video and has no id to
+                // play. It replaces the usual result list rather than
+                // joining it.
+                filter == SearchFilter.UNRELEASED -> unreleasedSearchSection(
+                    state = unreleased ?: UnreleasedSearchState.Idle,
+                    onArtistClick = onUnreleasedArtistClick,
+                    onTrackClick = onUnreleasedTrackClick,
+                    onTrackLongPress = onUnreleasedTrackLongPress,
+                    savedTrackIds = unreleasedSavedIds,
+                )
                 results == null -> if (history.isEmpty()) {
                     item { MessageState(stringResource(Res.string.search_empty)) }
                 } else {
@@ -382,6 +426,7 @@ fun SearchScreen(
                     }
                 }
             }
+        }
         }
     }
 }
@@ -638,6 +683,7 @@ private fun LazyListScope.searchTypeaheadDropdown(
     typeaheadResults: List<SearchResult>,
     onSongClick: (Song) -> Unit,
     onSongLongPress: ((Song) -> Unit)?,
+    onSongSwipe: (Song) -> Unit,
     onBrowseClick: (BrowseItem) -> Unit,
     currentSong: Song?,
     isPlaying: Boolean,
@@ -661,18 +707,19 @@ private fun LazyListScope.searchTypeaheadDropdown(
                 song = result.song,
                 onClick = { onSongClick(result.song) },
                 onLongPress = onSongLongPress?.let { { it(result.song) } },
+                onSwipeToQueue = { onSongSwipe(result.song) },
                 isCurrent = result.song.isSameTrackAs(currentSong),
                 isPlaying = isPlaying && result.song.isSameTrackAs(currentSong),
             )
             is SearchResult.Browse -> BrowseRow(
                 item = result.item,
                 onClick = { onBrowseClick(result.item) },
-                onLongPress = onSongLongPress?.let { { /* browse long-press not applicable */ } },
             )
             is SearchResult.TopTrack -> TypeaheadSongRow(
                 song = result.song,
                 onClick = { onSongClick(result.song) },
                 onLongPress = onSongLongPress?.let { { it(result.song) } },
+                onSwipeToQueue = { onSongSwipe(result.song) },
                 isCurrent = result.song.isSameTrackAs(currentSong),
                 isPlaying = isPlaying && result.song.isSameTrackAs(currentSong),
             )
@@ -689,46 +736,51 @@ private fun TypeaheadSongRow(
     song: Song,
     onClick: () -> Unit,
     onLongPress: (() -> Unit)? = null,
+    onSwipeToQueue: () -> Unit,
     isCurrent: Boolean = false,
     isPlaying: Boolean = false,
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .longPressMenuClickable(onClick = onClick, onLongClick = onLongPress)
-            .contextClick(onLongPress)
-            .padding(horizontal = PAGE_GUTTER, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(Modifier.size(52.dp)) {
-            AsyncImage(
-                model = song.artworkAt(ROW_ART_PX),
-                contentDescription = null,
-                modifier = Modifier
-                    .size(52.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .thumbnailBorder(RoundedCornerShape(8.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant),
-            )
-            if (isCurrent && isPlaying) SearchPlayingBars(Modifier.align(Alignment.Center))
-        }
-        Spacer(Modifier.width(14.dp))
-        Column(Modifier.weight(1f)) {
-            Text(
-                text = song.title,
-                style = MaterialTheme.typography.titleMedium,
-                color = if (isCurrent) PlayingAccent else MaterialTheme.colorScheme.onBackground,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(Modifier.height(2.dp))
-            Text(
-                text = listOfNotNull(song.artist).joinToString(" · "),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+    SwipeToQueueBox(onSwipeToQueue = onSwipeToQueue, modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                // Opaque, so the swipe's reveal stays behind the row.
+                .background(MaterialTheme.colorScheme.background)
+                .longPressMenuClickable(onClick = onClick, onLongClick = onLongPress)
+                .contextClick(onLongPress)
+                .padding(horizontal = PAGE_GUTTER, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(Modifier.size(52.dp)) {
+                AsyncImage(
+                    model = song.artworkAt(ROW_ART_PX),
+                    contentDescription = null,
+                    modifier = Modifier
+                        .size(52.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .thumbnailBorder(RoundedCornerShape(8.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                )
+                if (isCurrent && isPlaying) SearchPlayingBars(Modifier.align(Alignment.Center))
+            }
+            Spacer(Modifier.width(14.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = song.title,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = if (isCurrent) PlayingAccent else MaterialTheme.colorScheme.onBackground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = listOfNotNull(song.artist).joinToString(" · "),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }
@@ -907,46 +959,38 @@ private fun SearchFilterTabs(
     availableFilters: List<SearchFilter> = SearchFilter.entries,
 ) {
     val haptics = rememberHaptics()
+    // The selected pill glides: its leading edge runs to the new filter and
+    // its trailing edge follows, so the pill stretches on the way rather than
+    // jumping. The quiet pills behind the other filters stay where they are.
+    val selectedIndex = availableFilters.indexOf(filter).coerceAtLeast(0)
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .horizontalScroll(rememberScrollState())
             .padding(horizontal = PAGE_GUTTER, vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        availableFilters.forEach { entry ->
-            val selected = entry == filter
-            Box(
-                modifier = Modifier
-                    .clip(FILTER_PILL_SHAPE)
-                    .background(
-                        if (selected) MaterialTheme.colorScheme.onBackground
-                        else MaterialTheme.colorScheme.surfaceVariant,
-                    )
-                    // Only the pill that isn't already selected has anything to
-                    // report — re-tapping the current filter changes nothing, so
-                    // buzzing for it would be feedback for a no-op.
-                    .clickable {
-                        if (!selected) haptics.play(Haptic.Select)
-                        onFilterChange(entry)
-                    }
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-            ) {
-                Text(
-                    text = entry.label,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = if (selected) MaterialTheme.colorScheme.background
-                    else MaterialTheme.colorScheme.onBackground,
-                    maxLines = 1,
-                )
-            }
-        }
+        GlidePillTabs(
+            labels = availableFilters.map { it.label },
+            selectedIndex = selectedIndex,
+            onSelect = { index ->
+                val entry = availableFilters.getOrNull(index) ?: return@GlidePillTabs
+                // Only the pill that isn't already selected has anything to
+                // report — re-tapping the current filter changes nothing, so
+                // buzzing for it would be feedback for a no-op.
+                if (entry != filter) haptics.play(Haptic.Select)
+                onFilterChange(entry)
+            },
+            pillColor = MaterialTheme.colorScheme.onBackground,
+            filled = true,
+            inactiveBackground = MaterialTheme.colorScheme.surfaceVariant,
+            itemSpacing = 8.dp,
+            itemPadding = 12.dp,
+            verticalPadding = 6.dp,
+            radius = 12.dp,
+        )
     }
 }
-
-/** Rounded, but well short of a capsule — the corner reads as a cut, not a curve. */
-private val FILTER_PILL_SHAPE = RoundedCornerShape(12.dp)
 
 /** Tracks and browse results draw differently, so a slot is only reused within its kind. */
 private fun SearchResult.lazyContentType(): String = when (this) {

@@ -1,5 +1,6 @@
 package com.music.bitchord.ui.screens
 
+import com.music.bitchord.ui.motion.motionReveal
 import com.music.bitchord.ui.components.LazyContent
 import com.music.bitchord.ui.components.rememberSongKeys
 import com.music.bitchord.R
@@ -108,7 +109,16 @@ fun HistoryScreen(
                                 fadeOutSpec = ROW_REMOVAL_FADE_OUT,
                                 placementSpec = ROW_REMOVAL_PLACEMENT,
                             )
-                            .then(removalPulse(removalFailure?.takeIf { it.token == song.feedbackToken })),
+                            .then(removalPulse(removalFailure?.takeIf { it.token == song.feedbackToken }))
+                            // The page's own arrival: the first rows rise into
+                            // place rather than being there in the first frame.
+                            .then(
+                                if (index < HISTORY_REVEAL_ROWS) {
+                                    Modifier.motionReveal(key = key, index = index)
+                                } else {
+                                    Modifier
+                                },
+                            ),
                     ) {
                         SongRow(
                             song = song,
@@ -166,3 +176,6 @@ private fun androidx.compose.foundation.lazy.LazyListScope.itemsIndexed(
     key = { keys[it] },
     contentType = { LazyContent.SONG_ROW },
 ) { index -> row(index, songs[index]) }
+
+/** How many History rows rise into place when the page opens. */
+private const val HISTORY_REVEAL_ROWS = 12

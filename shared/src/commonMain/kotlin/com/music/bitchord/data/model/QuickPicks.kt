@@ -16,6 +16,11 @@ package com.music.bitchord.data.model
 fun isQuickPicksShelfTitle(title: String): Boolean {
     val normalized = normalizeShelfTitle(title)
     if (normalized in QUICK_PICKS_TITLES) return true
+    // Newer feeds send the row under its own English name, "Top Picks for you",
+    // rather than "Quick picks". The phrase is precise enough to catch it
+    // without sweeping up an unrelated "Staff picks" row: it has to say both
+    // words, in that order.
+    if (normalized.contains("top picks")) return true
     // The account's own language decides the raw title, and the app ships
     // eighteen locales while YouTube sends a title per account language. A
     // title outside the table is still the quick-picks row when it says
@@ -78,7 +83,13 @@ private val ACCENTED_LETTERS: Map<Char, Char> = mapOf(
 private val QUICK_PICKS_TITLES = setOf(
     "Quick picks",
     "Quick picks for you",
+    "Top picks",
+    "Top picks for you",
     "Quick mixes",
+    // This account's home carries no "Quick picks" row at all — the mixes row
+    // is its picks, so it is treated as the picks row: pinned to the top and
+    // drawn as the hero rather than left as an ordinary carousel.
+    "Song mixes",
     "Lựa chọn nhanh",
     "Chọn nhanh đài phát",
     "クイック ミックス",
@@ -106,6 +117,9 @@ private val QUICK_PICKS_TITLES = setOf(
  */
 private val QUICK_PICKS_WORDS = setOf(
     "quick",
+    // "Top Picks for you" and "Quick picks" both say "picks", and no other
+    // home row does — unlike "mixes", which the "Song mixes" shelf owns.
+    "picks",
     "schnell",
     "rapide",
     "rapida",

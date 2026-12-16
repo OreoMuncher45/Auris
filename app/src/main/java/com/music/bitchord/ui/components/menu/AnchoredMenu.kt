@@ -132,6 +132,8 @@ fun AnchoredMenu(
     modifier: Modifier = Modifier,
     /** How wide the menu wants to be. Never wider than the host's safe width. */
     menuWidth: Dp = MenuTokens.Width,
+    /** Centres the panel in its safe band instead of end-aligning it to the anchor. */
+    centered: Boolean = false,
     /**
      * Where this composable's root sits in the window, so the window's system
      * bars can be measured from it.
@@ -166,9 +168,11 @@ fun AnchoredMenu(
     val safeDrawing = WindowInsets.safeDrawing
     val windowInfo = LocalWindowInfo.current
     // Written while the menu is placed and read while it is drawn, in the same
-    // frame: which side it opened on, for the corner its entrance grows from.
-    // A plain field, not state — the side never has to recompose anything.
+    // frame: where the panel ended up relative to the button that opened it,
+    // so its entrance grows out of that button rather than out of a corner.
+    // Plain fields, not state — the placement never has to recompose anything.
     val side = remember { MenuSide() }
+    val growth = remember { MenuGrowth() }
     val closeLabel = stringResource(R.string.close)
 
     Box(
@@ -248,20 +252,42 @@ fun AnchoredMenu(
                             maxHeight = slot.maxHeight,
                         ),
                     )
-                    val x = menuX(button.right, left, right, menuWidthPx)
+                    val x = if (centered) {
+                        centeredMenuX(left, right, menuWidthPx)
+                    } else {
+                        menuX(button.right, left, right, menuWidthPx)
+                    }
                     val y = menuY(slot, placeable.height)
+                    // Where the button sits inside the panel, as a fraction of
+                    // it. The entrance starts there: a menu that was opened by
+                    // a button on the left grows out of the left.
+                    growth.x = if (menuWidthPx > 0) {
+                        ((button.left + button.right) / 2f - x) / menuWidthPx
+                    } else {
+                        0.5f
+                    }
+                    growth.y = if (placeable.height > 0) {
+                        ((button.top + button.bottom) / 2f - y) / placeable.height
+                    } else {
+                        if (slot.below) 0f else 1f
+                    }
                     layout(widthPx, heightPx) { placeable.place(x, y) }
                 }
                 .graphicsLayer {
                     val p = progress.value.coerceIn(0f, 1f)
                     alpha = p
                     if (!reduceMotion) {
-                        val below = side.below
-                        transformOrigin = TransformOrigin(1f, if (below) 0f else 1f)
+                        // The panel grows out of the button, not out of the
+                        // screen corner nearest it: the origin is the button's
+                        // own place inside the panel, clamped so a button at
+                        // the very edge still grows from the edge.
+                        transformOrigin = TransformOrigin(
+                            growth.x.coerceIn(0f, 1f),
+                            growth.y.coerceIn(0f, 1f),
+                        )
                         val scale = MenuMotion.START_SCALE + (1f - MenuMotion.START_SCALE) * p
                         scaleX = scale
                         scaleY = scale
-                        translationY = (1f - p) * if (below) -MenuMotion.TRAVEL_PX else MenuMotion.TRAVEL_PX
                     }
                 }
                 .heldMenuSurface(shape, plate, colors.hairline, reduceDynamicBlur),
@@ -301,6 +327,12 @@ fun AnchoredMenu(
 /** Which side of the button the menu opened on — see [AnchoredMenu]. */
 private class MenuSide {
     var below: Boolean = true
+}
+
+/** Where the button sits inside the panel, 0..1 on each axis — see [AnchoredMenu]. */
+private class MenuGrowth {
+    var x: Float = 0.5f
+    var y: Float = 0f
 }
 
 private fun Modifier.swallowTouches(): Modifier = pointerInput(Unit) {

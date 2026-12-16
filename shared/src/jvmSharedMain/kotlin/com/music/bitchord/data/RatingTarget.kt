@@ -1,5 +1,6 @@
 package com.music.bitchord.data
 
+import com.music.bitchord.data.model.APPLE_ROW_PREFIX
 import com.music.bitchord.data.model.SearchFilter
 import com.music.bitchord.data.model.SearchResult
 import com.music.bitchord.data.model.Song
@@ -42,6 +43,9 @@ import kotlinx.coroutines.flow.update
  */
 object RatingTarget {
 
+    /** How many recordings one rating tap may try before the row is written off. */
+    private const val MAX_CANDIDATES = 3
+
     /**
      * Whether [videoId] is a catalogue row rather than a YouTube Music video id.
      *
@@ -56,6 +60,10 @@ object RatingTarget {
         videoId.startsWith(SPOTIFY_ROW_PREFIX) ||
             videoId.startsWith(SPOTIFY_PENDING_PREFIX) ||
             videoId.startsWith(SPOTIFY_MISSING_PREFIX) ||
+            // An Apple row is the same kind of thing: catalogue metadata with
+            // no playable id behind it, resolved to the recording by name —
+            // see [com.music.bitchord.data.model.APPLE_ROW_PREFIX].
+            videoId.startsWith(APPLE_ROW_PREFIX) ||
             SourceTrackKeys.parse(videoId) != null
 
     /** The Spotify track id behind a row id, when it is one. */
@@ -90,6 +98,73 @@ object RatingTarget {
     /** The video id a row was resolved to, when it is known. */
     fun videoIdFor(rowId: String): String? =
         if (isRowId(rowId)) _resolved.value[rowId] else null
+
+    /**
+     * Records the recording a rating actually landed on, replacing an earlier
+     * answer.
+     *
+     * [remember] keeps the copy playback worked out, which is the one the heart
+     * reads. When YouTube declines to rate that copy but takes the like on
+     * another, the accepted one is what Liked Music now holds and what the row's
+     * heart has to show — so that answer wins.
+     */
+    fun rememberAccepted(rowId: String, videoId: String) {
+        if (rowId == videoId || videoId.isBlank() || isRowId(videoId)) return
+        _resolved.update { current -> current + (rowId to videoId) }
+    }
+
+    /**
+     * The YouTube recordings that could be [song], best first.
+     *
+     * The same track is on YouTube more than once — the catalogue track and its
+     * music video, an album cut and a single, a remaster filed twice — and a
+     * rating YouTube declines on one copy it takes on another. One answer is
+     * therefore not always enough: a tap tries these in order before the row is
+     * written off. Capped, because every candidate is a rating request.
+     */
+    suspend fun candidates(song: Song): List<String> = candidates(song) { query ->
+        YtMusicRepository.search(query, SearchFilter.SONGS).getOrNull().orEmpty()
+    }
+
+    /** [candidates], with the catalogue search supplied so it can be tested without a network. */
+    internal suspend fun candidates(
+        song: Song,
+        search: suspend (String) -> List<SearchResult>,
+    ): List<String> {
+        if (!isRowId(song.videoId)) return listOf(song.videoId)
+        val target = TrackMatcher.targetOf(song)
+        if (target.title.isBlank()) return emptyList()
+        val out = LinkedHashSet<String>()
+        // What playback already matched leads, so the copy the listener is
+        // hearing is the one the heart tries first.
+        _resolved.value[song.videoId]?.let { out += it }
+        for (query in TrackMatcher.queries(target)) {
+            if (out.size >= MAX_CANDIDATES) break
+            val rows = search(query)
+            val songs = rows.mapNotNull { row -> row.songOrNull() }
+                // A catalogue row is not something YouTube can be asked to
+                // rate; only a video id can be, so only those are candidates.
+                .filterNot { isRowId(it.videoId) }
+            // The same acceptance rule the rest of the app matches a catalogue
+            // row to YouTube with — [bestOrSameArtist], not the stricter
+            // [TrackMatcher.ranked] alone. A Spotify or Apple row rarely agrees
+            // with a YouTube row on runtime or release, and the second chance
+            // is what finds its recording at all; leaving it out is how every
+            // like from those catalogues silently found nothing to write.
+            val best = TrackMatcher.bestOrSameArtist(songs, target)
+            val ranked = TrackMatcher.ranked(songs, target)
+            // Ranked answers, then the same-artist second chance that ranked
+            // vetoed. Both before the copy is filed, because which *copy* is
+            // preferred does not depend on how it was found: the catalogue
+            // track comes before its music video — the same recording, and the
+            // copy YouTube Music is likelier to file.
+            val pool = (ranked + listOfNotNull(best))
+                .distinctBy { it.videoId }
+            pool.filterNot { it.isVideo }.forEach { out += it.videoId }
+            pool.filter { it.isVideo }.forEach { out += it.videoId }
+        }
+        return out.take(MAX_CANDIDATES)
+    }
 
     /**
      * The YouTube Music video id to rate [song] under.
@@ -132,7 +207,13 @@ object RatingTarget {
                 // must use, so return that rather than this later answer.
                 return videoIdFor(song.videoId) ?: best.videoId
             }
+            // A lookup started when the track began may have answered while
+            // this query was out. That answer is the same question answered,
+            // and throwing it away because *this* search found nothing is how
+            // a like taps into an empty heart on a row that was already
+            // resolved — the "some songs like, others don't" report.
+            _resolved.value[song.videoId]?.let { return it }
         }
-        return null
+        return _resolved.value[song.videoId]
     }
 }

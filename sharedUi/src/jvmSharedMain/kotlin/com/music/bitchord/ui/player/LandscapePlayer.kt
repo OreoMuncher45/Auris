@@ -478,17 +478,17 @@ internal fun LandscapeCredits(
                     modifier = Modifier.opensPage(song.albumId, onOpenAlbum),
                 )
                 Spacer(Modifier.height(2.dp))
-                ArtistCreditsMarquee(
-                    text = song.artist,
-                    credits = remember(song.artist, song.artists, song.artistId) {
-                        artistCredits(song.artist, song.artists, song.artistId)
-                    },
+                PlayerArtistLine(
+                    song = song,
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.W500),
                     color = Color.White.copy(alpha = 0.55f),
+                    enabled = true,
                     // A title that's also scrolling gets to go first — starting
                     // together reads as clutter, so the artist waits a beat.
                     startDelayMillis = if (titleOverflowing) MARQUEE_ARTIST_STAGGER_MS else 0L,
+                    onOpenAlbum = onOpenAlbum,
                     onOpenArtist = onOpenArtist,
+                    rtl = false,
                 )
             }
         }
@@ -499,8 +499,9 @@ internal fun LandscapeCredits(
         // layouts are the same player at two shapes.
         if (signedIn && song.localUri == null) {
             val liked = likeStatus == LikeStatus.LIKE
-            CircleGlyph(
-                icon = if (liked) PlayerIcons.Liked else PlayerIcons.LikedOff,
+            // The same liquid star the portrait player draws.
+            LiquidStarButton(
+                liked = liked,
                 contentDescription = stringResource(
                     if (liked) Res.string.remove_from_liked else Res.string.like,
                 ),
@@ -508,7 +509,13 @@ internal fun LandscapeCredits(
                 haptic = if (liked) Haptic.ToggleOff else Haptic.ToggleOn,
                 glyphSize = 24.dp,
                 touchSize = 40.dp,
-                disc = false,
+                tint = Color.White.copy(
+                    alpha = if (liked) {
+                        LocalPlayerAlphas.current.primary
+                    } else {
+                        LocalPlayerAlphas.current.tertiary
+                    },
+                ),
             )
             Spacer(Modifier.width(2.dp))
         }

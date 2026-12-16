@@ -61,6 +61,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.music.bitchord.ui.motion.HoldToConfirmButton
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.music.bitchord.data.settings.AppSettings
 import kotlinx.coroutines.launch
@@ -117,77 +118,6 @@ fun ListenBrainzTokenAlert(
         AlertAction(label = stringResource(R.string.save), emphasised = true, onClick = onSave)
         AlertRule()
         AlertAction(label = stringResource(R.string.cancel), emphasised = false, onClick = onDismiss)
-    }
-}
-
-@OptIn(ExperimentalHazeMaterialsApi::class)
-@Composable
-fun LastfmLoginAlert(
-    hazeState: HazeState,
-    usernameInput: String,
-    onUsernameInputChange: (String) -> Unit,
-    passwordInput: String,
-    onPasswordInputChange: (String) -> Unit,
-    error: String?,
-    loading: Boolean,
-    onSignIn: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    AlertScaffold(hazeState = hazeState, onDismiss = onDismiss) {
-        val interactiveNow = LocalMenuInteractive.current
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 19.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Text(
-                text = stringResource(R.string.lastfm_login),
-                style = MaterialTheme.typography.bodyLarge.copy(fontSize = 17.sp, fontWeight = FontWeight.W600),
-                color = MaterialTheme.colorScheme.onSurface,
-                textAlign = TextAlign.Center,
-            )
-            Text(
-                text = error ?: stringResource(R.string.lastfm_login_description),
-                modifier = Modifier.padding(top = 4.dp, bottom = 14.dp),
-                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp, lineHeight = 17.sp),
-                color = if (error != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
-                textAlign = TextAlign.Center,
-            )
-            PillTextField(
-                value = usernameInput,
-                onValueChange = onUsernameInputChange,
-                placeholder = stringResource(R.string.username),
-                enabled = !loading,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
-            )
-            Spacer(Modifier.height(8.dp))
-            PillTextField(
-                value = passwordInput,
-                onValueChange = onPasswordInputChange,
-                placeholder = stringResource(R.string.password),
-                enabled = !loading,
-                isPassword = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
-                keyboardActions = KeyboardActions(
-                    onDone = { if (interactiveNow && usernameInput.isNotBlank() && passwordInput.isNotBlank()) onSignIn() },
-                ),
-            )
-        }
-        AlertRule()
-        AlertAction(
-            label = if (loading) stringResource(R.string.signing_in) else stringResource(R.string.sign_in),
-            emphasised = true,
-            onClick = onSignIn,
-            enabled = !loading && usernameInput.isNotBlank() && passwordInput.isNotBlank(),
-        )
-        AlertRule()
-        AlertAction(
-            label = stringResource(R.string.cancel),
-            emphasised = false,
-            onClick = onDismiss,
-            enabled = !loading,
-        )
     }
 }
 
@@ -567,7 +497,7 @@ fun ServerEditorHost(
  * testing an address has *three* outcomes rather than the usual two, and "it
  * answered, but not with something this app can use" is the one worth reading
  * — so a result replaces the description in place, coloured by [statusIsGood],
- * the way [LastfmLoginAlert] surfaces a failed sign-in.
+ * the way the login alert surfaces a failed sign-in.
  */
 @OptIn(ExperimentalHazeMaterialsApi::class)
 @Composable
@@ -717,6 +647,14 @@ fun ConfirmationAlert(
     onDismiss: () -> Unit,
     /** The way out's label — "Not yet" where the choice is about timing, not refusal. */
     dismissLabel: String? = null,
+    /**
+     * Makes the confirm a press-and-hold rather than a tap.
+     *
+     * For the actions whose whole point is that they cannot be undone: the
+     * hold fills the row, and letting go early drains it back. A tap that was
+     * aimed at the row is not enough to lose something.
+     */
+    holdToConfirm: Boolean = false,
 ) {
     AlertScaffold(hazeState = hazeState, onDismiss = onDismiss) {
         val interactiveNow = LocalMenuInteractive.current
@@ -741,7 +679,19 @@ fun ConfirmationAlert(
             )
         }
         AlertRule()
-        AlertAction(label = confirmLabel, emphasised = true, onClick = onConfirm)
+        if (holdToConfirm) {
+            HoldToConfirmButton(
+                label = confirmLabel,
+                onConfirm = onConfirm,
+                modifier = Modifier.fillMaxWidth(),
+                enabled = LocalMenuInteractive.current,
+                background = Color.Transparent,
+                fill = MaterialTheme.colorScheme.error.copy(alpha = 0.32f),
+                contentColor = MaterialTheme.colorScheme.error,
+            )
+        } else {
+            AlertAction(label = confirmLabel, emphasised = true, onClick = onConfirm)
+        }
         AlertRule()
         AlertAction(label = dismissLabel ?: stringResource(R.string.cancel), emphasised = false, onClick = onDismiss)
     }
@@ -807,7 +757,7 @@ fun <T> ChoiceAlert(
 }
 
 @Composable
-private fun ChoiceRow(
+internal fun ChoiceRow(
     label: String,
     detail: String?,
     checked: Boolean,

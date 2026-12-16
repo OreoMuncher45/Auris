@@ -23,16 +23,6 @@ val localProps = Properties().apply {
     val file = rootProject.file("local.properties")
     if (file.exists()) file.inputStream().use { load(it) }
 }
-val lastfmApiKey: String = (
-    localProps.getProperty("LASTFM_API_KEY")
-        ?: System.getenv("LASTFM_API_KEY")
-        ?: ""
-    ).trim()
-val lastfmSecret: String = (
-    localProps.getProperty("LASTFM_SECRET")
-        ?: System.getenv("LASTFM_SECRET")
-        ?: ""
-    ).trim()
 
 /*
  * Where Listen Together's party server lives. Not a credential — it is a public
@@ -91,9 +81,6 @@ android {
             debugSymbolLevel = "none"
         }
 
-        // Last.fm credentials are supplied locally and never committed.
-        buildConfigField("String", "LASTFM_API_KEY", "\"${lastfmApiKey.replace("\\", "\\\\").replace("\"", "\\\"")}\"")
-        buildConfigField("String", "LASTFM_SECRET", "\"${lastfmSecret.replace("\\", "\\\\").replace("\"", "\\\"")}\"")
         buildConfigField(
             "String",
             "LISTEN_TOGETHER_SERVER",
@@ -392,6 +379,57 @@ val newPipeExtractorStripped = tasks.register<org.gradle.api.tasks.bundling.Jar>
     }
 }
 
+/**
+ * The Android framework jars Robolectric runs the tests against.
+ *
+ * Left to itself, Robolectric downloads these (~150 MB each) from Maven
+ * Central at test time, on its own HTTP client with no retries and outside
+ * Gradle's cache. On a fresh CI runner, whichever test class reaches the
+ * sandbox first fails every one of its tests if that download drops
+ * (AssertionError at MavenArtifactFetcher). Gradle resolves the jars instead,
+ * with its own retries and the cache that setup-gradle restores, and the tests
+ * run Robolectric offline against them.
+ *
+ * Two jars, because Robolectric needs two: the SDK a test runs on (every test
+ * pins `@Config(sdk = [34])`), and the newest SDK it knows (35 for 4.14.1;
+ * targetSdk is clamped to it), which it uses to parse the app's own package.
+ * The versions are what Robolectric 4.14.1 maps those SDKs to (its
+ * DefaultSdkProvider). Bump them together with Robolectric, and add one for
+ * any new SDK a test pins. A missing jar fails the test at once and names the
+ * file. Nothing is downloaded behind your back.
+ */
+// One configuration per jar: they are two versions of one module, and a
+// single configuration would resolve the conflict down to the newer one.
+val robolectricAndroidAll = listOf(
+    "14-robolectric-10818077-i7",
+    "15-robolectric-12650502-i7",
+).map { version ->
+    configurations.create("robolectricAndroidAll-$version") {
+        isTransitive = false
+        isCanBeConsumed = false
+    }.also { dependencies.add(it.name, "org.robolectric:android-all-instrumented:$version") }
+}
+// Robolectric looks for the jars by their Maven file names in one directory,
+// and Gradle's cache keeps each version in a directory of its own.
+val robolectricAndroidAllDir = layout.buildDirectory.dir("robolectric-android-all")
+val syncRobolectricAndroidAll = tasks.register<Sync>("syncRobolectricAndroidAll") {
+    from(robolectricAndroidAll)
+    into(robolectricAndroidAllDir)
+}
+tasks.withType<Test>().configureEach {
+    // The jars' content is an input, but their path isn't: an absolute path
+    // would make the test result machine-specific.
+    inputs.files(syncRobolectricAndroidAll).withPathSensitivity(PathSensitivity.NONE)
+        .withPropertyName("robolectricAndroidAll")
+    val dir = robolectricAndroidAllDir
+    jvmArgumentProviders.add(CommandLineArgumentProvider {
+        listOf(
+            "-Drobolectric.offline=true",
+            "-Drobolectric.dependency.dir=${dir.get().asFile.absolutePath}",
+        )
+    })
+}
+
 dependencies {
     implementation(project(":shared"))
     implementation(project(":sharedUi"))
@@ -418,6 +456,8 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
     // ProcessLifecycleOwner: whether the app is on screen, for the open-app count.
     implementation("androidx.lifecycle:lifecycle-process:2.8.7")
+    // The scheduled retry behind the durable scrobble queue; see ScrobbleRetry.
+    implementation("androidx.work:work-runtime-ktx:2.10.1")
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.appcompat:appcompat:1.7.0")
     debugImplementation("androidx.compose.ui:ui-tooling")
@@ -427,6 +467,9 @@ dependencies {
     implementation("androidx.media3:media3-session:1.11.0")
     implementation("androidx.media3:media3-common:1.11.0")
     implementation("androidx.media3:media3-datasource-okhttp:1.11.0")
+    // The lyrics share's video: a canvas clip, blurred, with the card laid over it.
+    implementation("androidx.media3:media3-transformer:1.11.0")
+    implementation("androidx.media3:media3-effect:1.11.0")
     // Audio is progressive, but Apple serves its motion artwork as HLS — this
     // is what lets the animated sleeve play it. See CanvasArtworkPlayer.
     implementation("androidx.media3:media3-exoplayer-hls:1.11.0")
@@ -438,6 +481,10 @@ dependencies {
     // progressive, and the extractors try to sniff XML as audio
     // (ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED). See withResolvedStreamType.
     implementation("androidx.media3:media3-exoplayer-dash:1.11.0")
+    // The lyrics share turns the card into an MP4: the animated card is a
+    // bitmap overlay, composited over a still backdrop by the Transformer.
+    implementation("androidx.media3:media3-transformer:1.11.0")
+    implementation("androidx.media3:media3-effect:1.11.0")
     // FFmpeg audio decoding for what the phone has no decoder of its own for:
     // ALAC on every phone, and AC-4, E-AC-3 / AC-3 (Dolby Atmos music),
     // TrueHD and DTS on phones without Dolby or DTS licensed in. Added as the
@@ -534,6 +581,9 @@ dependencies {
     implementation("androidx.mediarouter:mediarouter:1.8.1")
 
     testImplementation("junit:junit:4.13.2")
+    // Real org.json for the signed-session JVM tests; the stub android.jar
+    // silently discards fields, which is not a test of the request contract.
+    testImplementation("org.json:json:20240303")
     // A real HTTP server for the addon tests. The addon protocol is entirely
     // "what does this app send, and what does it do with what comes back", and
     // a hand-rolled fake of the client would be a test of the fake. Pinned to
@@ -544,6 +594,7 @@ dependencies {
     // were dead shipped twice before anything noticed. Robolectric runs the
     // real tree on the JVM; it needs Conscrypt's native lib, which is x86_64
     // only, so these are skipped on aarch64 hosts (see testOptions).
+    // Bumping this? Bump robolectricAndroidAll with it.
     testImplementation("org.robolectric:robolectric:4.14.1")
     testImplementation(composeBom)
     testImplementation("androidx.compose.ui:ui-test-junit4")

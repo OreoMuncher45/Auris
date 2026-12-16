@@ -88,6 +88,8 @@ class PrecisionAudioSink(
      * buffer instead of waiting for the next configure.
      */
     private val bitPerfect: () -> Boolean = { false },
+    /** The sleep timer's fade, applied to the samples under bit-perfect only: see [SleepFadeLevel]. */
+    private val sleepFade: () -> Float = { SleepFadeLevel.gain },
     /**
      * The mixer-free output the service has picked for bit-perfect playback
      * right now: the userspace usbdevfs session when the listener has granted
@@ -284,7 +286,12 @@ class PrecisionAudioSink(
                     .build()
 
                 val delegateConfig = AudioSink.AudioSinkConfig.Builder(delegateFormat)
-                    .setPreferredBufferSizeOverride(audioSinkConfig.preferredBufferSizeOverride)
+                    .setPreferredBufferSizeOverride(
+                        delegateBufferBytes(
+                            sampleRate, channelCount, targetEncoding,
+                            audioSinkConfig.preferredBufferSizeOverride,
+                        ),
+                    )
                     .setOutputChannelMapping(audioSinkConfig.outputChannelMapping)
                     .setTimeline(audioSinkConfig.timeline)
                     .setMediaPeriodId(audioSinkConfig.mediaPeriodId)
@@ -312,7 +319,12 @@ class PrecisionAudioSink(
                     if (targetEncoding != PcmEncoding.PCM_16BIT) {
                         try {
                             val fallbackPcm16Config = AudioSink.AudioSinkConfig.Builder(pcm16Format)
-                                .setPreferredBufferSizeOverride(audioSinkConfig.preferredBufferSizeOverride)
+                                .setPreferredBufferSizeOverride(
+                                    delegateBufferBytes(
+                                        sampleRate, channelCount, PcmEncoding.PCM_16BIT,
+                                        audioSinkConfig.preferredBufferSizeOverride,
+                                    ),
+                                )
                                 .setOutputChannelMapping(audioSinkConfig.outputChannelMapping)
                                 .setTimeline(audioSinkConfig.timeline)
                                 .setMediaPeriodId(audioSinkConfig.mediaPeriodId)
@@ -456,6 +468,8 @@ class PrecisionAudioSink(
             return !session.failureIsRetryable()
         }
         exclusiveActive = true
+        // The exclusive USB route writes the decoder's PCM straight to the DAC:
+        // there is no float block for a loop mix to render into.
         boundSession = session
         exclusiveEnded = false
         if (isAudible()) {
@@ -584,9 +598,12 @@ class PrecisionAudioSink(
         // sound still gets quieter.
         val exclusiveLevel = AppSettings.playerVolume.value.coerceIn(0f, 1f)
         if (AppSettings.bitPerfect.value) {
-            if (exclusiveLevel != exclusiveLevelApplied) {
-                exclusiveLevelApplied = exclusiveLevel
-                runCatching { session.setListenerLevel(exclusiveLevel) }
+            // The sleep timer's fade rides on the session's level, as the
+            // listener's does; the saved level is never written.
+            val sessionLevel = exclusiveLevel * SleepFadeLevel.sampleGain(true, sleepFade())
+            if (sessionLevel != exclusiveLevelApplied) {
+                exclusiveLevelApplied = sessionLevel
+                runCatching { session.setListenerLevel(sessionLevel) }
             }
         }
         // The session applies the level either in the DAC's own control or
@@ -698,11 +715,14 @@ class PrecisionAudioSink(
         // The curve is the same one the exclusive USB route and the DAC's own
         // control use, so the slider means the same thing on every path.
         val mixerOutOfPath = skipDsp && mixerBypassed()
-        val userGain = if (mixerOutOfPath) {
+        val listenerGain = if (mixerOutOfPath) {
             ListenerVolumePolicy.perceptualGain(AppSettings.playerVolume.value)
         } else {
             1f
         }
+        // The sleep timer's fade, which the player's volume can't carry here
+        // (held at unity under bit-perfect): on the samples, for that fade only.
+        val userGain = listenerGain * SleepFadeLevel.sampleGain(skipDsp, sleepFade())
         // The readout says where the level is applied: the system mixer when
         // it is in the path, and the app's own gain when it is not.
         publishVolumeApplication(
@@ -711,7 +731,7 @@ class PrecisionAudioSink(
             } else {
                 VolumeApplication.SYSTEM_MIXER
             },
-            userGain,
+            listenerGain,
             if (mixerOutOfPath) {
                 ListenerVolumePolicy.offsetDb(AppSettings.playerVolume.value)
             } else {
@@ -1172,6 +1192,36 @@ class PrecisionAudioSink(
         return true
     }
 
+    /**
+     * The delegate's output buffer size, in bytes, bounded.
+     *
+     * Media3 sizes the AudioTrack for the maximum playback speed it might see
+     * whenever AudioTrack itself carries the speed — the float route does, and
+     * on that route its buffer holds about four seconds of the track. Every
+     * stage of this chain runs where audio is *written*, so a setting switched
+     * on is heard only once that buffer has drained: seconds later, which is
+     * the gap the listener sees between flipping a switch and hearing it. The
+     * speeds this app actually uses are small fractions, so the delegate is
+     * held to a fraction of a second instead, and a change is heard at once.
+     *
+     * [incoming] is what Media3 asked for; it is honoured when it is already
+     * below the cap, so a device or route that wants a smaller buffer keeps it.
+     */
+    private fun delegateBufferBytes(
+        sampleRate: Int,
+        channelCount: Int,
+        encoding: PcmEncoding,
+        incoming: Int,
+    ): Int {
+        if (sampleRate <= 0 || channelCount <= 0) return incoming
+        val capFrames = (sampleRate.toLong() * DELEGATE_BUFFER_CAP_US / 1_000_000L)
+            .coerceAtLeast(1L)
+        val cap = (capFrames * channelCount * encoding.bytesPerSample)
+            .coerceAtMost(Int.MAX_VALUE.toLong())
+            .toInt()
+        return if (incoming in 1 until cap) incoming else cap
+    }
+
     private fun ensureBuffers(channelCount: Int) {
         if (audioBlock.channelCount != channelCount) {
             audioBlock = AudioBlock(channelCount = channelCount, capacityFrames = DEFAULT_CAPACITY_FRAMES)
@@ -1329,6 +1379,15 @@ class PrecisionAudioSink(
 
         /** How often an unclaimed exclusive session is retried mid-track. */
         private const val EXCLUSIVE_RETRY_MS = 5_000L
+
+        /**
+         * The delegate's output buffer, capped at this much of the track.
+         *
+         * Media3 sizes for its 8x playback maximum on the float route, which
+         * holds about four seconds; every DSP switch is applied where audio is
+         * written, so that buffer is the delay between a switch and hearing it.
+         */
+        private const val DELEGATE_BUFFER_CAP_US = 300_000L
 
         /**
          * Widest channel layout the precision path will take on. Eight covers

@@ -18,7 +18,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -40,7 +39,6 @@ import androidx.compose.ui.unit.sp
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.ui.icons.BitChordIcons
 import java.util.Locale
-import kotlin.math.roundToInt
 
 /**
  * Everything the account integrations can be told, on one panel.
@@ -53,7 +51,6 @@ import kotlin.math.roundToInt
 @Composable
 internal fun DesktopIntegrationsDialog(
     song: Song?,
-    onOpenLastfm: () -> Unit,
     onOpenListenBrainz: () -> Unit,
     onOpenDiscordToken: () -> Unit,
     onDismiss: () -> Unit,
@@ -73,7 +70,7 @@ internal fun DesktopIntegrationsDialog(
                 modifier = Modifier.padding(start = panelInset(20.dp), end = panelInset(20.dp), top = 18.dp, bottom = 12.dp),
             )
             DiscordSection(song, onOpenDiscordToken, onChoose = { choosing = it }, onEdit = { editing = it })
-            ScrobblingSection(onOpenLastfm, onOpenListenBrainz)
+            ScrobblingSection(onOpenListenBrainz)
         }
         DesktopCardRule()
         Row(
@@ -291,17 +288,13 @@ private fun DiscordSection(
 }
 
 @Composable
-private fun ScrobblingSection(onOpenLastfm: () -> Unit, onOpenListenBrainz: () -> Unit) {
-    val lastfmEnabled by DesktopScrobbleSettings.lastfmEnabled.collectAsState()
-    val lastfmUser by DesktopScrobbleSettings.lastfmUsername.collectAsState()
-    val lastfmSession by DesktopScrobbleSettings.lastfmSessionKey.collectAsState()
+private fun ScrobblingSection(onOpenListenBrainz: () -> Unit) {
     val lbEnabled by DesktopScrobbleSettings.listenBrainzEnabled.collectAsState()
     val lbToken by DesktopScrobbleSettings.listenBrainzToken.collectAsState()
-    val signedIn = lastfmSession.isNotBlank()
 
     PanelGroup(
         header = "Scrobbling",
-        footer = "Scrobble your listens to Last.fm and ListenBrainz.",
+        footer = "Scrobble your listens to ListenBrainz.",
     ) {
         PanelSwitchRow(
             title = "ListenBrainz",
@@ -322,81 +315,6 @@ private fun ScrobblingSection(onOpenLastfm: () -> Unit, onOpenListenBrainz: () -
                 checked = primaryOnly,
                 onCheckedChange = DesktopScrobbleSettings::setListenBrainzPrimaryArtistOnly,
             )
-        }
-        DesktopCardRule()
-        PanelSwitchRow(
-            title = "Last.fm",
-            subtitle = when {
-                !DesktopScrobbling.canSignInToLastFm -> "This build has no Last.fm API key"
-                signedIn -> "Signed in as $lastfmUser"
-                else -> "Tap to sign in"
-            },
-            checked = lastfmEnabled,
-            enabled = DesktopScrobbling.canSignInToLastFm,
-            onCheckedChange = { checked ->
-                if (checked && !signedIn) onOpenLastfm() else DesktopScrobbleSettings.setLastfmEnabled(checked)
-            },
-            onClick = { if (signedIn) DesktopScrobbleSettings.signOutOfLastfm() else onOpenLastfm() },
-        )
-        if (lastfmEnabled && signedIn) {
-            val scrobble by DesktopScrobbleSettings.lastfmScrobble.collectAsState()
-            val nowPlaying by DesktopScrobbleSettings.lastfmNowPlaying.collectAsState()
-            val primaryOnly by DesktopScrobbleSettings.lastfmPrimaryArtistOnly.collectAsState()
-            DesktopCardRule()
-            PanelSwitchRow(
-                title = DesktopStrings["scrobble_tracks", "Scrobble tracks"],
-                subtitle = DesktopStrings["scrobble_tracks_subtitle", "Log plays to your Last.fm timeline"],
-                checked = scrobble,
-                onCheckedChange = DesktopScrobbleSettings::setLastfmScrobble,
-            )
-            DesktopCardRule()
-            PanelSwitchRow(
-                title = DesktopStrings["scrobble_primary_artist_only", "Only scrobble primary artist"],
-                subtitle = DesktopStrings["scrobble_primary_artist_only_subtitle", "Use the first artist when a track credits multiple artists"],
-                checked = primaryOnly,
-                onCheckedChange = DesktopScrobbleSettings::setLastfmPrimaryArtistOnly,
-            )
-            DesktopCardRule()
-            PanelSwitchRow(
-                title = DesktopStrings["now_playing", "Now playing"],
-                subtitle = DesktopStrings["lastfm_now_playing_subtitle", "Update Last.fm with what you are listening to"],
-                checked = nowPlaying,
-                onCheckedChange = DesktopScrobbleSettings::setLastfmNowPlaying,
-            )
-        }
-    }
-
-    if (lastfmEnabled && signedIn) {
-        val minDuration by DesktopScrobbleSettings.minDuration.collectAsState()
-        val delayPercent by DesktopScrobbleSettings.delayPercent.collectAsState()
-        val delaySeconds by DesktopScrobbleSettings.delaySeconds.collectAsState()
-        PanelGroup(header = "Scrobble timing") {
-            PanelSliderRow(
-                "Minimum song duration",
-                "Shorter songs will not scrobble",
-                "${minDuration}s",
-                minDuration.toFloat(),
-                15f..120f,
-                20,
-            ) { DesktopScrobbleSettings.setMinDuration(it.roundToInt()) }
-            DesktopCardRule()
-            PanelSliderRow(
-                "Scrobble delay",
-                "How far into a song to scrobble it",
-                "${(delayPercent * 100).roundToInt()}%",
-                delayPercent,
-                0.1f..1.0f,
-                8,
-            ) { DesktopScrobbleSettings.setDelayPercent(it) }
-            DesktopCardRule()
-            PanelSliderRow(
-                "Maximum delay",
-                "Maximum scrobble delay in seconds",
-                "${delaySeconds}s",
-                delaySeconds.toFloat(),
-                30f..300f,
-                26,
-            ) { DesktopScrobbleSettings.setDelaySeconds(it.roundToInt()) }
         }
     }
 }
@@ -599,34 +517,6 @@ private fun PanelActionRow(title: String, subtitle: String, destructive: Boolean
             Text(title, color = if (destructive) DesktopDestructive else Color.White)
             Text(subtitle, style = MaterialTheme.typography.bodySmall, color = DesktopSecondary)
         }
-    }
-}
-
-@Composable
-private fun PanelSliderRow(
-    title: String,
-    subtitle: String,
-    readout: String,
-    value: Float,
-    range: ClosedFloatingPointRange<Float>,
-    steps: Int,
-    onValueChange: (Float) -> Unit,
-) {
-    Column(Modifier.fillMaxWidth().padding(horizontal = panelInset(14.dp), vertical = 9.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(title, color = Color.White)
-                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = DesktopSecondary)
-            }
-            Text(readout, color = DesktopSecondary, style = MaterialTheme.typography.bodySmall)
-        }
-        DesktopBareSlider(
-            value = value,
-            onValueChange = onValueChange,
-            valueRange = range,
-            steps = steps,
-            modifier = Modifier.fillMaxWidth().height(26.dp),
-        )
     }
 }
 

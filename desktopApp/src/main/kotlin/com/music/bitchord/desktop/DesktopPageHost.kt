@@ -17,6 +17,8 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -28,6 +30,7 @@ import com.music.bitchord.data.model.BrowseType
 import com.music.bitchord.data.model.EntityType
 import com.music.bitchord.data.model.MoodGenre
 import com.music.bitchord.data.model.PlaybackSourceType
+import com.music.bitchord.data.model.SearchFilter
 import com.music.bitchord.data.model.SearchHistoryEntity
 import com.music.bitchord.data.model.ShelfItem
 import com.music.bitchord.data.model.Song
@@ -114,6 +117,7 @@ internal fun DesktopPageHost(
     overlays: DesktopOverlays,
     settings: DesktopAppSettings,
     searchState: DesktopSearchState,
+    unreleased: DesktopUnreleasedController,
     lists: DesktopPageListStates,
     actions: DesktopPageActions,
     openMenu: (Song) -> Unit,
@@ -129,6 +133,8 @@ internal fun DesktopPageHost(
     libraryLinks: List<LibraryLink>,
     libraryDeviceItems: List<ShelfItem>,
 ) {
+    // The listener's own catalogue of unreleased tracks: what they have kept.
+    val unreleasedEntries by DesktopUnreleasedCatalogue.entries.collectAsState()
     // Desktop pages start at the same top edge as Library. Only preserve space for the floating
     // player/navigation bar at the bottom in compact windows.
     val sharedPagePadding = PaddingValues(bottom = contentPadding.calculateBottomPadding())
@@ -362,9 +368,28 @@ internal fun DesktopPageHost(
             isPlaying = isPlaying,
             onFilterChange = {
                 searchState.filter = it
-                if (searchState.query.isNotBlank()) search()
+                if (it == SearchFilter.UNRELEASED) {
+                    // The section answers as it is typed, from the trackers
+                    // rather than from YouTube's completions.
+                    searchState.typing = false
+                    searchState.suggestions = emptyList()
+                    searchState.typeahead = emptyList()
+                    searchState.committed = searchState.query.isNotBlank()
+                    unreleased.search(searchState.query)
+                } else if (searchState.query.isNotBlank()) {
+                    search()
+                }
             },
+            // Library searches the signed-in account's own songs; signed out it
+            // has nothing to answer with, so the pill isn't offered. Unreleased
+            // is behind its own setting, as on the phone.
+            availableFilters = SearchFilter.entries
+                .filter { !it.requiresAuth || youtubeSignedIn }
+                .filter { it != SearchFilter.UNRELEASED || settings.unreleasedSearch },
             results = when {
+                // The section draws its own rows; a result set keeps the pills
+                // on screen so the filter can be left again.
+                searchState.filter == SearchFilter.UNRELEASED -> UiState.Success(emptyList())
                 searchState.loading -> UiState.Loading
                 searchState.error != null -> UiState.Error(searchState.error!!)
                 searchState.committed -> UiState.Success(searchState.rows)
@@ -440,6 +465,22 @@ internal fun DesktopPageHost(
             contentPadding = sharedPagePadding,
             topPadding = 0.dp,
             showField = false,
+            unreleased = if (settings.unreleasedSearch) unreleased.search else null,
+            onUnreleasedArtistClick = { artist -> unreleased.open(artist) },
+            // Right-clicking an unreleased track opens the same menu any other
+            // song's right-click opens.
+            onUnreleasedTrackLongPress = { song -> openMenu(song) },
+            unreleasedSavedIds = unreleasedEntries.map { it.id }.toSet(),
+            onUnreleasedTrackClick = { songs, index ->
+                playSongs(
+                    songs,
+                    index,
+                    DesktopQueueSource(
+                        DesktopStrings["unreleased_tracks", "Unreleased tracks"],
+                        PlaybackSourceType.SEARCH,
+                    ),
+                )
+            },
         )
         destination == DesktopDestination.LIBRARY && pages.libraryShowAll != null -> Column(Modifier.fillMaxSize()) {
             // The phone keeps the grid's sort beside it, in the bar above; here it sits
@@ -500,6 +541,25 @@ internal fun DesktopPageHost(
             contentPadding = sharedPagePadding,
             links = libraryLinks,
             deviceItems = libraryDeviceItems,
+            // The listener's own catalogue of unreleased tracks: a segment of
+            // its own, beside the folders and the downloads. It stays while
+            // the catalogue has anything in it, even if the search switch is
+            // off — a track that was kept should not become unreachable.
+            showUnreleasedSegment = settings.unreleasedSearch || unreleasedEntries.isNotEmpty(),
+            unreleasedTracks = unreleasedEntries,
+            onUnreleasedTrackClick = { song, index ->
+                val songs = unreleasedEntries.map { it.toSong() }
+                val at = songs.indexOfFirst { it.videoId == song.videoId }.takeIf { it >= 0 } ?: index
+                playSongs(
+                    songs,
+                    at,
+                    DesktopQueueSource(
+                        DesktopStrings["unreleased_tracks", "Unreleased tracks"],
+                        PlaybackSourceType.SEARCH,
+                    ),
+                )
+            },
+            onUnreleasedTrackLongPress = { song -> openMenu(song) },
             showTitle = false,
         )
         destination == DesktopDestination.HISTORY -> DesktopHistoryPage(

@@ -19,7 +19,7 @@
     <string name="d_closing_the_window_leaves_bitchord_in_the_tray_instead_o">Fermer la fenêtre laisse BitChord dans la zone de notification au lieu de quitter</string>
     <string name="d_continue_playing">Reprendre l\'écoute</string>
     <string name="d_custom_module">Module personnalisé</string>
-    <string name="d_discord_rich_presence_last_fm_and_listenbrainz">Rich Presence Discord, Last.fm et ListenBrainz</string>
+    <string name="d_discord_rich_presence_and_listenbrainz">Rich Presence Discord et ListenBrainz</string>
     <string name="d_dont_repeat_songs_in_current_session">Ne pas répéter les titres de cette session</string>
     <string name="d_downloaded_songs_will_appear_here">Les titres téléchargés apparaîtront ici.</string>
     <string name="d_end_of_this_track">Fin de ce titre</string>
@@ -62,7 +62,6 @@
     <string name="d_shorten_long_gaps_rather_than_playing_them_out">Raccourcir les longs silences au lieu de les jouer en entier</string>
     <string name="d_show_bitchord_in_the_system_tray_with_playback_controls">Afficher BitChord dans la zone de notification, avec les commandes de lecture</string>
     <string name="d_show_motion_artwork_when_it_is_available">Afficher la pochette animée quand elle existe</string>
-    <string name="d_sign_in_to_last_fm">Se connecter à Last.fm</string>
     <string name="d_song">TITRE</string>
     <string name="d_sort_library">Trier la bibliothèque</string>
     <string name="d_sources_are_tried_in_this_order">Les sources sont essayées dans cet ordre. Fais glisser pour les réordonner. La première source qui a des paroles l'emporte, sauf si les paroles syllabiques sont prioritaires.</string>

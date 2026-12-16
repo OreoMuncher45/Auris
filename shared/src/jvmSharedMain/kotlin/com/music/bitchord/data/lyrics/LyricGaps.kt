@@ -1,6 +1,21 @@
 package com.music.bitchord.data.lyrics
 
-/** Shorter instrumental breaks aren't worth interrupting the line for. */
+/**
+ * Shorter instrumental breaks aren't worth interrupting the line for. Matches
+ * am-lyrics' `INSTRUMENTAL_THRESHOLD_MS`: a stretch of silence has to run this
+ * long before it is drawn as a break.
+ *
+ * Kept separate from the LRC parser's [MIN_GAP_MS], which decides whether an
+ * *authored* blank line is worth keeping and is deliberately a shorter look.
+ */
+internal const val INSTRUMENTAL_GAP_MS = 7_000L
+
+/**
+ * How far a bare LRC timestamp has to sit before the next stamp to count as a
+ * real gap the parser keeps, rather than an incidental blank line. Used only by
+ * [LrcLib]; deliberately shorter than [INSTRUMENTAL_GAP_MS], which is about
+ * *detecting* a break from word timings rather than trusting an authored one.
+ */
 internal const val MIN_GAP_MS = 4_000L
 
 /**
@@ -19,7 +34,7 @@ internal fun List<LyricLine>.withInstrumentalGaps(): List<LyricLine> {
     if (isEmpty()) return this
     val out = ArrayList<LyricLine>(size + 4)
     // Nothing stands for the intro, so give the run-up its own break.
-    if (first().timeMs >= MIN_GAP_MS) out += LyricLine(0L, "")
+    if (first().timeMs >= INSTRUMENTAL_GAP_MS) out += LyricLine(0L, "")
     forEachIndexed { index, line ->
         out += line
         val next = getOrNull(index + 1) ?: return@forEachIndexed
@@ -28,7 +43,7 @@ internal fun List<LyricLine>.withInstrumentalGaps(): List<LyricLine> {
         // A marker sharing its line's stamp could never be reached: the cursor
         // takes the last line whose stamp has passed, so the note would sit on
         // top of the line it belongs to and the words would never light up.
-        if (silence >= MIN_GAP_MS && line.endMs > line.timeMs) out += LyricLine(line.endMs, "")
+        if (silence >= INSTRUMENTAL_GAP_MS && line.endMs > line.timeMs) out += LyricLine(line.endMs, "")
     }
     return out
 }

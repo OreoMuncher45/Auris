@@ -50,6 +50,11 @@
 -keep,includedescriptorclasses class androidx.media3.decoder.ffmpeg.FfmpegAudioDecoder {
     private java.nio.ByteBuffer growOutputBuffer(androidx.media3.decoder.SimpleDecoderOutputBuffer, int);
 }
+# The JamesDSP bridge looks its callback methods up with GetMethodID and builds
+# EelVmVariable objects with NewObject, so neither name may be renamed.
+-keep interface com.music.bitchord.dsp.JamesDspCallbacks { *; }
+-keep class com.music.bitchord.dsp.NoopJamesDspCallbacks { *; }
+-keep class com.music.bitchord.dsp.EelVmVariable { *; }
 
 # ---- Serialization --------------------------------------------------------------
 # protobuf-lite reads its generated messages' fields reflectively.

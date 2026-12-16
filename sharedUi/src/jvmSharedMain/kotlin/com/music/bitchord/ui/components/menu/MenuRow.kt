@@ -52,6 +52,9 @@ fun MenuRow(
     valueColor: Color = ink,
     iconTint: Color? = null,
     enabled: Boolean = true,
+    /** What the row leads to, under its label — a name, a folder. */
+    detail: String? = null,
+    detailInk: Color = ink.copy(alpha = 0.6f),
     trailing: (@Composable () -> Unit)? = null,
     onClick: (() -> Unit)?,
 ) {
@@ -84,17 +87,38 @@ fun MenuRow(
             )
             Spacer(Modifier.width(MenuTokens.IconGap))
         }
-        Text(
-            text = label,
-            // A menu sits on glass; semi-bold keeps the label legible over a
-            // busy blurred backdrop.
-            style = MaterialTheme.typography.bodyLarge.copy(
-                fontWeight = if (menu) FontWeight.SemiBold else FontWeight.Normal,
-            ),
-            color = ink.copy(alpha = alpha),
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
+        if (detail != null) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.bodyLarge.copy(
+                        fontWeight = if (menu) FontWeight.SemiBold else FontWeight.Normal,
+                    ),
+                    color = ink.copy(alpha = alpha),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = detail,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = detailInk.copy(alpha = alpha),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        } else {
+            Text(
+                text = label,
+                // A menu sits on glass; semi-bold keeps the label legible over a
+                // busy blurred backdrop.
+                style = MaterialTheme.typography.bodyLarge.copy(
+                    fontWeight = if (menu) FontWeight.SemiBold else FontWeight.Normal,
+                ),
+                color = ink.copy(alpha = alpha),
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+        }
         if (value != null) {
             Spacer(Modifier.width(12.dp))
             Text(

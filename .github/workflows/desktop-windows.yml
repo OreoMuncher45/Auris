@@ -54,12 +54,6 @@ jobs:
           echo "value=$version" >> "$GITHUB_OUTPUT"
           echo "Building $version"
 
-      - name: Write local.properties
-        shell: bash
-        run: |
-          echo "LASTFM_API_KEY=${{ secrets.LASTFM_API_KEY }}" > local.properties
-          echo "LASTFM_SECRET=${{ secrets.LASTFM_SECRET }}" >> local.properties
-
       # Ninja is CMake's generator for the native libraries; the image ships MinGW but not on the
       # PATH, and without both the build quietly produces an app with no analyser, no frame
       # bridge and no media keys.

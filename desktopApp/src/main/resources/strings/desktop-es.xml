@@ -19,7 +19,7 @@
     <string name="d_closing_the_window_leaves_bitchord_in_the_tray_instead_o">Al cerrar la ventana, BitChord queda en la bandeja en lugar de salir</string>
     <string name="d_continue_playing">Seguir escuchando</string>
     <string name="d_custom_module">Módulo personalizado</string>
-    <string name="d_discord_rich_presence_last_fm_and_listenbrainz">Rich Presence de Discord, Last.fm y ListenBrainz</string>
+    <string name="d_discord_rich_presence_and_listenbrainz">Rich Presence de Discord y ListenBrainz</string>
     <string name="d_dont_repeat_songs_in_current_session">No repetir canciones en esta sesión</string>
     <string name="d_downloaded_songs_will_appear_here">Las canciones descargadas aparecerán aquí.</string>
     <string name="d_end_of_this_track">Fin de esta pista</string>
@@ -62,7 +62,6 @@
     <string name="d_shorten_long_gaps_rather_than_playing_them_out">Acortar los silencios largos en vez de reproducirlos enteros</string>
     <string name="d_show_bitchord_in_the_system_tray_with_playback_controls">Mostrar BitChord en la bandeja del sistema, con controles de reproducción</string>
     <string name="d_show_motion_artwork_when_it_is_available">Mostrar la portada animada cuando esté disponible</string>
-    <string name="d_sign_in_to_last_fm">Iniciar sesión en Last.fm</string>
     <string name="d_song">CANCIÓN</string>
     <string name="d_sort_library">Ordenar biblioteca</string>
     <string name="d_sources_are_tried_in_this_order">Las fuentes se prueban en este orden. Arrastra para reordenarlas. La primera fuente con letra gana, salvo que se prioricen las letras por sílabas.</string>

@@ -4,11 +4,10 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 
 /**
- * The scrobbling arithmetic that is invisible when wrong.
+ * The ListenBrainz artist formatting that is invisible when wrong.
  *
- * A listen submitted under the wrong artist, or at the wrong moment, still
- * looks like a working feature — it just quietly writes the wrong thing to
- * somebody's listening history. Ported alongside Android's `PrimaryArtist`.
+ * A listen submitted under the wrong artist still looks like a working feature —
+ * it just quietly writes the wrong thing to somebody's listening history.
  */
 class DesktopScrobbleTest {
 
@@ -38,12 +37,5 @@ class DesktopScrobbleTest {
     @Test
     fun anEmptyLeadingCreditFallsBackToTheWholeName() {
         assertEquals(", SZA", ", SZA".primaryArtist())
-    }
-
-    @Test
-    fun theDefaultsAreAndroidsOwn() {
-        assertEquals(30, DesktopScrobbleSettings.DEFAULT_MIN_DURATION)
-        assertEquals(0.5f, DesktopScrobbleSettings.DEFAULT_DELAY_PERCENT)
-        assertEquals(180, DesktopScrobbleSettings.DEFAULT_DELAY_SECONDS)
     }
 }

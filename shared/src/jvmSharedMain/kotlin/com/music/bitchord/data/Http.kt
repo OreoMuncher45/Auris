@@ -185,6 +185,11 @@ object Http {
         if (cache == null) cache = Cache(directory, maxBytes)
     }
 
+    /** Empties the HTTP response cache; used by the Storage page's clear. */
+    fun clearCache() {
+        runCatching { cache?.evictAll() }
+    }
+
     private const val DEFAULT_CACHE_BYTES = 20L * 1024 * 1024
 
     /** Bodies above this are not worth a disk write. The player JS is under it. */

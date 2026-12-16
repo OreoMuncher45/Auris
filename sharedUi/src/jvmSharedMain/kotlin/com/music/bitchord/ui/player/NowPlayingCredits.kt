@@ -145,11 +145,8 @@ internal fun PortraitCredits(
                         // lead anywhere; the rest stay plain text.
                         modifier = Modifier.opensPage(shown.albumId, onOpenAlbum),
                     )
-                    ArtistCreditsMarquee(
-                        text = shown.artist,
-                        credits = remember(shown.artist, shown.artists, shown.artistId) {
-                            artistCredits(shown.artist, shown.artists, shown.artistId)
-                        },
+                    PlayerArtistLine(
+                        song = shown,
                         style = MaterialTheme.typography.bodyLarge.copy(
                             fontSize = CREDITS_ARTIST_SIZE,
                             lineHeight = 24.sp,
@@ -166,6 +163,7 @@ internal fun PortraitCredits(
                         // starting together reads as clutter, so the artist
                         // waits a beat before it joins in.
                         startDelayMillis = if (titleOverflowing) MARQUEE_ARTIST_STAGGER_MS else 0L,
+                        onOpenAlbum = onOpenAlbum,
                         onOpenArtist = onOpenArtist,
                         rtl = isRtlText(shown.artist),
                     )
@@ -214,8 +212,12 @@ internal fun PortraitCredits(
         // screen that already has a row of them.
         if (signedIn && song.localUri == null) {
             val liked = likeStatus == LikeStatus.LIKE
-            CircleGlyph(
-                icon = if (liked) PlayerIcons.Liked else PlayerIcons.LikedOff,
+            // The star fills like liquid when it is liked: the fill rises from
+            // the bottom of the star and carries a wave with it, so the answer
+            // to a tap is something that happens rather than something that
+            // changes colour.
+            LiquidStarButton(
+                liked = liked,
                 contentDescription = stringResource(
                     if (liked) Res.string.remove_from_liked else Res.string.like,
                 ),
@@ -223,14 +225,15 @@ internal fun PortraitCredits(
                 haptic = if (liked) Haptic.ToggleOff else Haptic.ToggleOn,
                 glyphSize = 24.dp,
                 touchSize = 40.dp,
-                disc = false,
                 // A liked song says so: the filled star is written
                 // at full strength, an empty one quietly.
-                glyphAlpha = if (liked) {
-                    LocalPlayerAlphas.current.primary
-                } else {
-                    LocalPlayerAlphas.current.tertiary
-                },
+                tint = (LocalPlayerText.current ?: LocalPlayerInk.current.value).copy(
+                    alpha = if (liked) {
+                        LocalPlayerAlphas.current.primary
+                    } else {
+                        LocalPlayerAlphas.current.tertiary
+                    },
+                ),
             )
             Spacer(Modifier.width(2.dp))
         }

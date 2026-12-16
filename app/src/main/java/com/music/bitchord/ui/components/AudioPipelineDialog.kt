@@ -66,6 +66,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.flow.map
 import com.music.bitchord.R
 import com.music.bitchord.data.NerdStats
 import com.music.bitchord.data.settings.AppSettings
@@ -229,7 +230,9 @@ fun AudioPipelineDialog(
     val simulatedAtmos by AppSettings.simulatedAtmos.collectAsStateWithLifecycle()
     val loudnessNormalization by AppSettings.loudnessNormalization.collectAsStateWithLifecycle()
     val singLevel by AppSettings.singLevel.collectAsStateWithLifecycle()
-    val jamesDspEnabled by AppSettings.jamesDspEnabled.collectAsStateWithLifecycle()
+    val jamesDspEnabled by com.music.bitchord.dsp.JamesDspPrefs.settings
+        .map { it.enabled }
+        .collectAsStateWithLifecycle(initialValue = false)
 
     val context = LocalContext.current
     val density = LocalDensity.current

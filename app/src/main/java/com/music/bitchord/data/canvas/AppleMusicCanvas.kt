@@ -43,6 +43,26 @@ object AppleMusicCanvas {
         Locale.getDefault().country.takeIf { it.length == 2 }?.lowercase(Locale.ROOT) ?: "us"
     }
 
+    /**
+     * The anonymous web-player bearer, for [com.music.bitchord.data.apple.AppleMusicApi].
+     *
+     * The same scraped, rotating token the motion lookups use. Exposed here
+     * rather than growing a second scraper: one implementation of Apple's
+     * token dance, and one place its 401/back-off already lives.
+     */
+    internal fun bearer(): String? = token()
+
+    /** One authenticated catalog read, for [com.music.bitchord.data.apple.AppleMusicApi]. */
+    internal fun catalogGet(url: String, bearer: String): String? = get(url, bearer)
+
+    /**
+     * As [catalogGet], with a `Music-User-Token` when [userToken] is given: the
+     * listener's own library is read under their account token, on top of the
+     * web player's developer bearer. The token travels only in the header.
+     */
+    internal fun catalogGet(url: String, bearer: String, userToken: String?): String? =
+        get(url, bearer, userToken)
+
     fun search(title: String, artist: String, album: String?): CanvasArtwork? {
         val bearer = token() ?: return null
 
@@ -94,7 +114,11 @@ object AppleMusicCanvas {
             attributes["editorialVideo"]?.jsonObject?.let { video ->
                 motionUrls(video)?.let { (primary, alternate) ->
                     Log.d(TAG, "inline motion artwork for '$songName'")
-                    return CanvasArtwork(primary, alternate, songName, songArtist, albumName)
+                    return CanvasArtwork(
+                        primary, alternate, songName, songArtist, albumName,
+                        source = CanvasSource.APPLE,
+                        portraitUrl = tallUrl(video),
+                    )
                 }
             }
 
@@ -153,6 +177,7 @@ object AppleMusicCanvas {
                 title = name,
                 artist = attributes["artistName"]?.jsonPrimitive?.contentOrNull,
                 album = name,
+                source = CanvasSource.APPLE,
             )
         }
         return null
@@ -296,25 +321,32 @@ object AppleMusicCanvas {
             title = songTitle,
             artist = songArtist ?: attributes["artistName"]?.jsonPrimitive?.contentOrNull,
             album = albumName,
+            source = CanvasSource.APPLE,
+            portraitUrl = tallUrl(video),
         )
     }
 
+    private fun link(video: JsonObject, key: String): String? = video[key]?.jsonObject?.let { asset ->
+        asset["video"]?.jsonPrimitive?.contentOrNull
+            ?: asset["videoUrl"]?.jsonPrimitive?.contentOrNull
+            ?: asset["hlsUrl"]?.jsonPrimitive?.contentOrNull
+            ?: asset["url"]?.jsonPrimitive?.contentOrNull
+    }?.takeIf { it.isNotBlank() }
+
+    /** The 3:4 rendition Apple's own player runs under its whole phone screen. */
+    private fun tallUrl(video: JsonObject): String? =
+        link(video, "motionDetailTall") ?: link(video, "motionTallVideo3x4")
+
     /**
      * The square rendition first — it fills a square sleeve without cropping.
-     * The tall one is the same clip framed for a phone-shaped surface and is
-     * only worth having as the retry when the square won't play.
+     * The tall one is the same clip framed for a phone-shaped surface; the
+     * lyric share takes it from [CanvasArtwork.portraitUrl], and it is the
+     * retry everywhere else when the square won't play.
      */
     private fun motionUrls(video: JsonObject): Pair<String, String?>? {
-        fun link(key: String): String? = video[key]?.jsonObject?.let { asset ->
-            asset["video"]?.jsonPrimitive?.contentOrNull
-                ?: asset["videoUrl"]?.jsonPrimitive?.contentOrNull
-                ?: asset["hlsUrl"]?.jsonPrimitive?.contentOrNull
-                ?: asset["url"]?.jsonPrimitive?.contentOrNull
-        }?.takeIf { it.isNotBlank() }
-
-        val square = link("motionDetailSquare") ?: link("motionSquareVideo1x1")
-        val raw = link("motionDetailRaw")
-        val tall = link("motionDetailTall") ?: link("motionTallVideo3x4")
+        val square = link(video, "motionDetailSquare") ?: link(video, "motionSquareVideo1x1")
+        val raw = link(video, "motionDetailRaw")
+        val tall = tallUrl(video)
         val primary = square ?: raw ?: tall ?: return null
         val alternate = listOfNotNull(square, raw, tall).firstOrNull { it != primary }
         return primary to alternate
@@ -392,9 +424,9 @@ object AppleMusicCanvas {
      * the next lookup re-scrapes and picks a different one — the alternative
      * is being locked out until the app restarts.
      */
-    private fun get(url: String, bearer: String): String? {
+    private fun get(url: String, bearer: String, userToken: String? = null): String? {
         val request = Request.Builder().url(url).apply {
-            authHeaders(bearer).forEach { (name, value) -> header(name, value) }
+            authHeaders(bearer, userToken).forEach { (name, value) -> header(name, value) }
         }.build()
         return runCatching {
             Http.client.newCall(request).execute().use { response ->
@@ -435,10 +467,13 @@ object AppleMusicCanvas {
         seconds?.toLong()?.times(1000)
     }.getOrDefault(null)
 
-    private fun authHeaders(bearer: String) = mapOf(
-        "Authorization" to "Bearer $bearer",
-        "Origin" to "https://music.apple.com",
-        "Referer" to "https://music.apple.com/",
-        "User-Agent" to CANVAS_UA,
-    )
+    private fun authHeaders(bearer: String, userToken: String? = null) = buildMap {
+        put("Authorization", "Bearer $bearer")
+        put("Origin", "https://music.apple.com")
+        put("Referer", "https://music.apple.com/")
+        put("User-Agent", CANVAS_UA)
+        // Only the account endpoints want this, and only when there is one; a
+        // public catalog read is answered on the bearer alone.
+        if (!userToken.isNullOrBlank()) put("Music-User-Token", userToken)
+    }
 }
