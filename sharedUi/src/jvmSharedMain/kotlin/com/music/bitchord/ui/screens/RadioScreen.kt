@@ -52,6 +52,7 @@ import com.music.bitchord.data.model.UiState
 import com.music.bitchord.data.model.artworkAt
 import com.music.bitchord.ui.components.MessageState
 import com.music.bitchord.ui.components.PAGE_GUTTER
+import com.music.bitchord.ui.motion.Reveal
 import com.music.bitchord.ui.components.PullToRefresh
 import com.music.bitchord.ui.components.ShelfRow
 import com.music.bitchord.ui.components.ShimmerBox
@@ -128,20 +129,24 @@ fun RadioScreen(
                 )
             }
             item(key = "featured") {
-                RadioFeatureCard(
-                    item = flowItem,
-                    onClick = onFlowClick,
-                )
+                Reveal(key = "featured", index = 0) {
+                    RadioFeatureCard(
+                        item = flowItem,
+                        onClick = onFlowClick,
+                    )
+                }
             }
             item(key = "start_station") {
-                StartStationRow(onClick = onStartStation)
+                Reveal(key = "start_station", index = 1) { StartStationRow(onClick = onStartStation) }
             }
             item(key = "genres") {
-                GenresRow(onClick = onGenresClick)
+                Reveal(key = "genres", index = 2) { GenresRow(onClick = onGenresClick) }
             }
             if (mixes.isNotEmpty()) {
                 item(key = "mixes") {
-                    MixesCarousel(mixes = mixes, onClick = onMixClick, onLongPress = onMixLongPress)
+                    Reveal(key = "mixes", index = 3) {
+                        MixesCarousel(mixes = mixes, onClick = onMixClick, onLongPress = onMixLongPress)
+                    }
                 }
             }
             if (seeds.isNotEmpty()) {
@@ -182,7 +187,9 @@ fun RadioScreen(
                             SectionHeader(stringResource(Res.string.radio_stations))
                         }
                         item(key = "stations") {
-                            StationGrid(genres = genres, onStationClick = onStationClick)
+                            Reveal(key = "stations", index = 4) {
+                                StationGrid(genres = genres, onStationClick = onStationClick)
+                            }
                         }
                     }
                 }

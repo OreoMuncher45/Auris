@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
@@ -49,6 +50,8 @@ import com.music.bitchord.data.model.ShelfItem
 import com.music.bitchord.data.model.UiState
 import com.music.bitchord.ui.components.MessageState
 import com.music.bitchord.ui.components.PAGE_GUTTER
+import com.music.bitchord.ui.motion.Reveal
+import com.music.bitchord.ui.motion.motionReveal
 import com.music.bitchord.ui.components.PullToRefresh
 import com.music.bitchord.ui.components.ShimmerBox
 import com.music.bitchord.ui.components.feedSkeleton
@@ -109,8 +112,14 @@ fun ExploreScreen(
                         val rows = state.data.flatMap(MoodGenreSection::items)
                             .distinctBy { it.browseId to it.params }
                             .chunked(columns)
-                        items(rows, key = { row -> row.first().let { "${it.browseId}|${it.params}" } }) { row ->
-                            MoodGenreRow(row = row, columns = columns, onCategoryClick = onCategoryClick)
+                        itemsIndexed(
+                            rows,
+                            key = { _, row -> row.first().let { "${it.browseId}|${it.params}" } },
+                        ) { index, row ->
+                            // The grid assembles a row at a time, in reading order.
+                            Box(Modifier.motionReveal(key = row.first().browseId, index = index)) {
+                                MoodGenreRow(row = row, columns = columns, onCategoryClick = onCategoryClick)
+                            }
                         }
                     }
                 }
@@ -326,8 +335,10 @@ fun MoodGenrePlaylistsScreen(
             is UiState.Error -> item {
                 MessageState(state.message, actionLabel = stringResource(Res.string.retry), onAction = onRetry)
             }
-            is UiState.Success -> items(state.data, key = { it.title }) { shelf ->
-                Shelf(shelf = shelf, onItemClick = onItemClick)
+            is UiState.Success -> itemsIndexed(state.data, key = { _, shelf -> shelf.title }) { index, shelf ->
+                Reveal(key = shelf.title, index = index) {
+                    Shelf(shelf = shelf, onItemClick = onItemClick)
+                }
             }
         }
     }

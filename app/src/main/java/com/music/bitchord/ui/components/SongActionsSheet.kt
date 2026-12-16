@@ -100,6 +100,7 @@ import com.music.bitchord.ui.components.menu.MenuDensity
 import com.music.bitchord.ui.components.menu.MenuDivider
 import com.music.bitchord.ui.components.menu.MenuRow
 import com.music.bitchord.ui.components.menu.MenuTokens
+import com.music.bitchord.ui.motion.MorphProgressButton
 import com.music.bitchord.ui.icons.BitChordIcons
 import com.music.bitchord.ui.theme.ArtworkPalette
 import com.music.bitchord.ui.theme.rememberArtworkPalette
@@ -709,25 +710,14 @@ private fun DownloadRow(song: Song, palette: ArtworkPalette, isOffline: Boolean,
 
     val state = active[song.videoId]
     val interactive = LocalMenuInteractive.current
-    when (state) {
-        is DownloadState.Queued -> ActionRow(
-            icon = Icons.Rounded.Downloading,
-            label = stringResource(R.string.queued),
-            value = stringResource(R.string.cancel),
-            accent = palette.accent,
-        ) { Downloads.cancel(song.videoId) }
-
-        is DownloadState.Running -> ActionRow(
-            icon = Icons.Rounded.Downloading,
-            label = stringResource(R.string.download_notification_title),
-            // Indeterminate until the first response names a length; a
-            // stuck "0%" reads as broken where a bare label reads as starting.
-            value = if (state.fraction > 0f) "${(state.fraction * 100).toInt()}%" else null,
-            tint = palette.accent,
-            accent = palette.accent,
-        ) { Downloads.cancel(song.videoId) }
-
-        is DownloadState.Failed -> ActionRow(
+    // The download control is one thing that changes shape, not three rows
+    // that take turns: it is a button while it is idle, a progress bar while
+    // it works, and a button again when the file is on disk. See
+    // [MorphProgressButton] — the corners tighten as the fill comes up, so the
+    // button becoming a bar is one thing moving rather than two swapping.
+    val working = state is DownloadState.Queued || state is DownloadState.Running
+    when {
+        state is DownloadState.Failed -> ActionRow(
             icon = Icons.Rounded.ErrorOutline,
             label = state.reason,
             value = stringResource(R.string.retry),
@@ -744,22 +734,32 @@ private fun DownloadRow(song: Song, palette: ArtworkPalette, isOffline: Boolean,
             onClick = onDownload,
         )
 
-        null -> if (file != null) {
-            ActionRow(
-                icon = Icons.Rounded.DownloadDone,
-                label = stringResource(R.string.saved_to_downloads),
-                value = stringResource(R.string.delete),
-                tint = palette.accent,
-                accent = palette.accent,
-            ) { scope.launch { Downloads.delete(context, song.videoId) } }
-        } else if (!isOffline) {
-            ActionRow(
-                icon = Icons.Rounded.Download,
-                label = stringResource(R.string.download),
-                accent = palette.accent,
-                onClick = onDownload,
-            )
-        }
+        working || file != null || !isOffline -> MorphProgressButton(
+            label = when {
+                state is DownloadState.Queued -> stringResource(R.string.queued)
+                state is DownloadState.Running -> stringResource(R.string.download_notification_title)
+                file != null -> stringResource(R.string.saved_to_downloads)
+                else -> stringResource(R.string.download)
+            },
+            progress = when (state) {
+                is DownloadState.Queued -> 0f
+                is DownloadState.Running -> state.fraction
+                else -> null
+            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 4.dp),
+            accent = palette.accent,
+            background = Color.Transparent,
+            contentColor = if (file != null) palette.accent else MaterialTheme.colorScheme.onSurface,
+            onClick = {
+                when {
+                    working -> Downloads.cancel(song.videoId)
+                    file != null -> scope.launch { Downloads.delete(context, song.videoId) }
+                    else -> onDownload()
+                }
+            },
+        )
     }
 }
 

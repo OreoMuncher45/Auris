@@ -1,8 +1,6 @@
 package com.music.bitchord.ui.components
 
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -32,6 +30,8 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.music.bitchord.ui.haptics.Haptic
+import com.music.bitchord.ui.motion.rememberTravel
+import com.music.bitchord.ui.motion.squashFromVelocity
 import com.music.bitchord.ui.haptics.rememberHaptics
 
 /**
@@ -70,16 +70,14 @@ fun IosSwitch(
     val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
-    val position by animateFloatAsState(
-        targetValue = if (checked) 1f else 0f,
-        animationSpec = spring(dampingRatio = 0.78f, stiffness = 700f),
-        label = "iosSwitchThumb",
-    )
-    val stretch by animateFloatAsState(
-        targetValue = if (pressed) 1.18f else 1f,
-        animationSpec = spring(dampingRatio = 0.7f, stiffness = 900f),
-        label = "iosSwitchStretch",
-    )
+    // The knob's own travel, kept as a spring rather than a curve so its
+    // speed can be read: the knob is wider while it is moving and round
+    // again when it lands. See [rememberTravel].
+    val thumbTravel = rememberTravel(if (checked) 1f else 0f)
+    val position = thumbTravel.value
+    // The stretch is the knob's speed, not a fixed shape: it is widest in
+    // the middle of the travel and gone by the time it stops.
+    val stretch = squashFromVelocity(thumbTravel.velocity, max = 0.55f) * (if (pressed) 1.12f else 1f)
     val track by animateColorAsState(
         targetValue = when {
             checked && dark -> Color(0xFF30D158)

@@ -78,6 +78,9 @@ import com.music.bitchord.ui.icons.BitChordIcons
 import com.music.bitchord.ui.components.LIBRARY_GRID_SPACING
 import com.music.bitchord.ui.components.MessageState
 import com.music.bitchord.ui.components.PAGE_GUTTER
+import com.music.bitchord.ui.motion.GlidePillTabs
+import com.music.bitchord.ui.motion.Reveal
+import com.music.bitchord.ui.motion.MotionCrossfade
 import com.music.bitchord.ui.components.PullToRefresh
 import com.music.bitchord.ui.components.SHELF_CARD_WIDTH
 import com.music.bitchord.ui.components.libraryGrid
@@ -253,8 +256,16 @@ fun LibraryScreen(
         state = pullState,
         modifier = modifier,
     ) {
+        // The handoff: the skeleton fades as the shelves settle over it. The
+        // two halves get their own list states: a LazyListState belongs to one
+        // list, and both exist for the length of the crossfade.
+        val skeletonState = remember { androidx.compose.foundation.lazy.LazyListState() }
+        MotionCrossfade(
+            targetState = state is UiState.Loading,
+            modifier = Modifier.fillMaxSize(),
+        ) { loading ->
         LazyColumn(
-            state = listState,
+            state = if (loading) skeletonState else listState,
             modifier = Modifier.fillMaxSize(),
             contentPadding = contentPadding,
         ) {
@@ -305,27 +316,31 @@ fun LibraryScreen(
                     }
                     if (folders.isNotEmpty()) {
                         item(key = "shelf:folders", contentType = LazyContent.SHELF) {
-                            val folderShelf = HomeShelf(
-                                title = stringResource(Res.string.folders),
-                                items = filtered(
-                                    HomeShelf(title = stringResource(Res.string.folders), items = folders),
-                                ).items,
-                            )
-                            LibraryListShelf(
-                                shelf = folderShelf,
-                                onItemClick = onShelfItemClick,
-                                onItemLongPress = onShelfItemLongPress,
-                            )
+                            Reveal(key = "shelf:folders", index = 0) {
+                                val folderShelf = HomeShelf(
+                                    title = stringResource(Res.string.folders),
+                                    items = filtered(
+                                        HomeShelf(title = stringResource(Res.string.folders), items = folders),
+                                    ).items,
+                                )
+                                LibraryListShelf(
+                                    shelf = folderShelf,
+                                    onItemClick = onShelfItemClick,
+                                    onItemLongPress = onShelfItemLongPress,
+                                )
+                            }
                         }
                     }
                     if (deviceItems.isNotEmpty()) {
                         item(key = "shelf:$onDevice", contentType = LazyContent.SHELF) {
-                            val onDeviceShelf = HomeShelf(title = onDevice, items = deviceItems)
-                            LibraryListShelf(
-                                shelf = filtered(onDeviceShelf),
-                                onItemClick = onShelfItemClick,
-                                onItemLongPress = onShelfItemLongPress,
-                            )
+                            Reveal(key = "shelf:$onDevice", index = 1) {
+                                val onDeviceShelf = HomeShelf(title = onDevice, items = deviceItems)
+                                LibraryListShelf(
+                                    shelf = filtered(onDeviceShelf),
+                                    onItemClick = onShelfItemClick,
+                                    onItemLongPress = onShelfItemLongPress,
+                                )
+                            }
                         }
                     } else if (links.isEmpty() && folders.isEmpty()) {
                         item(key = "empty:device", contentType = LazyContent.MESSAGE) { LibraryEmptySegment() }
@@ -337,6 +352,7 @@ fun LibraryScreen(
                     val combined = playlists?.items.orEmpty() + savedPlaylists
                     if (combined.isNotEmpty() || playlists != null || !signedIn) {
                         item(key = "shelf:$PLAYLISTS", contentType = LazyContent.SHELF) {
+                            Reveal(key = "shelf:$PLAYLISTS", index = 0) {
                             val shelf = filtered(HomeShelf(PLAYLISTS, combined))
                             PlaylistShelf(
                                 shelf = shelf,
@@ -346,17 +362,20 @@ fun LibraryScreen(
                                 onShowAll = { onShowAll(shelf) },
                                 pinnedPlaylists = pinnedPlaylists,
                             )
+                            }
                         }
                     }
                     // The account's saved podcasts are saved things, and they
                     // are shelves of the same kind as the playlists.
                     shelfNamed(PODCASTS)?.let { podcasts ->
                         item(key = "shelf:$PODCASTS", contentType = LazyContent.SHELF) {
-                            LibraryListShelf(
-                                shelf = filtered(podcasts),
-                                onItemClick = onShelfItemClick,
-                                onItemLongPress = onShelfItemLongPress,
-                            )
+                            Reveal(key = "shelf:$PODCASTS", index = 1) {
+                                LibraryListShelf(
+                                    shelf = filtered(podcasts),
+                                    onItemClick = onShelfItemClick,
+                                    onItemLongPress = onShelfItemLongPress,
+                                )
+                            }
                         }
                     }
                     if (combined.isEmpty() && signedIn && shelfNamed(PODCASTS) == null) {
@@ -395,11 +414,13 @@ fun LibraryScreen(
                     val combined = albums?.items.orEmpty() + savedAlbums
                     if (combined.isNotEmpty()) {
                         item(key = "shelf:$ALBUMS", contentType = LazyContent.SHELF) {
-                            LibraryListShelf(
-                                shelf = filtered(HomeShelf(ALBUMS, combined)),
-                                onItemClick = onShelfItemClick,
-                                onItemLongPress = onShelfItemLongPress,
-                            )
+                            Reveal(key = "shelf:$ALBUMS", index = 0) {
+                                LibraryListShelf(
+                                    shelf = filtered(HomeShelf(ALBUMS, combined)),
+                                    onItemClick = onShelfItemClick,
+                                    onItemLongPress = onShelfItemLongPress,
+                                )
+                            }
                         }
                     } else {
                         item(key = "empty:albums", contentType = LazyContent.MESSAGE) { LibraryEmptySegment() }
@@ -470,6 +491,7 @@ fun LibraryScreen(
                 }
             }
         }
+        }
     }
 }
 
@@ -503,6 +525,7 @@ private fun LibrarySegmentBar(
         add(LibrarySegment.Albums to stringResource(Res.string.albums))
         if (showUnreleased) add(LibrarySegment.Unreleased to stringResource(Res.string.unreleased_catalogue))
     }
+    val selectedIndex = segments.indexOfFirst { it.first == selected }.coerceAtLeast(0)
     Row(
         modifier = modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -511,33 +534,23 @@ private fun LibrarySegmentBar(
             modifier = Modifier
                 .weight(1f, fill = false)
                 .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            segments.forEach { (value, label) ->
-                val chosen = value == selected
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = if (chosen) {
-                        MaterialTheme.colorScheme.onBackground
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                    maxLines = 1,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(9.dp))
-                        .background(
-                            if (chosen) {
-                                MaterialTheme.colorScheme.onBackground.copy(alpha = 0.10f)
-                            } else {
-                                Color.Transparent
-                            },
-                        )
-                        .clickable { onSelect(value) }
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                )
-            }
+            // The pill glides between the segments: its leading edge runs
+            // ahead to the new one and its trailing edge follows, so it
+            // stretches on the way instead of jumping.
+            GlidePillTabs(
+                labels = segments.map { it.second },
+                selectedIndex = selectedIndex,
+                onSelect = { index ->
+                    segments.getOrNull(index)?.let { onSelect(it.first) }
+                },
+                pillColor = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.10f),
+                itemSpacing = 8.dp,
+                itemPadding = 12.dp,
+                verticalPadding = 8.dp,
+                radius = 9.dp,
+            )
         }
         Spacer(Modifier.width(8.dp))
         Icon(

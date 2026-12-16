@@ -94,6 +94,7 @@ import com.music.bitchord.data.settings.LibraryViewType
 import com.music.bitchord.ui.components.HERO_CARD_RATIO
 import com.music.bitchord.ui.components.MessageState
 import com.music.bitchord.ui.components.PAGE_GUTTER
+import com.music.bitchord.ui.motion.motionReveal
 import com.music.bitchord.ui.components.RowMoreButton
 import com.music.bitchord.ui.components.PlayingAccent
 import com.music.bitchord.ui.components.PullToRefresh
@@ -514,6 +515,9 @@ private fun androidx.compose.foundation.lazy.LazyListScope.itemsIndexedShelves(
         }
         item(key = if (seen == 0) base else "$base#$seen", contentType = kind) {
             val openItem: (ShelfItem) -> Unit = { item -> onItemClick(item, shelf.title) }
+            // Each shelf rises into place as the page assembles, in reading
+            // order. Once per shelf: a feed that reloads does not replay it.
+            Box(Modifier.motionReveal(key = base, index = index)) {
             if (recents) {
                 RecentShelf(
                     shelf = shelf,
@@ -554,6 +558,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.itemsIndexedShelves(
                     currentSong = currentSong,
                     isPlaying = isPlaying,
                 )
+            }
             }
         }
     }

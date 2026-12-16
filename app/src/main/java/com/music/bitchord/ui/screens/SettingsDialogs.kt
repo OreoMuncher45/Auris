@@ -131,6 +131,7 @@ internal fun SettingsDialogs(
     if (sheets.confirmClearSongCache) {
         ConfirmationAlert(
             title = stringResource(R.string.clear_song_cache_title),
+            holdToConfirm = true,
             description = stringResource(R.string.clear_song_cache_warning),
             confirmLabel = stringResource(R.string.clear),
             onConfirm = {

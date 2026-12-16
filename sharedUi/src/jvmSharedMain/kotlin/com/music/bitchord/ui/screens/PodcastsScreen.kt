@@ -3,6 +3,7 @@ package com.music.bitchord.ui.screens
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -12,6 +13,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -32,6 +34,7 @@ import com.music.bitchord.sharedui.resources.search_results
 import com.music.bitchord.sharedui.resources.your_shows
 import com.music.bitchord.ui.components.MessageState
 import com.music.bitchord.ui.components.PAGE_GUTTER
+import com.music.bitchord.ui.motion.motionReveal
 import com.music.bitchord.ui.components.PillTextField
 import com.music.bitchord.ui.components.PullToRefresh
 import com.music.bitchord.ui.components.ShimmerBox
@@ -179,8 +182,10 @@ fun PodcastsScreen(
                 // Discoverable shelves first — recommended podcasts and one
                 // shelf per category — laid out exactly like the home feed.
                 if (sections is UiState.Success && sections.data.isNotEmpty()) {
-                    items(sections.data, key = { "section:${it.title}" }) { shelf ->
-                        Shelf(shelf = shelf, onItemClick = onShowClick)
+                    itemsIndexed(sections.data, key = { _, shelf -> "section:${shelf.title}" }) { index, shelf ->
+                        Box(Modifier.motionReveal(key = shelf.title, index = index)) {
+                            Shelf(shelf = shelf, onItemClick = onShowClick)
+                        }
                     }
                 }
                 when (state) {
@@ -205,15 +210,22 @@ fun PodcastsScreen(
                                 SectionHeader(stringResource(Res.string.your_shows))
                             }
                             val rows = shows.chunked(columns)
-                            items(
+                            itemsIndexed(
                                 rows,
-                                key = { row -> row.first().browseId ?: row.first().title },
-                            ) { row ->
-                                PodcastShowRow(
-                                    row = row,
-                                    columns = columns,
-                                    onShowClick = onShowClick,
-                                )
+                                key = { _, row -> row.first().browseId ?: row.first().title },
+                            ) { index, row ->
+                                Box(
+                                    Modifier.motionReveal(
+                                        key = row.first().browseId ?: row.first().title,
+                                        index = index,
+                                    ),
+                                ) {
+                                    PodcastShowRow(
+                                        row = row,
+                                        columns = columns,
+                                        onShowClick = onShowClick,
+                                    )
+                                }
                             }
                         }
                     }

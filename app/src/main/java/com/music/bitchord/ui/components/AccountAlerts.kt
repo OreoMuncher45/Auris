@@ -61,6 +61,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.music.bitchord.ui.motion.HoldToConfirmButton
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.music.bitchord.data.settings.AppSettings
 import kotlinx.coroutines.launch
@@ -646,6 +647,14 @@ fun ConfirmationAlert(
     onDismiss: () -> Unit,
     /** The way out's label — "Not yet" where the choice is about timing, not refusal. */
     dismissLabel: String? = null,
+    /**
+     * Makes the confirm a press-and-hold rather than a tap.
+     *
+     * For the actions whose whole point is that they cannot be undone: the
+     * hold fills the row, and letting go early drains it back. A tap that was
+     * aimed at the row is not enough to lose something.
+     */
+    holdToConfirm: Boolean = false,
 ) {
     AlertScaffold(hazeState = hazeState, onDismiss = onDismiss) {
         val interactiveNow = LocalMenuInteractive.current
@@ -670,7 +679,19 @@ fun ConfirmationAlert(
             )
         }
         AlertRule()
-        AlertAction(label = confirmLabel, emphasised = true, onClick = onConfirm)
+        if (holdToConfirm) {
+            HoldToConfirmButton(
+                label = confirmLabel,
+                onConfirm = onConfirm,
+                modifier = Modifier.fillMaxWidth(),
+                enabled = LocalMenuInteractive.current,
+                background = Color.Transparent,
+                fill = MaterialTheme.colorScheme.error.copy(alpha = 0.32f),
+                contentColor = MaterialTheme.colorScheme.error,
+            )
+        } else {
+            AlertAction(label = confirmLabel, emphasised = true, onClick = onConfirm)
+        }
         AlertRule()
         AlertAction(label = dismissLabel ?: stringResource(R.string.cancel), emphasised = false, onClick = onDismiss)
     }

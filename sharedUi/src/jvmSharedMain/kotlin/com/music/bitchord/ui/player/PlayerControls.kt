@@ -327,6 +327,11 @@ internal fun PlayerScrubber(
             // reach is a 28dp target along a bar the width of the screen.
             activeHeight = SEEK_ACTIVE_HEIGHT,
             touchPadding = SEEK_TOUCH_PADDING,
+            // While the bar is dragged, the time under the finger floats
+            // above it and leans with the speed of the scrub.
+            scrubBubbleLabel = { fraction ->
+                formatTime((fraction.coerceIn(0f, 1f) * durationMs).toLong())
+            },
         )
         Box(
             modifier = Modifier

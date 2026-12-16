@@ -79,6 +79,8 @@ import com.music.bitchord.data.model.EntityType
 import com.music.bitchord.ui.components.MessageState
 import com.music.bitchord.ui.components.LazyContent
 import com.music.bitchord.ui.components.PAGE_GUTTER
+import com.music.bitchord.ui.motion.GlidePillTabs
+import com.music.bitchord.ui.motion.MotionCrossfade
 import com.music.bitchord.ui.components.RowMoreButton
 import com.music.bitchord.ui.components.PlayingAccent
 import com.music.bitchord.ui.components.ROW_DIVIDER_INSET
@@ -264,9 +266,19 @@ fun SearchScreen(
             }
         }
 
-        LazyColumn(
-            state = listState,
+        // The handoff: the skeleton fades as the results settle over it, so
+        // the list reads as having arrived rather than as having replaced
+        // something else. The two halves get their own list states: a
+        // LazyListState belongs to one list, and both exist for the length of
+        // the crossfade.
+        val skeletonState = remember { LazyListState() }
+        MotionCrossfade(
+            targetState = results is UiState.Loading,
             modifier = Modifier.weight(1f).fillMaxWidth(),
+        ) { loading ->
+        LazyColumn(
+            state = if (loading) skeletonState else listState,
+            modifier = Modifier.fillMaxWidth(),
             contentPadding = PaddingValues(bottom = contentPadding.calculateBottomPadding()),
         ) {
             when {
@@ -414,6 +426,7 @@ fun SearchScreen(
                     }
                 }
             }
+        }
         }
     }
 }
@@ -946,46 +959,38 @@ private fun SearchFilterTabs(
     availableFilters: List<SearchFilter> = SearchFilter.entries,
 ) {
     val haptics = rememberHaptics()
+    // The selected pill glides: its leading edge runs to the new filter and
+    // its trailing edge follows, so the pill stretches on the way rather than
+    // jumping. The quiet pills behind the other filters stay where they are.
+    val selectedIndex = availableFilters.indexOf(filter).coerceAtLeast(0)
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .horizontalScroll(rememberScrollState())
             .padding(horizontal = PAGE_GUTTER, vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        availableFilters.forEach { entry ->
-            val selected = entry == filter
-            Box(
-                modifier = Modifier
-                    .clip(FILTER_PILL_SHAPE)
-                    .background(
-                        if (selected) MaterialTheme.colorScheme.onBackground
-                        else MaterialTheme.colorScheme.surfaceVariant,
-                    )
-                    // Only the pill that isn't already selected has anything to
-                    // report — re-tapping the current filter changes nothing, so
-                    // buzzing for it would be feedback for a no-op.
-                    .clickable {
-                        if (!selected) haptics.play(Haptic.Select)
-                        onFilterChange(entry)
-                    }
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-            ) {
-                Text(
-                    text = entry.label,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = if (selected) MaterialTheme.colorScheme.background
-                    else MaterialTheme.colorScheme.onBackground,
-                    maxLines = 1,
-                )
-            }
-        }
+        GlidePillTabs(
+            labels = availableFilters.map { it.label },
+            selectedIndex = selectedIndex,
+            onSelect = { index ->
+                val entry = availableFilters.getOrNull(index) ?: return@GlidePillTabs
+                // Only the pill that isn't already selected has anything to
+                // report — re-tapping the current filter changes nothing, so
+                // buzzing for it would be feedback for a no-op.
+                if (entry != filter) haptics.play(Haptic.Select)
+                onFilterChange(entry)
+            },
+            pillColor = MaterialTheme.colorScheme.onBackground,
+            filled = true,
+            inactiveBackground = MaterialTheme.colorScheme.surfaceVariant,
+            itemSpacing = 8.dp,
+            itemPadding = 12.dp,
+            verticalPadding = 6.dp,
+            radius = 12.dp,
+        )
     }
 }
-
-/** Rounded, but well short of a capsule — the corner reads as a cut, not a curve. */
-private val FILTER_PILL_SHAPE = RoundedCornerShape(12.dp)
 
 /** Tracks and browse results draw differently, so a slot is only reused within its kind. */
 private fun SearchResult.lazyContentType(): String = when (this) {

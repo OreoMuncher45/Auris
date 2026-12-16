@@ -1,5 +1,6 @@
 package com.music.bitchord.ui.screens
 
+import com.music.bitchord.ui.motion.Reveal
 import com.music.bitchord.ui.components.menu.MenuChoiceRow
 import com.music.bitchord.ui.components.menu.MenuRow
 import com.music.bitchord.ui.components.menu.LocalMenuHost
@@ -845,9 +846,18 @@ fun DetailScreen(
                                     fadeOutSpec = ROW_REMOVAL_FADE_OUT,
                                     placementSpec = ROW_REMOVAL_PLACEMENT,
                                 ),
-                            ) { row() }
+                            ) {
+                                Reveal(key = rowKey, index = position) { row() }
+                            }
                         } else {
-                            row()
+                            // The first rows rise into place as the release
+                            // opens; further down, a row arriving is just a
+                            // scroll and does not need to announce itself.
+                            if (position < REVEAL_ROWS) {
+                                Reveal(key = rowKey, index = position) { row() }
+                            } else {
+                                row()
+                            }
                         }
                     }
                 }
@@ -2649,3 +2659,6 @@ private fun List<Song>.playtime(): String? {
         else -> stringResource(R.string.hours_minutes_short, (minutes / 60).toInt(), (minutes % 60).toInt())
     }
 }
+
+/** How many of a release's rows rise into place when the page opens. */
+private const val REVEAL_ROWS = 12

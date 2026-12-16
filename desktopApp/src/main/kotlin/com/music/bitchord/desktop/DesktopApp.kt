@@ -1,6 +1,8 @@
 package com.music.bitchord.desktop
 
 import androidx.compose.foundation.lazy.LazyListState
+import com.music.bitchord.ui.motion.Reveal
+import com.music.bitchord.ui.motion.SquashSwitch
 import com.music.bitchord.ui.components.LocalShelfRowChrome
 import com.music.bitchord.ui.components.ShelfRowChrome
 import com.music.bitchord.ui.components.ShelfRow
@@ -4435,8 +4437,8 @@ internal fun DesktopHistoryPage(
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             if (history.isEmpty()) item { DesktopEmptyPage(BitChordIcons.Clock, "Nothing played yet", "Songs you play will show up here.") }
-            else items(history, key = Song::videoId) {
-                DesktopSongRow(
+            else itemsIndexed(history, key = { _, song -> song.videoId }) { index, it ->
+                Reveal(key = it.videoId, index = index) { DesktopSongRow(
                     song = it,
                     liked = false,
                     onClick = onSongClick,
@@ -4446,7 +4448,7 @@ internal fun DesktopHistoryPage(
                     downloaded = it.videoId in downloadedIds,
                     downloadInProgress = it.videoId in downloadInProgress,
                     menu = menu,
-                )
+                ) }
             }
         }
     }
@@ -4615,15 +4617,17 @@ private fun DesktopLibrarySongContent(
             contentPadding = pagePadding(bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            items(songs, key = Song::videoId) { song ->
-                DesktopSongRow(
-                    song,
-                    liked = false,
-                    onClick = onSongClick,
-                    onToggleLike = null,
-                    downloaded = song.localPath != null,
-                    menu = menu,
-                )
+            itemsIndexed(songs, key = { _, song -> song.videoId }) { index, song ->
+                Reveal(key = song.videoId, index = index) {
+                    DesktopSongRow(
+                        song,
+                        liked = false,
+                        onClick = onSongClick,
+                        onToggleLike = null,
+                        downloaded = song.localPath != null,
+                        menu = menu,
+                    )
+                }
             }
         }
     }
@@ -6718,7 +6722,15 @@ private fun SettingsToggle(title: String, subtitle: String, checked: Boolean, on
             Text(subtitle, color = DesktopSecondary, style = MaterialTheme.typography.bodyMedium, maxLines = 3)
         }
         Spacer(Modifier.width(18.dp))
-        Switch(checked = checked, onCheckedChange = onCheckedChange, colors = desktopSwitchColors())
+        // The same switch the phone draws: its knob stretches as it travels
+        // and snaps back when it lands.
+        SquashSwitch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            trackOn = DesktopAccent,
+            trackOff = Color.White.copy(alpha = 0.18f),
+            knobColor = Color.White,
+        )
     }
 }
 

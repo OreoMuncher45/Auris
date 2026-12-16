@@ -247,6 +247,7 @@ internal fun StorageSettings(
             title = stringResource(R.string.clear_all_cache_title),
             description = stringResource(R.string.clear_all_cache_warning),
             confirmLabel = stringResource(R.string.clear),
+            holdToConfirm = true,
             onConfirm = {
                 confirmClearAll = false
                 clearScope.launch {
