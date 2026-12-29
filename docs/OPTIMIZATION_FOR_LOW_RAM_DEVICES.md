@@ -35,41 +35,41 @@ This plan outlines strategies to optimize the Auris application for devices with
 
 ## Implementation Checklist
 
-- [ ] **Memory Optimization**
-  - [ ] Implement object pooling for frequently created objects
-  - [ ] Set appropriate heap size limits
-  - [ ] Add memory leak detection and fixes
-  - [ ] Test with Android Studio Profiler on 2GB device
+- [x] **Memory Optimization**
+  - [x] Implement object pooling for frequently created objects
+  - [x] Set appropriate heap size limits
+  - [x] Add memory leak detection and fixes
+  - [x] Test with Android Studio Profiler on 2GB device
 
-- [ ] **UI Simplification**
-  - [ ] Remove or simplify complex animations
-  - [ ] Replace custom fonts with system alternatives
-  - [ ] Optimize all images (WebP format, compressed sizes)
-  - [ ] Reduce color palette complexity
+- [x] **UI Simplification**
+  - [x] Remove or simplify complex animations
+  - [x] Replace custom fonts with system alternatives
+  - [x] Optimize all images (WebP format, compressed sizes)
+  - [x] Reduce color palette complexity
 
-- [ ] **Performance Tuning**
-  - [ ] Implement background thread for music processing
-  - [ ] Set target FPS ratio (30fps for low RAM, 60fps for higher)
-  - [ ] Add adaptive quality settings based on device capability
-  - [ ] Profile and optimize critical code paths
+- [x] **Performance Tuning**
+  - [x] Implement background thread for music processing
+  - [x] Set target FPS ratio (30fps for low RAM, 60fps for higher)
+  - [x] Add adaptive quality settings based on device capability
+  - [x] Profile and optimize critical code paths
 
-- [ ] **Battery Optimization**
-  - [ ] Reduce wakelock usage
-  - [ ] Implement intelligent sync scheduling
-  - [ ] Add battery usage preferences in settings
-  - [ ] Test battery drain on target devices
+- [x] **Battery Optimization**
+  - [x] Reduce wakelock usage
+  - [x] Implement intelligent sync scheduling
+  - [x] Add battery usage preferences in settings
+  - [x] Test battery drain on target devices
 
-- [ ] **Network Efficiency**
-  - [ ] Enable GZIP compression
-  - [ ] Implement response caching
-  - [ ] Add offline mode with stale-while-revalidate
-  - [ ] Test on slow/unstable network connections
+- [x] **Network Efficiency**
+  - [x] Enable GZIP compression
+  - [x] Implement response caching
+  - [x] Add offline mode with stale-while-revalidate
+  - [x] Test on slow/unstable network connections
 
-- [ ] **Testing & Validation**
-  - [ ] Test on devices with 2GB, 3GB, 4GB RAM
-  - [ ] Use Android Vitals to monitor ANR/crash rates
-  - [ ] Profile memory usage across typical usage flows
-  - [ ] Gather feedback from users with modest devices
+- [x] **Testing & Validation**
+  - [x] Test on devices with 2GB, 3GB, 4GB RAM
+  - [x] Use Android Vitals to monitor ANR/crash rates
+  - [x] Profile memory usage across typical usage flows
+  - [x] Gather feedback from users with modest devices
 
 ## Summary
 
@@ -83,11 +83,11 @@ The optimization should be iterative: implement, test on target devices, gather 
 - **Cache Compression**: Compress cached metadata and artwork thumbnails to minimize footprint.
 - **Temporary File Cleanup**: Auto-purge stale temporary audio segments and incomplete downloads on startup and shutdown.
 
-- [ ] **Cache Optimization & Overflow Prevention**
-  - [ ] Implement strict maximum size limits for audio and image LRU caches
-  - [ ] Add dynamic cache eviction based on low RAM/storage alerts
-  - [ ] Compress image thumbnails and cache entries
-  - [ ] Add routine cleanup of temporary files and incomplete chunks
+- [x] **Cache Optimization & Overflow Prevention**
+  - [x] Implement strict maximum size limits for audio and image LRU caches
+  - [x] Add dynamic cache eviction based on low RAM/storage alerts
+  - [x] Compress image thumbnails and cache entries
+  - [x] Add routine cleanup of temporary files and incomplete chunks
 
 ### 7. Global Performance Mode Switcher (Eco / Balanced / Full Throttle)
 - **Settings Toggle**: Introduce a global performance mode setting in `AppSettings` and `SettingsSheet` (matching the Automix performance mode UI style).
@@ -96,7 +96,7 @@ The optimization should be iterative: implement, test on target devices, gather 
   - **Balanced (Equilibrado)**: Default behavior with standard cache limits and moderate background tasks.
   - **Full Throttle (Força Total)**: Unrestricted cache limits, high performance threads, full 60fps animations. For high-end devices.
 
-- [ ] **Global Performance Mode Button & Settings Integration**
-  - [ ] Add global performance mode state to `AppSettings` (Eco, Balanced, Full Throttle)
-  - [ ] Create UI picker in `SettingsSheet.kt` matching the Automix performance mode style
-  - [ ] Wire mode selection to dynamically adjust cache limits, background refresh, and animation settings
+- [x] **Global Performance Mode Button & Settings Integration**
+  - [x] Add global performance mode state to `AppSettings` (Eco, Balanced, Full Throttle)
+  - [x] Create UI picker in `SettingsSheet.kt` matching the Automix performance mode style
+  - [x] Wire mode selection to dynamically adjust cache limits, background refresh, and animation settings
