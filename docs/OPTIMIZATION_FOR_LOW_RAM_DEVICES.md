@@ -88,3 +88,15 @@ The optimization should be iterative: implement, test on target devices, gather 
   - [ ] Add dynamic cache eviction based on low RAM/storage alerts
   - [ ] Compress image thumbnails and cache entries
   - [ ] Add routine cleanup of temporary files and incomplete chunks
+
+### 7. Global Performance Mode Switcher (Eco / Balanced / Full Throttle)
+- **Settings Toggle**: Introduce a global performance mode setting in `AppSettings` and `SettingsSheet` (matching the Automix performance mode UI style).
+- **Options**:
+  - **Eco (Econômico)**: Limits background sync, caps FPS at 30, restricts heavy analytical caching, and aggressively purges cache. Ideal for 2GB-3GB RAM devices.
+  - **Balanced (Equilibrado)**: Default behavior with standard cache limits and moderate background tasks.
+  - **Full Throttle (Força Total)**: Unrestricted cache limits, high performance threads, full 60fps animations. For high-end devices.
+
+- [ ] **Global Performance Mode Button & Settings Integration**
+  - [ ] Add global performance mode state to `AppSettings` (Eco, Balanced, Full Throttle)
+  - [ ] Create UI picker in `SettingsSheet.kt` matching the Automix performance mode style
+  - [ ] Wire mode selection to dynamically adjust cache limits, background refresh, and animation settings
