@@ -32,10 +32,18 @@ The Classipod feature (iPod Classic emulation with click-wheel navigation and Co
 - Branch naming convention: `feature/description` or `fix/description`
 - Checklist format in markdown documents for tracking progress
 - Use descriptive commit messages following conventional commits style
+- **AI Guideline**: When the developer requests a task, always create a comprehensive plan first with:
+  1. Step-by-step breakdown of what needs to be done
+  2. Checklist format for tracking progress
+  3. Summary at the end of completed work
+  4. Commit messages in English describing the changes
 
 ## Build Verification
 After making changes, run:
-```
-./gradlew assembleDebug
-```
+```./gradlew assembleDebug```
 to ensure no broken references remain in the Kotlin/Compose codebase.
+
+## Optimization for Low RAM Devices
+- See `docs/OPTIMIZATION_FOR_LOW_RAM_DEVICES.md` for the plan to optimize Auris for devices with 4-6GB RAM
+- This plan includes memory management, UI simplification, performance tuning, battery optimization, and network efficiency strategies
+- Follow the checklist format and English documentation standards
