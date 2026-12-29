@@ -76,3 +76,15 @@ This plan outlines strategies to optimize the Auris application for devices with
 This optimization plan targets improved performance and usability of Auris on devices with 4-6GB RAM through strategic memory management, UI simplification, performance tuning, battery optimization, and network efficiency. The checklist provides concrete steps for implementation, and testing on actual modest devices is crucial for validation. Key benefits include smoother operation, reduced battery consumption, and broader device compatibility without sacrificing core music playback functionality.
 
 The optimization should be iterative: implement, test on target devices, gather metrics, and refine based on real-world performance data. Prioritize changes that have the most significant impact on perceived performance for users with limited hardware resources.
+
+### 6. Cache Management & Overflow Prevention (Crucial for Low-RAM Devices)
+- **Bounded LRU Caches**: Enforce strict upper limits on audio, image, and metadata caches to prevent Out Of Memory (OOM) errors and disk/RAM overflow.
+- **Dynamic Eviction Policy**: Implement aggressive cache eviction when device available memory drops below critical thresholds or storage free space is low.
+- **Cache Compression**: Compress cached metadata and artwork thumbnails to minimize footprint.
+- **Temporary File Cleanup**: Auto-purge stale temporary audio segments and incomplete downloads on startup and shutdown.
+
+- [ ] **Cache Optimization & Overflow Prevention**
+  - [ ] Implement strict maximum size limits for audio and image LRU caches
+  - [ ] Add dynamic cache eviction based on low RAM/storage alerts
+  - [ ] Compress image thumbnails and cache entries
+  - [ ] Add routine cleanup of temporary files and incomplete chunks
