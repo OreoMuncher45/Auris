@@ -819,7 +819,6 @@ fun SettingsScreen(
                 )
             }
             val appUiTitle = stringResource(R.string.app_ui)
-            row(appUiTitle, "interface", "ipod", "classipod") {
                 SettingsRow(
                     icon = Icons.Rounded.MusicNote,
                     title = appUiTitle,
